@@ -321,7 +321,9 @@ STRIPE_CHECKOUT_FRAGMENT = (
  )
 
 
-def normalize_hosted_checkout_url(url: str, session_id: str = "") -> str:
+def normalize_hosted_checkout_url(
+    url: str, session_id: str = "", *, require_fragment: bool = False
+) -> str:
     """Return an OpenAI hosted Checkout URL that can be opened directly."""
     value = str(url or "").strip()
     expected_session = str(session_id or "").strip()
@@ -348,15 +350,26 @@ def normalize_hosted_checkout_url(url: str, session_id: str = "") -> str:
                 and len(parts) == 3
                 and [part.lower() for part in parts[:2]] == ["c", "pay"]
                 and parts[2] == expected_session
+                and (not require_fragment or parsed.fragment.strip())
             ):
                 if host == "checkout.stripe.com":
                     return "https://pay.openai.com" + parsed.path + (
                         f"?{parsed.query}" if parsed.query else ""
                     ) + (f"#{parsed.fragment}" if parsed.fragment else "")
                 return value
+    if require_fragment:
+        return ""
     # Never surface an untrusted or stale URL.  The canonical URL is derived
     # only from the authoritative, already-classified Checkout ID.
     return f"https://pay.openai.com/c/pay/{expected_session}"
+
+
+def complete_hosted_checkout_url(data: dict[str, Any], session_id: str) -> str:
+    for key in ("url", "stripe_hosted_url", "checkout_url", "openai_checkout_url"):
+        url = normalize_hosted_checkout_url(data.get(key), session_id, require_fragment=True)
+        if url:
+            return url
+    return ""
 
 
 def is_valid_oaics_blik_payment_url(url: str, session_id: str) -> bool:
@@ -916,6 +929,10 @@ def checkout_payload(options: dict, meta: dict) -> dict[str, Any]:
             "promo_campaign_id": promo or "plus-1-month-free",
             "is_coupon_from_query_param": bool(options.get("promo_from_query_param")),
         }
+    if options["link_type"] == "hosted" and options.get("hosted_link_mode") == "long" and plan != "codex_low":
+        common["checkout_ui_mode"] = "custom"
+        if plan in {"plus", "pro"}:
+            common["entry_point"] = "settings_upsell"
     return common
 
 
@@ -1224,7 +1241,7 @@ def _create_checkout_unmanaged(
             result["client_context"] = client_context
         return result
     data["checkout_session_id"] = sid
-    data["checkout_url"] = normalize_hosted_checkout_url(url, sid)
+    data["checkout_url"] = complete_hosted_checkout_url(data, sid) or normalize_hosted_checkout_url(url, sid)
     result = {"data": data, "http": http}
     if client_context is not None:
         result["client_context"] = client_context
@@ -5778,6 +5795,13 @@ class JobStore:
             }
             if provider in {"paypal", "gopay", "momo"}:
                 result["checkout_kind"] = actual_checkout_kind
+            hosted_mode = (
+                options.get("hosted_link_mode") or ""
+                if provider == "hosted" and options["plan"] != "codex_low"
+                else ""
+            )
+            if hosted_mode == "long" and not session_id.startswith(("cs_live_", "cs_test_")):
+                raise RuntimeError("本次未获得 Stripe 长链会话，可重试或选择提取短链")
             if promo_requested:
                 checkout_trial = checkout_data.get("one_click_trial_eligible")
                 self.log(
@@ -6870,7 +6894,7 @@ class JobStore:
                     raise RuntimeError(
                         f"OAICS 优惠未生效：今日应付 amount={custom_amount} {custom_currency}"
                     )
-                done_text = "OAICS Checkout 提链完成"
+                done_text = "官方短链提取完成" if hosted_mode == "short" else "OAICS Checkout 提链完成"
                 if custom_amount is None:
                     done_text += "（金额待页面复核）"
                 self.update(job_id, percent=100, text=done_text, status="done", result=result)
@@ -6887,6 +6911,16 @@ class JobStore:
                     self.update(job_id, percent=100, text="支付长链生成完成", status="done", result=result)
                     return
 
+                source_hosted_url = complete_hosted_checkout_url(checkout_data, session_id)
+                if hosted_mode == "long" and source_hosted_url and not promo_requested:
+                    result.update({
+                        "checkout_url": source_hosted_url,
+                        "stripe_hosted_url": source_hosted_url,
+                        "checkout_ui_mode": "hosted",
+                    })
+                    self.update(job_id, percent=100, text="官方长链提取完成", status="done", result=result)
+                    return
+
                 hosted_stripe_http = http_sessions.track(sc.build_http(checkout_proxy))
                 hosted_profile = sc._profile(country)
                 hosted_pk = str(checkout_data.get("publishable_key") or "") or sc.verify_pk(
@@ -6901,22 +6935,25 @@ class JobStore:
                 hosted_init, hosted_version, hosted_ctx = sc.init_checkout(
                     hosted_stripe_http, session_id, hosted_pk, hosted_profile, lambda m: self.log(job_id, m)
                 )
-                exact_hosted_url = normalize_hosted_checkout_url(
-                    hosted_ctx.get("stripe_hosted_url") or "", session_id
-                )
                 hosted_processor = (
                     str(checkout_data.get("processor_entity") or "")
                     or sc._entity_from_return_url(hosted_ctx.get("return_url") or hosted_init.get("return_url") or "")
                     or "openai_llc"
                 )
-                if not exact_hosted_url or "#" not in exact_hosted_url:
-                    raise RuntimeError("Stripe did not return a complete Hosted Checkout URL")
-                source_hosted_url = str(checkout_data.get("checkout_url") or "").strip()
-                if session_id in source_hosted_url and "#" in source_hosted_url:
-                    result["checkout_url"] = source_hosted_url
+                if hosted_mode == "short":
+                    short_url = f"https://chatgpt.com/checkout/{hosted_processor}/{session_id}"
+                    result["checkout_url"] = result["short_link"] = short_url
                 else:
-                    result["checkout_url"] = exact_hosted_url
-                result["stripe_hosted_url"] = exact_hosted_url
+                    exact_hosted_url = normalize_hosted_checkout_url(
+                        hosted_ctx.get("stripe_hosted_url") or "", session_id, require_fragment=True
+                    )
+                    payment_url = source_hosted_url or exact_hosted_url
+                    if not hosted_mode and not exact_hosted_url:
+                        payment_url = ""
+                    if not payment_url:
+                        raise RuntimeError("Stripe 未返回包含完整片段的官方支付长链")
+                    result["checkout_url"] = payment_url
+                    result["stripe_hosted_url"] = exact_hosted_url or payment_url
                 if options["plan"] == "codex_low":
                     result["short_link"] = ""
                     result["checkout_ui_mode"] = "hosted"
@@ -7004,7 +7041,8 @@ class JobStore:
                     self.log(job_id, "官方长链金额校验通过：Stripe 今日应付 amount=0")
                 else:
                     self.log(job_id, f"官方长链金额检测完成：Stripe 今日应付 amount={hosted_amount}")
-                self.update(job_id, percent=100, text="支付长链生成完成", status="done", result=result)
+                done_text = "官方短链提取完成" if hosted_mode == "short" else "支付长链生成完成"
+                self.update(job_id, percent=100, text=done_text, status="done", result=result)
                 return
 
             stage3_text = "第 3/7 步：正在初始化 PIX" if provider == "pix" else (

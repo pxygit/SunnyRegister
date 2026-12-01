@@ -131,6 +131,7 @@ type CheckoutPreferences = {
   paymentMethods?: string[];
   plan?: string;
   linkType?: string;
+  hostedLinkMode?: "short" | "long";
   country?: string;
   currency?: string;
   retryCount?: number;
@@ -483,6 +484,9 @@ export default function CheckoutManager() {
   const [paymentMethods, setPaymentMethods] = useState<string[]>(() => Array.isArray(savedPreferences.paymentMethods) ? savedPreferences.paymentMethods : []);
   const [plan, setPlan] = useState(savedPreferences.plan ?? "plus");
   const [linkType, setLinkType] = useState(initialLinkType);
+  const [hostedLinkMode, setHostedLinkMode] = useState<"short" | "long">(
+    savedPreferences.hostedLinkMode === "long" ? "long" : "short",
+  );
   const [country, setCountry] = useState(savedPreferences.country ?? "US");
   const [currency, setCurrency] = useState(savedPreferences.currency ?? "USD");
   const [retryCount, setRetryCount] = useState(() => savedNumber(savedPreferences.retryCount, 10, 0, 50));
@@ -527,7 +531,7 @@ export default function CheckoutManager() {
     try {
       const preferences: CheckoutPreferences = {
         checkoutProxies, promotionProxies, systemAT, externalText, query, group, status, planFilter, trialFilter,
-        checkoutFilter, paymentMethods, plan, linkType, country, currency, retryCount, concurrency, usePromo, promoCampaign,
+        checkoutFilter, paymentMethods, plan, linkType, hostedLinkMode, country, currency, retryCount, concurrency, usePromo, promoCampaign,
         promoCode, promoCountry, idealBank, workspaceName, workspaceId, seatQuantity, priceInterval,
         creditQuantity, pixTaxID, pixAutoKind, pageSize, logOpen, sortBy, sortOrder, rebindEmailFilter, trialCountryFilters,
       };
@@ -536,7 +540,7 @@ export default function CheckoutManager() {
       window.localStorage.setItem("pay153.proxy_pool_2", checkoutProxies);
       window.localStorage.setItem("pay153.proxy_pool_1", promotionProxies);
     } catch { /* private browsing may disable local storage */ }
-  }, [checkoutFilter, checkoutProxies, concurrency, country, creditQuantity, currency, externalText, group, idealBank, linkType, logOpen, pageSize, paymentMethods, pixAutoKind, pixTaxID, plan, planFilter, priceInterval, promoCampaign, promoCode, promoCountry, promotionProxies, query, retryCount, seatQuantity, sortBy, sortOrder, status, systemAT, trialFilter, usePromo, workspaceId, workspaceName]);
+  }, [checkoutFilter, checkoutProxies, concurrency, country, creditQuantity, currency, externalText, group, hostedLinkMode, idealBank, linkType, logOpen, pageSize, paymentMethods, pixAutoKind, pixTaxID, plan, planFilter, priceInterval, promoCampaign, promoCode, promoCountry, promotionProxies, query, retryCount, seatQuantity, sortBy, sortOrder, status, systemAT, trialFilter, usePromo, workspaceId, workspaceName]);
   useEffect(() => {
     try {
       if (activeTaskID) window.localStorage.setItem(checkoutTaskStorageKey, activeTaskID);
@@ -882,7 +886,7 @@ export default function CheckoutManager() {
       return Object.fromEntries(Object.entries(old).filter(([key]) => !currentBatchKeys.has(key)));
     });
     try {
-      const response = await apiFetch("/sunny/checkout", { method: "POST", body: JSON.stringify({ system_at: systemAT, session_ids: systemAT ? selected : [], external_ats: systemAT ? [] : selectedExternalRows.map((x) => x.token), checkout_kinds: systemAT ? [] : selectedExternalRows.map((x) => normalized(x.checkout_kind) || "unknown"), checkout_proxies: checkoutProxies, promotion_proxies: effectivePromotionProxies, plan, link_type: linkType, country, currency, retry_count: retryCount, concurrency, use_promo: promoRequested, promo_campaign: promoRequested ? promoCampaign : "", promo_country: linkType === "gcash" ? "PH" : promoCountry, promo_code: promoCode, ideal_bank: idealBank, workspace_name: workspaceName, workspace_id: workspaceId, seat_quantity: seatQuantity, price_interval: priceInterval, credit_quantity: creditQuantity, pix_tax_id: pixTaxID, pix_auto_kind: pixAutoKind }) });
+      const response = await apiFetch("/sunny/checkout", { method: "POST", body: JSON.stringify({ system_at: systemAT, session_ids: systemAT ? selected : [], external_ats: systemAT ? [] : selectedExternalRows.map((x) => x.token), checkout_kinds: systemAT ? [] : selectedExternalRows.map((x) => normalized(x.checkout_kind) || "unknown"), checkout_proxies: checkoutProxies, promotion_proxies: effectivePromotionProxies, plan, link_type: linkType, hosted_link_mode: linkType === "hosted" && plan !== "codex_low" ? hostedLinkMode : undefined, country, currency, retry_count: retryCount, concurrency, use_promo: promoRequested, promo_campaign: promoRequested ? promoCampaign : "", promo_country: linkType === "gcash" ? "PH" : promoCountry, promo_code: promoCode, ideal_bank: idealBank, workspace_name: workspaceName, workspace_id: workspaceId, seat_quantity: seatQuantity, price_interval: priceInterval, credit_quantity: creditQuantity, pix_tax_id: pixTaxID, pix_auto_kind: pixAutoKind }) });
       const taskID = String(response.id || response.task_id);
       setTask(response);
       setActiveTaskID(taskID);
@@ -902,7 +906,35 @@ export default function CheckoutManager() {
     <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-shell)] p-5"><h2 className="mb-3 text-sm font-semibold">订阅 / 空间</h2><div className="grid grid-cols-2 gap-2 md:grid-cols-4">{planOptions.map((item) => <button key={item.value} type="button" onClick={() => setPlan(item.value)} className={`rounded-xl border p-3 text-left transition ${plan === item.value ? "border-[var(--accent)] bg-[var(--accent)]/10" : "border-[var(--border)] hover:border-[var(--accent)]/60"}`}><b className="block">{item.label}</b><small className="text-xs text-[var(--text-muted)]">{item.hint}</small></button>)}</div>{plan === "team" && <div className="mt-4 grid gap-3 md:grid-cols-4"><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} placeholder="空间名称" /><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)} placeholder="已有空间 ID" /><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" type="number" min={2} value={seatQuantity} onChange={(e) => setSeatQuantity(Number(e.target.value))} placeholder="席位数量" /><select className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" value={priceInterval} onChange={(e) => setPriceInterval(e.target.value)}><option value="month">按月</option><option value="year">按年</option></select></div>}{plan === "codex_low" && <div className="mt-4 grid gap-3 md:grid-cols-2"><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} placeholder="Codex 空间名称" /><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" type="number" min={1} value={creditQuantity} onChange={(e) => setCreditQuantity(Number(e.target.value))} placeholder="积分数量" /></div>}</section>
     <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-shell)] p-5">
       <h2 className="mb-3 text-sm font-semibold">支付路径</h2>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">{providers.map((item) => <button key={item.value} type="button" onClick={() => updatePath(item.value)} className={`rounded-xl border px-3 py-2 text-left ${linkType === item.value ? "border-[var(--accent)] bg-[var(--accent)]/10" : "border-[var(--border)]"}`}><b className="block text-sm">{item.label}</b><small className="block truncate text-[11px] text-[var(--text-muted)]">{item.hint}</small></button>)}</div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        {providers.map((item) => {
+          const selected = linkType === item.value;
+          const cardClass = `min-w-0 rounded-xl border px-3 py-2 text-left ${selected ? "border-[var(--accent)] bg-[var(--accent)]/10" : "border-[var(--border)]"}`;
+          if (item.value === "hosted" && plan !== "codex_low") {
+            return <div key={item.value} className={cardClass}>
+              <b className="block text-sm">{item.label}</b>
+              <div className="mt-0.5 grid grid-cols-2 gap-1" role="group" aria-label="Hosted 提链模式">
+                {(["short", "long"] as const).map((mode) => (
+                  <button key={mode} type="button"
+                    aria-pressed={selected && hostedLinkMode === mode}
+                    title={mode === "short" ? "在已登录账户的浏览器中使用" : "可在未登录的浏览器中使用"}
+                    className={`rounded-md px-0.5 py-0.5 text-center text-[11px] whitespace-nowrap transition-colors ${selected && hostedLinkMode === mode ? "bg-[var(--accent)]/15 font-semibold text-[var(--accent)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
+                    onClick={() => {
+                      setHostedLinkMode(mode);
+                      if (!selected) updatePath(item.value);
+                    }}>
+                    {mode === "short" ? "提取短链" : "提取长链"}
+                  </button>
+                ))}
+              </div>
+            </div>;
+          }
+          return <button key={item.value} type="button" onClick={() => updatePath(item.value)} className={cardClass}>
+            <b className="block text-sm">{item.label}</b>
+            <small className="block truncate text-[11px] text-[var(--text-muted)]">{item.hint}</small>
+          </button>;
+        })}
+      </div>
       <div className="mt-4 flex flex-wrap items-end gap-3">
         <label className="w-56 max-w-full"><span className="mb-1 block text-xs text-[var(--text-muted)]">国家 / 地区</span><select className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={country} onChange={(e) => { setCountry(e.target.value); setCurrency(countries[e.target.value] || currencyByCountry[e.target.value] || "USD"); }}>{Object.keys(countries).map((key) => <option key={key} value={key}>{key} · {countryNames[key] || key}</option>)}</select></label>
         <label className="w-36 max-w-full"><span className="mb-1 block text-xs text-[var(--text-muted)]">币种</span><select className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={currency} onChange={(e) => setCurrency(e.target.value)}>{Object.values(countries).filter((x, i, a) => a.indexOf(x) === i).map((value) => <option key={value}>{value}</option>)}</select></label>

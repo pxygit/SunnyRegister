@@ -157,6 +157,7 @@ class CheckoutRequest(BaseModel):
     checkout_kind: str = "unknown"
     plan: str = "plus"
     link_type: str = "hosted"
+    hosted_link_mode: str = ""
     country: str = "US"
     currency: str = "USD"
     retry_count: int = 3

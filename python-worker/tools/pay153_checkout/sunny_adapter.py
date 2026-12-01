@@ -51,6 +51,7 @@ def start_checkout(payload: dict[str, Any]) -> str:
         "token_raw": str(payload.get("token") or ""),
         "plan": str(payload.get("plan") or "plus"),
         "link_type": link_type,
+        "hosted_link_mode": str(payload.get("hosted_link_mode") or ""),
         "checkout_kind": checkout_kind,
         "paypal_checkout_mode": paypal_mode,
         # OAICS and unknown accounts stay in the Python workflow so the

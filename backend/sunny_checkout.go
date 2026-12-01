@@ -72,6 +72,7 @@ type sunnyCheckoutRequest struct {
 	CheckoutKinds    []string `json:"checkout_kinds"`
 	Plan             string   `json:"plan"`
 	LinkType         string   `json:"link_type"`
+	HostedLinkMode   string   `json:"hosted_link_mode"`
 	Country          string   `json:"country"`
 	Currency         string   `json:"currency"`
 	RetryCount       int      `json:"retry_count"`
@@ -201,6 +202,15 @@ func normalizeCheckoutRequest(in sunnyCheckoutRequest) (sunnyCheckoutRequest, []
 	in.LinkType = strings.ToLower(strings.TrimSpace(in.LinkType))
 	if !checkoutProviderSet[in.LinkType] {
 		return in, nil, nil, fmt.Errorf("不支持的支付路径")
+	}
+	in.HostedLinkMode = strings.ToLower(strings.TrimSpace(in.HostedLinkMode))
+	if in.LinkType != "hosted" || in.Plan == "codex_low" {
+		in.HostedLinkMode = ""
+	}
+	switch in.HostedLinkMode {
+	case "", "short", "long":
+	default:
+		return in, nil, nil, fmt.Errorf("Hosted 提链模式不正确")
 	}
 	in.Country = strings.ToUpper(strings.TrimSpace(in.Country))
 	in.Currency = strings.ToUpper(strings.TrimSpace(in.Currency))
@@ -456,6 +466,7 @@ func (s *Server) sunnyCheckout(w http.ResponseWriter, r *http.Request, parts []s
 		s.checkoutCreds[id] = checkoutSecret{Tokens: values, Checkout: checkout, Promotion: promotion}
 		s.checkoutMu.Unlock()
 		payload := map[string]any{"credential_id": id, "credentials": make([]map[string]any, len(creds)), "plan": body.Plan, "link_type": body.LinkType, "country": body.Country, "currency": body.Currency, "retry_count": body.RetryCount, "concurrency": body.Concurrency, "use_promo": body.UsePromo, "promo_campaign": body.PromoCampaign, "promo_country": body.PromoCountry, "promo_code": body.PromoCode, "workspace_name": body.WorkspaceName, "workspace_id": body.WorkspaceID, "seat_quantity": body.SeatQuantity, "price_interval": body.PriceInterval, "credit_quantity": body.CreditQuantity, "pix_tax_id": body.PixTaxID, "pix_auto_kind": body.PixAutoKind, "ideal_bank": body.IdealBank}
+		payload["hosted_link_mode"] = body.HostedLinkMode
 		items := payload["credentials"].([]map[string]any)
 		for i, c := range creds {
 			items[i] = map[string]any{"index": i, "email": c.Email, "checkout_kind": c.CheckoutKind, "session_id": c.SessionID, "external": c.External}
@@ -794,8 +805,9 @@ func (s *Server) runSunnyCheckoutAttempt(ctx context.Context, task *Task, payloa
 func (s *Server) requestSunnyCheckout(ctx context.Context, task *Task, token, checkoutKind string, payload map[string]any, checkoutProxies, promotionProxies []string, email string, accountID uint, rowIndex int) (map[string]any, error) {
 	body := map[string]any{
 		"token": token, "checkout_proxies": checkoutProxies, "promotion_proxies": promotionProxies,
-		"checkout_kind": checkoutKind,
-		"plan":          payload["plan"], "link_type": payload["link_type"], "country": payload["country"], "currency": payload["currency"],
+		"checkout_kind":    checkoutKind,
+		"hosted_link_mode": text(payload["hosted_link_mode"]),
+		"plan":             payload["plan"], "link_type": payload["link_type"], "country": payload["country"], "currency": payload["currency"],
 		"retry_count": payload["retry_count"], "use_promo": payload["use_promo"], "promo_campaign": payload["promo_campaign"], "promo_country": payload["promo_country"],
 		"promo_code": payload["promo_code"], "workspace_name": payload["workspace_name"], "workspace_id": payload["workspace_id"], "seat_quantity": payload["seat_quantity"],
 		"price_interval": payload["price_interval"], "credit_quantity": payload["credit_quantity"], "ideal_bank": payload["ideal_bank"], "pix_tax_id": payload["pix_tax_id"], "pix_auto_kind": payload["pix_auto_kind"],

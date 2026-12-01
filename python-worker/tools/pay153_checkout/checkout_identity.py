@@ -25,6 +25,7 @@ _TRUSTED_URL_KEYS = frozenset({
     "checkout_link",
     "hosted_checkout_url",
     "hosted_url",
+    "openai_checkout_url",
     "payment_link",
     "payment_url",
     "redirect_url",
