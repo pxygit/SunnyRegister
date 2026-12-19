@@ -509,6 +509,100 @@ class LoginSecretTests(unittest.TestCase):
         self.assertEqual(account.chatgpt_password, "new-password")
         self.assertEqual(saved, [("password", "new-password")])
 
+    def test_protocol_password_add_follows_continue_url_callback_before_reading_session(self):
+        callback = "https://chatgpt.com/api/auth/callback/openai?code=ac.1.test&state=state"
+
+        class Flow(ProtocolLoginSecretSetupFlow):
+            def __init__(self, account):
+                super().__init__(account, {}, object())
+                self.calls = []
+
+            def _reauthenticate(self, *_args, **_kwargs):
+                return {"accessToken": "stale-token"}
+
+            def _request(self, method, url, **kwargs):
+                self.calls.append((method, url, kwargs))
+                if url.endswith("/api/accounts/client_auth_session_dump"):
+                    return 200, {}, ""
+                if url.endswith("/api/accounts/password/add"):
+                    return 200, {"continue_url": callback, "method": "GET", "page": {"type": "external_url"}}, ""
+                if url == callback:
+                    return 200, {}, "<html>security settings</html>"
+                if url.endswith("/api/auth/session"):
+                    return 200, {"accessToken": "fresh-token"}, ""
+                raise AssertionError(f"unexpected request: {method} {url}")
+
+        flow = Flow(self._account())
+        session = flow._add_password("Strong-password-1!")
+
+        self.assertEqual(session["accessToken"], "fresh-token")
+        relevant_calls = [
+            item for item in flow.calls if not item[1].endswith("/api/accounts/client_auth_session_dump")
+        ]
+        self.assertEqual([url for _method, url, _kwargs in relevant_calls[:2]], [
+            "https://auth.openai.com/api/accounts/password/add",
+            callback,
+        ])
+        callback_request = relevant_calls[1]
+        self.assertEqual(callback_request[0], "GET")
+        self.assertTrue(callback_request[2]["allow_redirects"])
+        self.assertEqual(relevant_calls[2][1], "https://chatgpt.com/api/auth/session")
+
+    def test_protocol_password_add_does_not_follow_non_chatgpt_continue_url(self):
+        class Flow(ProtocolLoginSecretSetupFlow):
+            def __init__(self, account):
+                super().__init__(account, {}, object())
+                self.calls = []
+
+            def _reauthenticate(self, *_args, **_kwargs):
+                return {"accessToken": "stale-token"}
+
+            def _request(self, method, url, **kwargs):
+                self.calls.append((method, url))
+                if url.endswith("/api/accounts/client_auth_session_dump"):
+                    return 200, {}, ""
+                if url.endswith("/api/accounts/password/add"):
+                    return 200, {"continue_url": "https://evil.example/collect"}, ""
+                if url.endswith("/api/auth/session"):
+                    return 200, {"accessToken": "current-token"}, ""
+                raise AssertionError(f"unexpected request: {method} {url}")
+
+        flow = Flow(self._account())
+        session = flow._add_password("Strong-password-1!")
+
+        self.assertEqual(session["accessToken"], "current-token")
+        self.assertEqual(flow.calls[-1][1], "https://chatgpt.com/api/auth/session")
+        self.assertNotIn("https://evil.example/collect", [url for _method, url in flow.calls])
+
+    def test_browser_password_add_visits_chatgpt_callback_before_two_factor(self):
+        callback = "https://chatgpt.com/api/auth/callback/openai?code=ac.1.test&state=state"
+
+        class Page:
+            def __init__(self):
+                self.visited = []
+
+            def goto(self, url, **_kwargs):
+                self.visited.append(url)
+
+        class Flow(LoginSecretSetupFlow):
+            def _dismiss_continue_gate(self, _page):
+                return False
+
+            def _reauth_for_password(self, _page, _password, **_kwargs):
+                return None
+
+            def _add_password_via_protocol(self, _page, _password):
+                return {"ok": True, "status": 200, "data": {"success": True, "continue_url": callback}}
+
+        account = self._account()
+        account.chatgpt_password = ""
+        page = Page()
+        flow = Flow(account, {}, "")
+
+        flow._add_password(page)
+
+        self.assertEqual(page.visited, [callback])
+
     def test_protocol_totp_success_updates_shared_account_for_browser_takeover(self):
         class Flow(ProtocolLoginSecretSetupFlow):
             def _session_json(self):
@@ -756,7 +850,7 @@ class LoginSecretTests(unittest.TestCase):
         self.assertEqual(page.codes, ["123456", "654321"])
         self.assertEqual(flow.reader.calls, [10])
 
-    def test_protocol_reauthentication_timeout_resends_once(self):
+    def test_protocol_reauthentication_requests_otp_explicitly_after_autosend_grace(self):
         class Reader:
             def __init__(self):
                 self.calls = []
@@ -788,10 +882,52 @@ class LoginSecretTests(unittest.TestCase):
         flow = Flow(self._account())
         result = flow._reauthenticate("https://chatgpt.com/?action=add_password")
         self.assertEqual(result["accessToken"], "access-token")
-        self.assertEqual([timeout for _timestamp, timeout in flow.reader.calls], [120, 60])
-        resend_requests = [item for item in flow.requests if item[1].endswith("/api/accounts/email-otp/send")]
-        self.assertEqual(len(resend_requests), 1)
-        self.assertEqual(resend_requests[0][2]["headers"]["referer"], "https://auth.openai.com/authorize")
+        self.assertEqual([timeout for _timestamp, timeout in flow.reader.calls], [30, 60])
+        send_requests = [item for item in flow.requests if item[1].endswith("/api/accounts/email-otp/send")]
+        self.assertEqual(len(send_requests), 1)
+        self.assertEqual(send_requests[0][2]["headers"]["referer"], "https://auth.openai.com/authorize")
+        # The explicit send must happen right after the grace window, before
+        # the long wait for the delivered OTP.
+        send_index = flow.requests.index(send_requests[0])
+        validate_index = next(
+            index for index, item in enumerate(flow.requests) if item[1].endswith("/api/accounts/email-otp/validate")
+        )
+        self.assertLess(send_index, validate_index)
+
+    def test_protocol_reauthentication_fails_when_otp_never_arrives_after_explicit_send(self):
+        class Reader:
+            def __init__(self):
+                self.calls = []
+
+            def wait_for_code(self, _timestamp, timeout):
+                self.calls.append(timeout)
+                raise TimeoutError("mailbox timeout")
+
+        class Flow(ProtocolLoginSecretSetupFlow):
+            def __init__(self, account):
+                super().__init__(account, {}, object())
+                self.reader = Reader()
+                self.send_count = 0
+
+            def _request(self, method, url, **kwargs):
+                if url.endswith("/api/auth/csrf"):
+                    return 200, {"csrfToken": "csrf-token"}, ""
+                if "/api/auth/signin/openai?" in url:
+                    return 200, {"url": "https://auth.openai.com/authorize"}, ""
+                if method == "GET" and url == "https://auth.openai.com/authorize":
+                    return 200, {}, ""
+                if url.endswith("/api/accounts/client_auth_session_dump"):
+                    return 200, {}, ""
+                if url.endswith("/api/accounts/email-otp/send"):
+                    self.send_count += 1
+                    return 200, {}, ""
+                raise AssertionError(f"unexpected request: {method} {url}")
+
+        flow = Flow(self._account())
+        with self.assertRaisesRegex(TimeoutError, "主动请求协议重认证验证码后等待 60 秒"):
+            flow._reauthenticate("https://chatgpt.com/?action=add_password")
+        self.assertEqual(flow.reader.calls, [30, 60])
+        self.assertEqual(flow.send_count, 1)
 
     def test_protocol_password_reauthentication_tries_recent_code_then_distinct_code(self):
         class Reader:
@@ -913,7 +1049,7 @@ class LoginSecretTests(unittest.TestCase):
         )
         self.assertEqual(result["accessToken"], "access-token")
         self.assertEqual(flow.codes, ["654321"])
-        self.assertEqual(flow.reader.calls, [120])
+        self.assertEqual(flow.reader.calls, [30])
         self.assertTrue(any("已超过复用窗口" in item for item in flow.logs))
         self.assertTrue(any("已使用邮箱渠道最新验证码完成重认证" in item for item in flow.logs))
 
@@ -927,7 +1063,7 @@ class LoginSecretTests(unittest.TestCase):
 
         flow._reauthenticate.assert_called_once_with(
             "https://chatgpt.com/?action=add_password",
-            prefer_recent_email_code=True,
+            prefer_recent_email_code=False,
             post_login_add_password=True,
         )
 
@@ -977,7 +1113,7 @@ class LoginSecretTests(unittest.TestCase):
 
         flow._reauthenticate.assert_called_once_with(
             "https://chatgpt.com/?action=add_password",
-            prefer_recent_email_code=True,
+            prefer_recent_email_code=False,
             post_login_add_password=True,
         )
 
@@ -1019,7 +1155,7 @@ class LoginSecretTests(unittest.TestCase):
         flow._reauthenticate("https://chatgpt.com/?action=add_password", prefer_recent_email_code=True)
 
         self.assertEqual(flow.codes, ["123456", "654321"])
-        self.assertEqual(flow.reader.calls, [120])
+        self.assertEqual(flow.reader.calls, [30])
 
     def test_protocol_challenge_is_exposed_for_native_browser_takeover(self):
         account = self._account()
@@ -1675,6 +1811,8 @@ class LoginSecretTests(unittest.TestCase):
                     return Response(200, {"url": "https://auth.openai.com/authorize"})
                 if method == "GET" and "auth.openai.com/authorize" in url:
                     return Response(200, {})
+                if method == "GET" and url.endswith("/api/accounts/client_auth_session_dump"):
+                    return Response(200, {})
                 if method == "POST" and url.endswith("/api/accounts/email-otp/validate"):
                     code = kwargs["json"]["code"]
                     self.validation_codes.append(code)
@@ -1776,6 +1914,80 @@ class LoginSecretTests(unittest.TestCase):
         self.assertEqual(secret, "JBSWY3DPEHPK3PXP")
         self.assertEqual(flow.activation_codes, ["111111", "222222"])
         self.assertTrue(any("动态验证码可能已过期" in message for message in logs))
+
+    def test_protocol_mfa_uses_cookie_session_without_stale_bearer(self):
+        class Cookie:
+            name = "__Secure-next-auth.session-token"
+
+        class Cookies:
+            jar = [Cookie()]
+
+        class Http:
+            cookies = Cookies()
+
+            class Flow:
+                device_id = "device-id"
+
+            _flow = Flow()
+
+        class Flow(ProtocolLoginSecretSetupFlow):
+            def __init__(self, account):
+                super().__init__(account, {"account_id": "account-id"}, Http())
+                self.calls = []
+
+            def _request(self, method, url, **kwargs):
+                self.calls.append((method, url, kwargs))
+                return 200, {"mfa_enabled": False, "factors": {"totp": []}}, ""
+
+        flow = Flow(self._account())
+        flow._mfa_request("GET", "https://chatgpt.com/backend-api/accounts/mfa_info", "stale-token")
+        headers = flow.calls[0][2]["headers"]
+        self.assertNotIn("authorization", headers)
+        self.assertEqual(headers["oai-device-id"], "device-id")
+        self.assertEqual(headers["chatgpt-account-id"], "account-id")
+
+    def test_totp_protocol_enroll_and_activate_send_har_settings_source(self):
+        class Flow(ProtocolLoginSecretSetupFlow):
+            def __init__(self, account):
+                super().__init__(account, {}, object())
+                self.info_calls = 0
+                self.mfa_calls = []
+
+            def _request(self, method, url, **kwargs):
+                self.mfa_calls.append((method, url, kwargs))
+                if url.endswith("/accounts/mfa_info"):
+                    self.info_calls += 1
+                    enabled = self.info_calls > 1
+                    factors = [{"id": "factor-id", "factor_type": "totp"}] if enabled else []
+                    return 200, {"mfa_enabled": enabled, "factors": {"totp": factors}}, ""
+                if url.endswith("/accounts/mfa/enroll"):
+                    return 200, {"secret": "JBSWY3DPEHPK3PXP", "session_id": "session-id", "factor": {"id": "factor-id"}}, ""
+                if url.endswith("/accounts/mfa/user/activate_enrollment"):
+                    return 200, {"success": True}, ""
+                raise AssertionError(f"unexpected request: {method} {url}")
+
+            def _session_json(self):
+                return {"accessToken": "new-access-token"}
+
+        account = self._account()
+        account.totp_secret = ""
+        flow = Flow(account)
+        with patch("sunny_core.login_secret.generate_totp", return_value="123456"), patch(
+            "sunny_core.login_secret.time.sleep"
+        ):
+            flow._setup_2fa("access-token")
+
+        enroll = next(item for item in flow.mfa_calls if item[1].endswith("/accounts/mfa/enroll"))
+        activate = next(item for item in flow.mfa_calls if item[1].endswith("/activate_enrollment"))
+        self.assertEqual(enroll[2]["json"], {"factor_type": "totp", "source": "settings"})
+        self.assertEqual(
+            activate[2]["json"],
+            {"code": "123456", "factor_type": "totp", "session_id": "session-id", "source": "settings"},
+        )
+        for _method, _url, kwargs in (enroll, activate):
+            self.assertEqual(kwargs["headers"]["origin"], "https://chatgpt.com")
+            self.assertEqual(kwargs["headers"]["referer"], "https://chatgpt.com/")
+            self.assertEqual(kwargs["headers"]["authorization"], "Bearer access-token")
 
     def test_totp_protocol_reauthenticates_once_only_after_unauthorized_response(self):
         class FakePage:

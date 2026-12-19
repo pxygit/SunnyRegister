@@ -11,7 +11,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from .auth_challenges import generate_totp
 from .browser_traffic import ProxyTrafficMeter, _response_body_bytes, suspend_http_traffic_hook
@@ -33,9 +33,16 @@ AUTHORIZE_CONTINUE_URL = f"{AUTH_BASE_URL}/api/accounts/authorize/continue"
 REGISTER_PASSWORD_URL = f"{AUTH_BASE_URL}/api/accounts/user/register"
 SEND_EMAIL_OTP_URL = f"{AUTH_BASE_URL}/api/accounts/email-otp/send"
 VALIDATE_EMAIL_OTP_URL = f"{AUTH_BASE_URL}/api/accounts/email-otp/validate"
+AUTH_SESSION_DUMP_URL = f"{AUTH_BASE_URL}/api/accounts/client_auth_session_dump"
 CREATE_ACCOUNT_URL = f"{AUTH_BASE_URL}/api/accounts/create_account"
 EMAIL_OTP_INITIAL_WAIT_SECONDS = 120
 EMAIL_OTP_RESEND_WAIT_SECONDS = 60
+# Browser HAR shows the email-verification SPA triggers the first OTP send by
+# itself after the page loads. Protocol mode only downloads the HTML, so it has
+# to give that implicit send a short grace window, then request the OTP
+# explicitly instead of waiting the full initial timeout for a mail that never
+# arrives.
+EMAIL_OTP_AUTOSEND_GRACE_SECONDS = 30
 _EMAIL_OTP_TIMEOUT_MARKERS = (
     "email otp", "email verification", "email-otp", "邮箱验证码", "协议验证码",
     "openai 邮箱验证码", "openai email code", "重新发送验证码",
@@ -220,6 +227,9 @@ class _ProtocolCallbackSession:
 
     def refresh_session_with_login_secret(self) -> dict[str, Any]:
         return self._flow._refresh_session_with_login_secret()
+
+    def sentinel_headers(self, flow: str) -> dict[str, str]:
+        return self._flow._sentinel_headers(flow)
 
 
 class ProtocolRegistrationFlow:
@@ -996,6 +1006,23 @@ class ProtocolRegistrationFlow:
         )
         return requested_at, (returned_url or verification_url)
 
+    def _sync_client_auth_session(self, referer: str) -> None:
+        """Mirror the auth SPA session dump before reading or validating an OTP."""
+        try:
+            response = self._request(
+                "GET",
+                AUTH_SESSION_DUMP_URL,
+                step="Sync OpenAI client auth session",
+                headers={"accept": "application/json", "referer": referer or f"{AUTH_BASE_URL}/"},
+            )
+        except ProtocolRegistrationError as exc:
+            self.log(f"[认证] client_auth_session_dump 未成功，继续当前认证事务：{str(exc)[:180]}")
+            return
+        if response.status_code != 200:
+            self.log(
+                f"[认证] client_auth_session_dump 返回 HTTP {response.status_code}，继续当前认证事务"
+            )
+
     def _verify_email(
         self,
         continue_url: str,
@@ -1017,36 +1044,64 @@ class ProtocolRegistrationFlow:
                 raise _response_error(page, "Load email verification stage")
         else:
             self.log("[邮箱] 邮箱验证页已由认证初始化加载，跳过重复页面请求")
+        # The browser calls this endpoint after the email-verification page
+        # mounts. It advances the auth transaction and is required before the
+        # OTP validation request in the protocol path.
+        self._sync_client_auth_session(verification_url)
         sent_at = min_timestamp or (time.time() - 5)
+        code = ""
         if request_code:
             sent_at, verification_url = self._send_email_otp(verification_url)
         else:
-            self.log("[邮箱] 认证初始化已自动发送验证码，跳过重复发码")
-        try:
-            code = self._wait_for_email_code(sent_at)
-        except TimeoutError as exc:
-            resent_at, verification_url = self._send_email_otp(verification_url, resend=True)
+            self.log(
+                f"[邮箱] 邮箱验证页已加载，先等待认证初始化自动发送的验证码（最多 {EMAIL_OTP_AUTOSEND_GRACE_SECONDS} 秒）"
+            )
             try:
-                code = self._wait_for_email_code(resent_at, timeout=EMAIL_OTP_RESEND_WAIT_SECONDS)
-            except TimeoutError as resend_exc:
-                raise TimeoutError("重新发送协议验证码后等待 60 秒仍未收到验证码") from resend_exc
+                code = self._wait_for_email_code(sent_at, timeout=EMAIL_OTP_AUTOSEND_GRACE_SECONDS)
+                self.log("[邮箱] 已收到认证初始化自动发送的验证码")
+            except TimeoutError:
+                self.log("[邮箱] 认证初始化未自动送达验证码，改为协议主动请求发送")
+                sent_at, verification_url = self._send_email_otp(verification_url)
+        if not code:
+            try:
+                code = self._wait_for_email_code(sent_at)
+            except TimeoutError as exc:
+                resent_at, verification_url = self._send_email_otp(verification_url, resend=True)
+                try:
+                    code = self._wait_for_email_code(resent_at, timeout=EMAIL_OTP_RESEND_WAIT_SECONDS)
+                except TimeoutError as resend_exc:
+                    raise TimeoutError("重新发送协议验证码后等待 60 秒仍未收到验证码") from resend_exc
         self.recent_email_code = str(code or "").strip()
         self.recent_email_code_at = time.time()
-        validated = self._request(
-            "POST",
-            VALIDATE_EMAIL_OTP_URL,
-            step="Validate email verification code",
-            headers={
-                "accept": "application/json",
-                "content-type": "application/json",
-                "origin": AUTH_BASE_URL,
-                "referer": verification_url,
-                "sec-fetch-dest": "empty",
-                "sec-fetch-mode": "cors",
-                "sec-fetch-site": "same-origin",
-            },
-            data=json.dumps({"code": code}, separators=(",", ":")),
-        )
+        auth_page = str(parse_qs(urlsplit(verification_url).query).get("auth_page", [""])[0] or "")
+        validate_headers = {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "origin": AUTH_BASE_URL,
+            "referer": f"{AUTH_BASE_URL}/",
+            "sec-fetch-dest": "empty",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-site": "same-origin",
+            **generate_datadog_trace_headers(),
+        }
+        if auth_page:
+            validate_headers["openai-auth-page"] = auth_page
+        if self.challenge_strategy == "sentinel_protocol":
+            validated = self._request_with_sentinel_retry(
+                "email_otp_validate",
+                VALIDATE_EMAIL_OTP_URL,
+                step="Validate email verification code",
+                base_headers=validate_headers,
+                data=json.dumps({"code": code}, separators=(",", ":")),
+            )
+        else:
+            validated = self._request(
+                "POST",
+                VALIDATE_EMAIL_OTP_URL,
+                step="Validate email verification code",
+                headers=validate_headers,
+                data=json.dumps({"code": code}, separators=(",", ":")),
+            )
         if validated.status_code != 200:
             raise _response_error(validated, "Validate email verification code")
         result = _json_response(validated, "Validate email verification code")

@@ -185,6 +185,7 @@ def test_protocol_email_timeout_resends_once_before_validation() -> None:
     session = FakeSession([
         FakeResponse(payload={}),
         FakeResponse(payload={}),
+        FakeResponse(payload={}),
         FakeResponse(payload={"page": {"type": "password"}, "continue_url": "https://auth.openai.com/continue"}),
     ])
     flow = Flow(account, session)
@@ -292,6 +293,7 @@ def test_protocol_registration_completes_without_browser() -> None:
         sentinel_response(),
         FakeResponse(payload={"page": {"type": "email_otp_verification"}, "continue_url": "https://auth.openai.com/email-verification"}),
         FakeResponse(text="verification page"),
+        FakeResponse(payload={}),
         FakeResponse(payload={"continue_url": "https://auth.openai.com/email-verification"}),
         FakeResponse(payload={"page": {"type": "about_you"}, "continue_url": "https://auth.openai.com/about-you"}),
         FakeResponse(payload={"page": {"type": "about_you"}}),
@@ -325,9 +327,9 @@ def test_protocol_registration_completes_without_browser() -> None:
     assert result["execution_mode"] == "protocol"
     assert result["protocol_challenge_strategy"] == "native_headless"
     assert result["sentinel_runtime_used"] is False
-    assert result["protocol_traffic"]["requests"] == 17
+    assert result["protocol_traffic"]["requests"] == 18
     assert result["protocol_traffic"]["total_bytes"] > 0
-    assert traffic_meter.snapshot()["requests"] == 17
+    assert traffic_meter.snapshot()["requests"] == 18
     assert traffic_meter.snapshot()["total_bytes"] > 0
     assert set(traffic_meter.snapshot()["by_kind"]) == {"protocol_http"}
     assert checkpoints == [
@@ -490,9 +492,10 @@ def test_sentinel_endpoint_challenge_refreshes_proof_in_same_cookie_session() ->
 def test_verify_email_can_reuse_page_loaded_by_auth_redirect() -> None:
     session = FakeSession(
         [
+            FakeResponse(payload={}),
             FakeResponse(
                 payload={"page": {"type": "about_you"}, "continue_url": "https://auth.openai.com/about-you"}
-            )
+            ),
         ]
     )
     flow = ProtocolRegistrationFlow(
@@ -500,7 +503,8 @@ def test_verify_email_can_reuse_page_loaded_by_auth_redirect() -> None:
         session=session,
     )
     flow.reader = FakeReader(flow.account, lambda _message: None, "")
-    flow._wait_for_email_code = lambda _timestamp: "123456"
+    waits: list[int] = []
+    flow._wait_for_email_code = lambda _timestamp, timeout=120: waits.append(timeout) or "123456"
 
     result = flow._verify_email(
         "https://auth.openai.com/email-verification",
@@ -509,8 +513,74 @@ def test_verify_email_can_reuse_page_loaded_by_auth_redirect() -> None:
     )
 
     assert result["page"]["type"] == "about_you"
-    assert len(session.requests) == 1
-    assert session.requests[0][1].endswith("/api/accounts/email-otp/validate")
+    assert len(session.requests) == 2
+    assert session.requests[0][1].endswith("/api/accounts/client_auth_session_dump")
+    assert session.requests[1][1].endswith("/api/accounts/email-otp/validate")
+    assert waits == [30]
+
+
+def test_verify_email_sentinel_mode_attaches_email_validation_proof() -> None:
+    session = FakeSession([
+        FakeResponse(payload={}),
+        FakeResponse(payload={"page": {"type": "about_you"}, "continue_url": "https://auth.openai.com/about-you"}),
+    ])
+    flow = ProtocolRegistrationFlow(
+        MailAccount("user@outlook.com", "password", "client-id", "refresh-token", "raw"),
+        session=session,
+        challenge_strategy="sentinel_protocol",
+    )
+    flow._wait_for_email_code = lambda _timestamp, timeout=120: "123456"
+    flow._sentinel_headers = Mock(return_value={"openai-sentinel-token": "proof"})
+
+    result = flow._verify_email(
+        "https://auth.openai.com/email-verification?auth_page=page-id",
+        request_code=False,
+        load_page=False,
+    )
+
+    assert result["page"]["type"] == "about_you"
+    flow._sentinel_headers.assert_called_once_with("email_otp_validate")
+    validate_request = session.requests[-1]
+    assert validate_request[1].endswith("/api/accounts/email-otp/validate")
+    assert validate_request[2]["headers"]["openai-sentinel-token"] == "proof"
+    assert validate_request[2]["headers"]["openai-auth-page"] == "page-id"
+
+
+def test_verify_email_requests_code_explicitly_when_autosend_never_arrives() -> None:
+    class Flow(ProtocolRegistrationFlow):
+        def __init__(self, account, session):
+            super().__init__(account, session=session)
+            self.waits = []
+
+        def _wait_for_email_code(self, min_timestamp, *, timeout=120):
+            self.waits.append(timeout)
+            if len(self.waits) == 1:
+                raise TimeoutError("autosend never arrived")
+            return "654321"
+
+    account = MailAccount("user@outlook.com", "password", "client", "refresh", "raw")
+    session = FakeSession([
+        FakeResponse(payload={}),
+        FakeResponse(payload={}),
+        FakeResponse(payload={"page": {"type": "password"}, "continue_url": "https://auth.openai.com/continue"}),
+    ])
+    flow = Flow(account, session)
+    logs: list[str] = []
+    flow.log = logs.append
+
+    result = flow._verify_email(
+        "https://auth.openai.com/email-verification",
+        request_code=False,
+        load_page=False,
+        min_timestamp=1234.5,
+    )
+
+    assert result["page"]["type"] == "password"
+    assert flow.waits == [30, 120]
+    send_requests = [request for request in session.requests if request[1].endswith("/api/accounts/email-otp/send")]
+    assert len(send_requests) == 1
+    assert send_requests[0][2]["headers"]["referer"] == "https://auth.openai.com/email-verification"
+    assert any("改为协议主动请求发送" in item for item in logs)
 
 
 def test_protocol_password_verification_uses_har_sentinel_flow() -> None:

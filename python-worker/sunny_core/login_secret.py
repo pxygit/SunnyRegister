@@ -6,16 +6,19 @@ import re
 import secrets
 import time
 from typing import Any, Callable
+from urllib.parse import parse_qs, urlsplit
 
 from .auth_challenges import generate_totp
 from .browser_backend import open_registration_browser
 from .browser_traffic import BrowserTrafficOptimizer, ProxyTrafficMeter
 from .mailbox import MailAccount, create_mailbox_reader
 from .openai_auth import CHATGPT_BASE_URL, generate_register_fingerprint
+from .sentinel import generate_datadog_trace_headers
 
 AUTH_BASE_URL = "https://auth.openai.com"
 PASSWORD_ADD_URL = f"{AUTH_BASE_URL}/api/accounts/password/add"
 EMAIL_OTP_VALIDATE_URL = f"{AUTH_BASE_URL}/api/accounts/email-otp/validate"
+AUTH_SESSION_DUMP_URL = f"{AUTH_BASE_URL}/api/accounts/client_auth_session_dump"
 MFA_INFO_URL = f"{CHATGPT_BASE_URL}/backend-api/accounts/mfa_info"
 MFA_ENROLL_URL = f"{CHATGPT_BASE_URL}/backend-api/accounts/mfa/enroll"
 MFA_ACTIVATE_URL = f"{CHATGPT_BASE_URL}/backend-api/accounts/mfa/user/activate_enrollment"
@@ -70,6 +73,20 @@ def _password_already_set(result: dict[str, Any]) -> bool:
         if code in {"password_already_set", "password_exists", "already_set"} or "already have a password" in message or "password already exists" in message:
             return True
     return False
+
+
+def _is_chatgpt_callback_url(url: str) -> bool:
+    """Only follow the ChatGPT OAuth callback returned by password/add."""
+    try:
+        parsed = urlsplit(str(url or "").strip())
+    except ValueError:
+        return False
+    host = str(parsed.hostname or "").lower()
+    return (
+        parsed.scheme == "https"
+        and (host == "chatgpt.com" or host.endswith(".chatgpt.com"))
+        and parsed.path.startswith("/api/auth/callback/")
+    )
 
 
 def _wrong_email_otp(result: dict[str, Any] | None, text: str = "") -> bool:
@@ -139,6 +156,12 @@ def _invalid_auth_step(result: dict[str, Any] | None, text: str = "") -> bool:
 RECENT_EMAIL_CODE_MAX_AGE_SECONDS = 120
 EMAIL_OTP_INITIAL_WAIT_SECONDS = 120
 EMAIL_OTP_RESEND_WAIT_SECONDS = 60
+# Loading the auth page alone does not send the OTP in protocol mode (the
+# browser SPA triggers it with its own JavaScript). Give the implicit send a
+# short grace window, then request the code explicitly instead of waiting the
+# full initial timeout for a mail that was never triggered.
+EMAIL_OTP_AUTOSEND_GRACE_SECONDS = 30
+EMAIL_OTP_REAUTH_WAIT_AFTER_SEND_SECONDS = 60
 LOGIN_SECRET_STEP_TIMEOUT_SECONDS = 30
 
 
@@ -900,6 +923,17 @@ class LoginSecretSetupFlow:
             self.account.chatgpt_password = password
             self._persist_credential("password", password)
             self.log("[登录密钥] 已通过 OpenAI 协议接口添加 ChatGPT 密码（内容不写日志）")
+            data = protocol_result.get("data")
+            callback_url = str(data.get("continue_url") or "") if isinstance(data, dict) else ""
+            if callback_url and _is_chatgpt_callback_url(callback_url):
+                # Same as protocol mode: the browser loads the OAuth callback
+                # returned from password/add before calling mfa_info. Without
+                # loading it, the following mfa_info call sees a stale session.
+                try:
+                    page.goto(callback_url, wait_until="domcontentloaded", timeout=60000)
+                    self.log("[登录密钥] 已跟随添加密码后的 ChatGPT 登录回调，刷新当前登录态")
+                except Exception as callback_exc:
+                    self.log(f"[登录密钥] 添加密码后的 ChatGPT 登录回调加载异常：{str(callback_exc)[:180]}")
             return password
         if _password_already_set(protocol_result):
             raise RuntimeError("远端 ChatGPT 已存在密码，但本地没有密码凭证，无法恢复原密码；请在账户管理中手动录入或重置后重试")
@@ -1187,7 +1221,7 @@ class LoginSecretSetupFlow:
                 const headers = {'accept':'application/json','content-type':'application/json'};
                 if (token) headers.authorization = 'Bearer ' + token;
                 const response = await fetch('/backend-api/accounts/mfa/enroll', {
-                    method:'POST',credentials:'include',headers,body:JSON.stringify({factor_type:'totp'})
+                    method:'POST',credentials:'include',headers,body:JSON.stringify({factor_type:'totp',source:'settings'})
                 });
                 const text=await response.text(); let data={}; try { data=JSON.parse(text); } catch (_) {}
                 return {ok:response.ok,status:response.status,data,text:text.slice(0,500)};
@@ -1203,7 +1237,7 @@ class LoginSecretSetupFlow:
                 if (token) headers.authorization = 'Bearer ' + token;
                 const response = await fetch('/backend-api/accounts/mfa/user/activate_enrollment', {
                     method:'POST',credentials:'include',headers,
-                    body:JSON.stringify({code,factor_type:'totp',session_id:sessionId})
+                    body:JSON.stringify({code,factor_type:'totp',session_id:sessionId,source:'settings'})
                 });
                 const text=await response.text(); let data={}; try { data=JSON.parse(text); } catch (_) {}
                 return {ok:response.ok,status:response.status,data,text:text.slice(0,500)};
@@ -1542,6 +1576,13 @@ class ProtocolLoginSecretSetupFlow:
 
     def _request(self, method: str, url: str, **kwargs) -> tuple[int, Any, str]:
         self._check_cancelled()
+        sentinel_flow = str(kwargs.pop("sentinel_flow", "") or "").strip()
+        if sentinel_flow:
+            sentinel_builder = getattr(self.http, "sentinel_headers", None)
+            if callable(sentinel_builder):
+                headers = dict(kwargs.get("headers") or {})
+                headers.update(sentinel_builder(sentinel_flow))
+                kwargs["headers"] = headers
         kwargs.setdefault("timeout", 30)
         response = self.http.request(method, url, **kwargs)
         text = str(getattr(response, "text", "") or "")
@@ -1556,6 +1597,45 @@ class ProtocolLoginSecretSetupFlow:
         if status < 200 or status >= 300:
             raise RuntimeError(f"{operation}失败: HTTP {status} {text[:240]}")
         return data
+
+    def _prime_auth_session(self, referer: str = "") -> dict[str, Any]:
+        """Advance the auth SPA transaction like the browser client_auth_session_dump call."""
+        status, data, text = self._request(
+            "GET",
+            AUTH_SESSION_DUMP_URL,
+            headers={"accept": "application/json", "referer": referer or f"{AUTH_BASE_URL}/"},
+        )
+        if status != 200:
+            self.log(f"[认证] client_auth_session_dump 返回 HTTP {status}，继续当前认证事务")
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _chatgpt_session_cookie_available(self) -> bool:
+        cookie_owner = self.http
+        if getattr(cookie_owner, "cookies", None) is None:
+            cookie_owner = getattr(getattr(self.http, "_flow", None), "session", None)
+        cookies = getattr(getattr(cookie_owner, "cookies", None), "jar", None)
+        if cookies is None:
+            return False
+        for cookie in cookies:
+            name = str(getattr(cookie, "name", "") or "").lower()
+            if name in {"__secure-next-auth.session-token", "next-auth.session-token"}:
+                return True
+        return False
+
+    def _protocol_device_id(self) -> str:
+        flow = getattr(self.http, "_flow", None)
+        return str(getattr(flow, "device_id", "") or "").strip()
+
+    def _current_workspace_id(self) -> str:
+        session_json = self.session.get("session_json") if isinstance(self.session.get("session_json"), dict) else {}
+        account = session_json.get("account") if isinstance(session_json.get("account"), dict) else {}
+        return str(
+            self.session.get("account_id")
+            or self.session.get("workspace_id")
+            or account.get("id")
+            or ""
+        ).strip()
 
     def _session_json(self) -> dict[str, Any]:
         status, data, text = self._request(
@@ -1676,15 +1756,15 @@ class ProtocolLoginSecretSetupFlow:
         from urllib.parse import urlencode
 
         query_params = {
-            "connection": "password",
+            "prompt": "login",
+            "screen_hint": "login_or_signup",
             "login_hint": self.account.email,
             "reauth": "password",
             "max_age": "0",
         }
-        protocol_flow = getattr(self.http, "_flow", None)
-        device_id = str(getattr(protocol_flow, "device_id", "") or "").strip()
-        if device_id:
-            query_params["ext-oai-did"] = device_id
+        workspace_id = self._current_workspace_id()
+        if workspace_id:
+            query_params["current_workspace_id"] = workspace_id
         if post_login_add_password:
             query_params["post_login_add_password"] = "true"
         query = urlencode(query_params)
@@ -1719,9 +1799,10 @@ class ProtocolLoginSecretSetupFlow:
         )
         if status >= 400:
             raise RuntimeError(f"加载 ChatGPT 重认证页面失败: HTTP {status} {text[:180]}")
+        self._prime_auth_session(f"{AUTH_BASE_URL}/")
         code_timestamp = sent_at
         rejected_codes: set[str] = set()
-        resend_attempted = False
+        otp_requested = False
         for attempt in range(2):
             using_recent_code = False
             if (
@@ -1741,51 +1822,47 @@ class ProtocolLoginSecretSetupFlow:
                 ):
                     self.recent_email_code_attempted = True
                     self.log("[登录密钥] 注册/登录阶段邮箱验证码已超过复用窗口，将读取最新验证码")
+                wait_timeout = EMAIL_OTP_INITIAL_WAIT_SECONDS if otp_requested else EMAIL_OTP_AUTOSEND_GRACE_SECONDS
                 try:
-                    code = self._wait_for_distinct_code(
-                        reader,
-                        code_timestamp,
-                        rejected_codes,
-                        EMAIL_OTP_INITIAL_WAIT_SECONDS,
-                    ) if rejected_codes else self._wait_for_code(
-                        reader, code_timestamp, EMAIL_OTP_INITIAL_WAIT_SECONDS
-                    )
+                    code = self._wait_for_reauth_code(reader, code_timestamp, rejected_codes, wait_timeout)
                 except TimeoutError as exc:
-                    if resend_attempted:
-                        raise TimeoutError("邮箱验证码等待 120 秒后超时，重认证重发次数已用尽") from exc
-                    sent_at = time.time() - 2
-                    resend_status, _resend_payload, resend_text = self._request(
-                        "GET",
-                        f"{AUTH_BASE_URL}/api/accounts/email-otp/send",
-                        headers={
-                            "accept": "application/json, text/plain, */*",
-                            "origin": AUTH_BASE_URL,
-                            "referer": auth_url,
-                        },
+                    if otp_requested:
+                        raise TimeoutError(f"主动请求协议重认证验证码后等待 {EMAIL_OTP_REAUTH_WAIT_AFTER_SEND_SECONDS} 秒仍未收到验证码") from exc
+                    # Loading the auth page only renders the verification step;
+                    # the browser SPA is what triggers the first OTP send. The
+                    # protocol path has to request it explicitly after a short
+                    # grace window instead of waiting 120 seconds for nothing.
+                    self.log(
+                        f"[邮箱] {EMAIL_OTP_AUTOSEND_GRACE_SECONDS} 秒内未收到协议重认证页面自动发送的验证码，"
+                        "改为主动请求发送，继续等待 120 秒"
                     )
-                    if resend_status != 200:
-                        raise RuntimeError(
-                            f"重新发送 OpenAI 邮箱验证码失败: HTTP {resend_status} {resend_text[:180]}"
-                        ) from exc
-                    resend_attempted = True
-                    self.log("[邮箱] 120 秒未收到协议重认证验证码，已重新发送，继续等待 60 秒")
-                    code_timestamp = sent_at
+                    code_timestamp = self._request_reauth_email_otp(auth_url)
+                    sent_at = code_timestamp
+                    otp_requested = True
                     try:
-                        code = self._wait_for_distinct_code(
-                            reader,
-                            code_timestamp,
-                            rejected_codes,
-                            EMAIL_OTP_RESEND_WAIT_SECONDS,
-                        ) if rejected_codes else self._wait_for_code(
-                            reader, code_timestamp, EMAIL_OTP_RESEND_WAIT_SECONDS
+                        code = self._wait_for_reauth_code(
+                            reader, code_timestamp, rejected_codes, EMAIL_OTP_REAUTH_WAIT_AFTER_SEND_SECONDS
                         )
                     except TimeoutError as resend_exc:
-                        raise TimeoutError("重新发送协议重认证验证码后等待 60 秒仍未收到验证码") from resend_exc
+                        raise TimeoutError(
+                            f"主动请求协议重认证验证码后等待 {EMAIL_OTP_REAUTH_WAIT_AFTER_SEND_SECONDS} 秒仍未收到验证码"
+                        ) from resend_exc
+            auth_page = str(parse_qs(urlsplit(auth_url).query).get("auth_page", [""])[0] or "")
+            validate_headers = {
+                "accept": "application/json",
+                "content-type": "application/json",
+                "origin": AUTH_BASE_URL,
+                "referer": f"{AUTH_BASE_URL}/",
+                **generate_datadog_trace_headers(),
+            }
+            if auth_page:
+                validate_headers["openai-auth-page"] = auth_page
             status, payload, text = self._request(
                 "POST",
                 EMAIL_OTP_VALIDATE_URL,
-                headers={"accept": "application/json", "content-type": "application/json", "origin": AUTH_BASE_URL, "referer": auth_url},
+                headers=validate_headers,
                 json={"code": code},
+                sentinel_flow="email_otp_validate",
             )
             if 200 <= status < 300:
                 if using_recent_code:
@@ -1818,20 +1895,57 @@ class ProtocolLoginSecretSetupFlow:
             },
             allow_redirects=True,
         )
+        self._prime_auth_session(f"{AUTH_BASE_URL}/")
         return self._session_json()
+
+    def _wait_for_reauth_code(
+        self,
+        reader,
+        code_timestamp: float,
+        rejected_codes: set[str],
+        timeout: int,
+    ) -> str:
+        if rejected_codes:
+            return self._wait_for_distinct_code(reader, code_timestamp, rejected_codes, timeout)
+        return self._wait_for_code(reader, code_timestamp, timeout)
+
+    def _request_reauth_email_otp(self, auth_url: str) -> float:
+        """Request the reauthentication OTP over the protocol path; returns its timestamp."""
+        sent_at = time.time() - 2
+        status, _payload, text = self._request(
+            "GET",
+            f"{AUTH_BASE_URL}/api/accounts/email-otp/send",
+            headers={
+                "accept": "application/json, text/plain, */*",
+                "origin": AUTH_BASE_URL,
+                "referer": auth_url,
+            },
+        )
+        if status != 200:
+            raise RuntimeError(f"请求发送 OpenAI 邮箱验证码失败: HTTP {status} {text[:180]}")
+        self.log("[邮箱] 协议模式已主动请求发送 OpenAI 邮箱验证码")
+        return sent_at
 
     def _add_password(self, password: str) -> dict[str, Any]:
         self._reauthenticate(
             f"{CHATGPT_BASE_URL}/?action=add_password",
-            prefer_recent_email_code=True,
+            prefer_recent_email_code=False,
             post_login_add_password=True,
         )
+        self._prime_auth_session(f"{AUTH_BASE_URL}/")
         for attempt in range(2):
             status, data, text = self._request(
                 "POST",
                 PASSWORD_ADD_URL,
-                headers={"accept": "application/json", "content-type": "application/json", "origin": AUTH_BASE_URL},
+                headers={
+                    "accept": "application/json",
+                    "content-type": "application/json",
+                    "origin": AUTH_BASE_URL,
+                    "referer": f"{AUTH_BASE_URL}/",
+                    **generate_datadog_trace_headers(),
+                },
                 json={"password": password},
+                sentinel_flow="password_reset",
             )
             result = {"status": status, "data": data, "error": data.get("error") if isinstance(data, dict) else None}
             if _password_already_set(result):
@@ -1840,6 +1954,35 @@ class ProtocolLoginSecretSetupFlow:
                 self.log("[登录密钥] 已通过同一协议登录态添加 ChatGPT 密码（内容不写日志）")
                 self.account.chatgpt_password = password
                 self._persist_credential("password", password)
+                # password/add only updates the auth transaction. The HAR shows
+                # the browser then loads the returned ChatGPT OAuth callback
+                # (password/add -> callback/openai -> settings/security) before
+                # mfa_info succeeds. Without following it the current ChatGPT
+                # session is stale and mfa_info answers 401/403, forcing a
+                # needless reauthentication and another email OTP.
+                callback_url = str((data or {}).get("continue_url") or "") if isinstance(data, dict) else ""
+                if callback_url and _is_chatgpt_callback_url(callback_url):
+                    try:
+                        callback_status, _callback_data, callback_text = self._request(
+                            "GET",
+                            callback_url,
+                            headers={
+                                "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                                "referer": f"{AUTH_BASE_URL}/",
+                            },
+                            allow_redirects=True,
+                        )
+                    except Exception as callback_exc:
+                        # The password itself is already saved remotely and
+                        # locally; a failed callback load must not discard it.
+                        self.log(f"[登录密钥] 添加密码后的 ChatGPT 登录回调加载异常：{str(callback_exc)[:180]}")
+                    else:
+                        if callback_status >= 400:
+                            self.log(
+                                f"[登录密钥] 添加密码后的 ChatGPT 登录回调返回 HTTP {callback_status}，继续读取当前登录态"
+                            )
+                        else:
+                            self.log("[登录密钥] 已跟随添加密码后的 ChatGPT 登录回调，刷新当前协议登录态")
                 return self._session_json()
             invalid_step = _invalid_auth_step(result, text)
             invalid_state = _invalid_auth_state(result, text)
@@ -1862,9 +2005,10 @@ class ProtocolLoginSecretSetupFlow:
                 self.log("[登录密钥] 密码协议接口要求重新认证，将最多重认证一次后重试")
                 self._reauthenticate(
                     f"{CHATGPT_BASE_URL}/?action=add_password",
-                    prefer_recent_email_code=True,
+                    prefer_recent_email_code=False,
                     post_login_add_password=True,
                 )
+                self._prime_auth_session(f"{AUTH_BASE_URL}/")
                 continue
             self._require_ok(status, data, text, "添加 ChatGPT 密码")
         raise RuntimeError("添加 ChatGPT 密码失败: 未获得有效响应")
@@ -1879,7 +2023,27 @@ class ProtocolLoginSecretSetupFlow:
         return headers
 
     def _mfa_request(self, method: str, url: str, access_token: str, **kwargs) -> tuple[int, Any, str]:
-        kwargs["headers"] = {**self._auth_headers(access_token, json_body=method.upper() == "POST"), **(kwargs.get("headers") or {})}
+        headers = {"accept": "application/json"}
+        if method.upper() == "POST":
+            headers["content-type"] = "application/json"
+        # The browser reference flow authenticates these calls with the
+        # ChatGPT cookie session. A stale Bearer token can override the fresh
+        # session created by password/add, so only use it when cookies are not
+        # available.
+        if access_token and not self._chatgpt_session_cookie_available():
+            headers["authorization"] = f"Bearer {access_token}"
+        device_id = self._protocol_device_id()
+        if device_id:
+            headers["oai-device-id"] = device_id
+        account_id = str(self.session.get("account_id") or "").strip()
+        if account_id:
+            headers["chatgpt-account-id"] = account_id
+        headers.update({
+            "origin": CHATGPT_BASE_URL,
+            "referer": f"{CHATGPT_BASE_URL}/",
+            **(kwargs.get("headers") or {}),
+        })
+        kwargs["headers"] = headers
         return self._request(method, url, **kwargs)
 
     @staticmethod
@@ -1901,7 +2065,9 @@ class ProtocolLoginSecretSetupFlow:
         info_data = info if isinstance(info, dict) else {}
         if info_data.get("mfa_enabled") is True or self._totp_factors(info_data):
             raise RuntimeError("ChatGPT 已启用 TOTP，但本地没有对应 2FA 密钥，无法恢复原密钥")
-        status, enrolled, text = self._mfa_request("POST", MFA_ENROLL_URL, access_token, json={"factor_type": "totp"})
+        status, enrolled, text = self._mfa_request(
+            "POST", MFA_ENROLL_URL, access_token, json={"factor_type": "totp", "source": "settings"}
+        )
         enrolled = self._require_ok(status, enrolled, text, "2FA enroll")
         secret = str((enrolled or {}).get("secret") or "") if isinstance(enrolled, dict) else ""
         session_id = str((enrolled or {}).get("session_id") or "") if isinstance(enrolled, dict) else ""
@@ -1916,7 +2082,7 @@ class ProtocolLoginSecretSetupFlow:
             code = generate_totp(secret)
             status, activation, text = self._mfa_request(
                 "POST", MFA_ACTIVATE_URL, access_token,
-                json={"code": code, "factor_type": "totp", "session_id": session_id},
+                json={"code": code, "factor_type": "totp", "session_id": session_id, "source": "settings"},
             )
             data = activation if isinstance(activation, dict) else {}
             if status == 401 and attempt == 0:
