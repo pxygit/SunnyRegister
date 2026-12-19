@@ -1,7 +1,7 @@
 """
 OpenAI Sentinel Token 生成器 (纯算法逆向)
 
-逆向自: https://sentinel.openai.com/sentinel/20260219f9f6/sdk.js
+逆向自: https://sentinel.openai.com/sentinel/20260810913b/sdk.js
 
 sentinel token 结构:
   {p: enforcement_token, t: turnstile_proof, c: server_challenge, id: device_id, flow: flow_name}
@@ -53,7 +53,7 @@ def fnv1a_32(s: str) -> str:
 # 浏览器指纹数据 (伪造)
 # ============================================================
 FAKE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:144.0) Gecko/20100101 Firefox/144.0"
-FAKE_SCRIPT_URL = "https://sentinel.openai.com/sentinel/20260219f9f6/sdk.js"
+FAKE_SCRIPT_URL = "https://sentinel.openai.com/sentinel/20260810913b/sdk.js"
 FAKE_DATA_BUILD = "070b149f77ea"
 
 # 预定义的 document/window keys 池
@@ -64,7 +64,7 @@ WINDOW_KEYS = ["location", "navigator", "history", "screen", "document", "window
 NAVIGATOR_KEYS = ["userAgent", "language", "languages", "platform", "vendor", "vendorSub", "product", "productSub", "appName", "appVersion", "appCodeName", "hardwareConcurrency", "deviceMemory", "maxTouchPoints", "cookieEnabled", "onLine", "doNotTrack", "geolocation", "mediaDevices", "permissions", "clipboard", "credentials", "keyboard", "locks", "serviceWorker", "presentation", "usb", "bluetooth", "gamepadInputSource", "wakeLock", "deviceMemory", "connection", "plugins", "mimeTypes", "pdfViewerEnabled", "webkitPersistentStorage", "webkitTemporaryStorage"]
 
 SCRIPT_SRCS = [
-    "https://sentinel.openai.com/sentinel/20260219f9f6/sdk.js",
+    "https://sentinel.openai.com/sentinel/20260810913b/sdk.js",
     "https://cdn.oaistatic.com/assets/manifest.js",
     "https://cdn.oaistatic.com/assets/vendor.js",
     "https://cdn.oaistatic.com/assets/main.js",

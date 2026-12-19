@@ -815,7 +815,7 @@ async function main(argv = process.argv.slice(2), writeOutput = true, inMemoryCh
         args["script-src"],
         cfg("scriptSrc", "script_src"),
         process.env.SENTINEL_SCRIPT_SRC,
-      "https://sentinel.openai.com/backend-api/sentinel/sdk.js",
+      "https://sentinel.openai.com/sentinel/20260810913b/sdk.js",
       ),
     buildId: pick(args["build-id"], cfg("buildId", "build_id"), process.env.SENTINEL_BUILD_ID, "prod-4987068829830ddc3ae6683bd4e633f61b79dec9"),
     cookie: noCookie
