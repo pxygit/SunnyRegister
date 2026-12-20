@@ -887,6 +887,8 @@ class LoginSecretTests(unittest.TestCase):
         send_requests = [item for item in flow.requests if item[1].endswith("/api/accounts/passwordless/send-otp")]
         self.assertEqual(len(send_requests), 1)
         self.assertEqual(send_requests[0][2]["headers"]["referer"], "https://auth.openai.com/")
+        self.assertEqual(send_requests[0][2]["headers"]["content-type"], "application/json")
+        self.assertEqual(send_requests[0][2]["json"], {})
         self.assertEqual(send_requests[0][2]["sentinel_flow"], "authorize_continue")
         # The explicit send must happen right after the grace window, before
         # the long wait for the delivered OTP.

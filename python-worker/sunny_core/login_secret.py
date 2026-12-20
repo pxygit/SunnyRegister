@@ -1902,15 +1902,33 @@ class ProtocolLoginSecretSetupFlow:
         # prevents URL-based readers from recording the new OTP as baseline.
         reader = self._reader_instance()
         sent_at = time.time()
+        auth_page_headers = {
+            "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "referer": f"{CHATGPT_BASE_URL}/",
+        }
+        # curl_cffi may discard redirect history when redirects are enabled.
+        # Capture the auth_page-bearing Location first, then load that exact
+        # page so subsequent API calls receive openai-auth-page.
         status, _data, text = self._request(
             "GET",
             auth_url,
-            headers={
-                "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "referer": f"{CHATGPT_BASE_URL}/",
-            },
-            allow_redirects=True,
+            headers=auth_page_headers,
+            allow_redirects=False,
         )
+        if 300 <= status < 400 and self._auth_page_url:
+            status, _data, text = self._request(
+                "GET",
+                self._auth_page_url,
+                headers=auth_page_headers,
+                allow_redirects=True,
+            )
+        elif 300 <= status < 400:
+            status, _data, text = self._request(
+                "GET",
+                auth_url,
+                headers=auth_page_headers,
+                allow_redirects=True,
+            )
         if status >= 400:
             raise RuntimeError(f"加载 ChatGPT 重认证页面失败: HTTP {status} {text[:180]}")
         page_path = urlsplit(self._auth_page_url or auth_url).path
@@ -2035,11 +2053,12 @@ class ProtocolLoginSecretSetupFlow:
             headers={
                 "accept": "*/*",
                 "cache-control": "no-cache",
+                "content-type": "application/json",
                 "origin": AUTH_BASE_URL,
                 "pragma": "no-cache",
                 "referer": f"{AUTH_BASE_URL}/",
             },
-            data="",
+            json={},
             sentinel_flow="authorize_continue",
         )
         if status != 200:
