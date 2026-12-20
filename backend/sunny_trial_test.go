@@ -67,54 +67,6 @@ func TestSunnyTrialConcurrencyDefaultsAndLimits(t *testing.T) {
 	}
 }
 
-func TestSunnyCommerceCheckRetriesOnceAndMergesPartialResults(t *testing.T) {
-	previousCheck := sunnyCheckCommerce
-	callCount := 0
-	sunnyCheckCommerce = func(context.Context, string) sunnyCommerceProbeResult {
-		callCount++
-		if callCount == 1 {
-			return sunnyCommerceProbeResult{
-				Eligibility:    sunnyTrialEligible,
-				TrialState:     sunnyTrialEligible,
-				TrialMessage:   "eligible",
-				CheckoutKind:   sunnyCheckoutUnknown,
-				CheckoutError:  "temporary checkout error",
-				PaymentMethods: nil,
-			}
-		}
-		return sunnyCommerceProbeResult{
-			Eligibility:    sunnyTrialUnknown,
-			TrialError:     "temporary trial error",
-			CheckoutKind:   "oaics",
-			PaymentMethods: []string{"card"},
-		}
-	}
-	t.Cleanup(func() { sunnyCheckCommerce = previousCheck })
-
-	result, retried := checkSunnyCommerceWithRetry(context.Background(), "access-token")
-	if !retried || callCount != 2 {
-		t.Fatalf("retried=%v calls=%d, want retried once", retried, callCount)
-	}
-	if result.Eligibility != sunnyTrialEligible || result.CheckoutKind != "oaics" || len(result.PaymentMethods) != 1 {
-		t.Fatalf("partial results were not merged: %#v", result)
-	}
-}
-
-func TestSunnyCommerceCheckDoesNotRetryInvalidToken(t *testing.T) {
-	previousCheck := sunnyCheckCommerce
-	callCount := 0
-	sunnyCheckCommerce = func(context.Context, string) sunnyCommerceProbeResult {
-		callCount++
-		return sunnyCommerceProbeResult{Eligibility: sunnyTrialUnknown, CheckoutKind: sunnyCheckoutUnknown, InvalidToken: true, TrialError: "expired"}
-	}
-	t.Cleanup(func() { sunnyCheckCommerce = previousCheck })
-
-	_, retried := checkSunnyCommerceWithRetry(context.Background(), "expired-token")
-	if retried || callCount != 1 {
-		t.Fatalf("invalid token retried=%v calls=%d, want no retry", retried, callCount)
-	}
-}
-
 func prepareSunnyTrialAccount(t *testing.T, s *Server) SunnySession {
 	t.Helper()
 	if err := s.db.Create(&SunnyProxy{Address: "http://jp-trial.example:8080", Country: "JP", PurposeTags: sunnyProxyPurposeCommerce, Status: "enabled", Enabled: true}).Error; err != nil {
@@ -151,8 +103,8 @@ func TestSunnyTrialTaskPersistsAndFiltersEligibility(t *testing.T) {
 	}
 
 	previousCheck := sunnyCheckTrialOnly
-	sunnyCheckTrialOnly = func(context.Context, string) sunnyCommerceProbeResult {
-		return sunnyCommerceProbeResult{Eligibility: sunnyTrialEligible, TrialState: sunnyTrialEligible, TrialMessage: "该账号有 ChatGPT Plus 0 元试用资格"}
+	sunnyCheckTrialOnly = func(context.Context, string) sunnyTrialProbeResult {
+		return sunnyTrialProbeResult{Eligibility: sunnyTrialEligible, TrialState: sunnyTrialEligible, TrialMessage: "该账号有 ChatGPT Plus 0 元试用资格"}
 	}
 	t.Cleanup(func() { sunnyCheckTrialOnly = previousCheck })
 
@@ -184,8 +136,8 @@ func TestSunnyTrialTaskDoesNotOverwriteCheckoutOrPaymentData(t *testing.T) {
 		t.Fatal(err)
 	}
 	previousCheck := sunnyCheckTrialOnly
-	sunnyCheckTrialOnly = func(context.Context, string) sunnyCommerceProbeResult {
-		return sunnyCommerceProbeResult{Eligibility: sunnyTrialIneligible, TrialState: sunnyTrialIneligible}
+	sunnyCheckTrialOnly = func(context.Context, string) sunnyTrialProbeResult {
+		return sunnyTrialProbeResult{Eligibility: sunnyTrialIneligible, TrialState: sunnyTrialIneligible}
 	}
 	t.Cleanup(func() { sunnyCheckTrialOnly = previousCheck })
 
@@ -206,8 +158,8 @@ func TestSunnyTrialInvalidTokenClearsEligibilityAndMarksATInvalid(t *testing.T) 
 		t.Fatal(err)
 	}
 	previousCheck := sunnyCheckTrialOnly
-	sunnyCheckTrialOnly = func(context.Context, string) sunnyCommerceProbeResult {
-		return sunnyCommerceProbeResult{Eligibility: sunnyTrialUnknown, TrialError: "accessToken 无效或已过期", InvalidToken: true}
+	sunnyCheckTrialOnly = func(context.Context, string) sunnyTrialProbeResult {
+		return sunnyTrialProbeResult{Eligibility: sunnyTrialUnknown, TrialError: "accessToken 无效或已过期", InvalidToken: true}
 	}
 	t.Cleanup(func() { sunnyCheckTrialOnly = previousCheck })
 
@@ -242,8 +194,8 @@ func TestSunnyTrialDoesNotQueueDuplicateRenewalForActiveAccount(t *testing.T) {
 	session := prepareSunnyTrialAccount(t, s)
 	activeRenewal := s.createTask("sunny_refresh_session", "sunny", map[string]any{"account_ids": []uint{session.AccountID}}, 1)
 	previousCheck := sunnyCheckTrialOnly
-	sunnyCheckTrialOnly = func(context.Context, string) sunnyCommerceProbeResult {
-		return sunnyCommerceProbeResult{Eligibility: sunnyTrialUnknown, TrialError: "accessToken 无效或已过期", InvalidToken: true}
+	sunnyCheckTrialOnly = func(context.Context, string) sunnyTrialProbeResult {
+		return sunnyTrialProbeResult{Eligibility: sunnyTrialUnknown, TrialError: "accessToken 无效或已过期", InvalidToken: true}
 	}
 	t.Cleanup(func() { sunnyCheckTrialOnly = previousCheck })
 
@@ -376,9 +328,9 @@ func TestSunnyTrialTaskUsesOnlySelectedCountriesAndMergesHistory(t *testing.T) {
 
 	previousCheck := sunnyCheckTrialOnly
 	calledProxies := []string{}
-	sunnyCheckTrialOnly = func(ctx context.Context, _ string) sunnyCommerceProbeResult {
+	sunnyCheckTrialOnly = func(ctx context.Context, _ string) sunnyTrialProbeResult {
 		calledProxies = append(calledProxies, text(ctx.Value(sunnyTrialProxyContextKey{})))
-		return sunnyCommerceProbeResult{Eligibility: sunnyTrialIneligible, TrialState: sunnyTrialIneligible, TrialMessage: "ineligible"}
+		return sunnyTrialProbeResult{Eligibility: sunnyTrialIneligible, TrialState: sunnyTrialIneligible, TrialMessage: "ineligible"}
 	}
 	t.Cleanup(func() { sunnyCheckTrialOnly = previousCheck })
 
@@ -461,8 +413,8 @@ func TestSunnyTrialTasksSkipSessionsAlreadyBeingChecked(t *testing.T) {
 	}
 
 	previousCheck := sunnyCheckTrialOnly
-	sunnyCheckTrialOnly = func(context.Context, string) sunnyCommerceProbeResult {
-		return sunnyCommerceProbeResult{Eligibility: sunnyTrialEligible, TrialState: sunnyTrialEligible, TrialMessage: "eligible"}
+	sunnyCheckTrialOnly = func(context.Context, string) sunnyTrialProbeResult {
+		return sunnyTrialProbeResult{Eligibility: sunnyTrialEligible, TrialState: sunnyTrialEligible, TrialMessage: "eligible"}
 	}
 	t.Cleanup(func() { sunnyCheckTrialOnly = previousCheck })
 	s.executeSunnyTrialTask(&secondTask, secondPayload)
@@ -472,109 +424,5 @@ func TestSunnyTrialTasksSkipSessionsAlreadyBeingChecked(t *testing.T) {
 	}
 	if secondTask.Status != TaskSucceeded || firstTask.Status != TaskPending {
 		t.Fatalf("unexpected task statuses: first=%q second=%q", firstTask.Status, secondTask.Status)
-	}
-}
-
-func TestSunnyCommerceWorkerResponse(t *testing.T) {
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/probe-commerce" || r.Method != http.MethodPost {
-			t.Fatalf("unexpected worker request: %s %s", r.Method, r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer worker-secret" {
-			t.Fatalf("authorization = %q", got)
-		}
-		var requestBody struct {
-			PromotionProxyURL string `json:"promotion_proxy_url"`
-			CheckoutProxyURL  string `json:"checkout_proxy_url"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
-			t.Fatalf("decode worker request: %v", err)
-		}
-		if requestBody.PromotionProxyURL != "http://promotion-proxy" || requestBody.CheckoutProxyURL != "http://checkout-proxy" {
-			t.Fatalf("unexpected proxy routing: %#v", requestBody)
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"trial":    map[string]any{"state": "eligible", "http": 200, "error": ""},
-			"checkout": map[string]any{"kind": "oaics", "payment_methods": []string{"card", "paypal"}, "http": 200, "error": ""},
-			"traffic":  map[string]any{"requests": 3, "total_bytes": 4321},
-		})
-	}))
-	defer worker.Close()
-	t.Setenv("PYTHON_WORKER_URL", worker.URL)
-	t.Setenv("PYTHON_WORKER_TOKEN", "worker-secret")
-
-	result, ok := probeSunnyCommerceViaWorker(context.Background(), "secret-at", "http://promotion-proxy", "http://checkout-proxy")
-	if !ok || result.Eligibility != sunnyTrialEligible || result.CheckoutKind != "oaics" {
-		t.Fatalf("unexpected result: ok=%v result=%#v", ok, result)
-	}
-	if got := strings.Join(result.PaymentMethods, ","); got != "card,paypal" {
-		t.Fatalf("payment methods = %q", got)
-	}
-	if result.TrafficBytes != 4321 {
-		t.Fatalf("traffic bytes = %d", result.TrafficBytes)
-	}
-}
-
-func TestSunnyCommerceWorkerUsesBillingContextOverride(t *testing.T) {
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var requestBody struct {
-			Country  string `json:"country"`
-			Currency string `json:"currency"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
-			t.Fatalf("decode worker request: %v", err)
-		}
-		if requestBody.Country != "VN" || requestBody.Currency != "VND" {
-			t.Fatalf("unexpected billing override: %#v", requestBody)
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"trial":    map[string]any{"state": "eligible", "http": 200},
-			"checkout": map[string]any{"kind": "oaics", "payment_methods": []string{"momo"}, "http": 200},
-		})
-	}))
-	defer worker.Close()
-	t.Setenv("PYTHON_WORKER_URL", worker.URL)
-	ctx := context.WithValue(context.Background(), sunnyCheckoutBillingContextKey{}, sunnyCheckoutBillingOverride{Country: "VN", Currency: "VND"})
-	result, ok := probeSunnyCommerceViaWorker(ctx, "secret-at", "http://promotion-proxy", "http://checkout-proxy")
-	if !ok || result.CheckoutKind != "oaics" || !strings.Contains(strings.Join(result.PaymentMethods, ","), "momo") {
-		t.Fatalf("unexpected MOMO commerce result: ok=%v result=%#v", ok, result)
-	}
-}
-
-func TestSunnyCommerceUsesWorkerWhenTrafficMeterIsActive(t *testing.T) {
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"trial":    map[string]any{"state": "eligible", "http": 200, "error": ""},
-			"checkout": map[string]any{"kind": "oaics", "payment_methods": []string{"card"}, "http": 200, "error": ""},
-			"traffic":  map[string]any{"requests": 2, "total_bytes": 7654},
-		})
-	}))
-	defer worker.Close()
-	t.Setenv("PYTHON_WORKER_URL", worker.URL)
-
-	meter := &sunnyTrafficMeter{}
-	ctx := withSunnyTrafficMeter(context.Background(), meter)
-	result := checkSunnyCommerce(ctx, "secret-at", "http://promotion-proxy", "http://checkout-proxy")
-	if result.Eligibility != sunnyTrialEligible || result.CheckoutKind != "oaics" {
-		t.Fatalf("unexpected commerce result: %#v", result)
-	}
-	if got := meter.totalBytes(); got != 7654 {
-		t.Fatalf("worker traffic was not added to meter: %d", got)
-	}
-}
-
-func TestSunnyCommerceWorkerPreservesNonJSONChallengeDetail(t *testing.T) {
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"trial":    map[string]any{"state": "", "http": 403, "error": "HTTP 403 returned text/html content"},
-			"checkout": map[string]any{"kind": "", "payment_methods": []string{}, "http": 403, "error": "HTTP 403 returned text/html content"},
-		})
-	}))
-	defer worker.Close()
-	t.Setenv("PYTHON_WORKER_URL", worker.URL)
-
-	result, ok := probeSunnyCommerceViaWorker(context.Background(), "secret-at", "")
-	if !ok || !strings.Contains(result.TrialError, "HTTP 403") || !strings.Contains(result.CheckoutError, "text/html") {
-		t.Fatalf("unexpected result: ok=%v result=%#v", ok, result)
 	}
 }

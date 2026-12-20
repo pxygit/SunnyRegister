@@ -26,7 +26,7 @@ const sunnyAccessTokenProbeEndpoint = "https://chatgpt.com/backend-api/models"
 var sunnyProbeAccessTokenEndpoint = sunnyAccessTokenProbeEndpoint
 
 func sunnyGoTaskType(taskType string) bool {
-	return taskType == sunnyHealthTaskType || taskType == sunnyAccessTokenCheckTaskType || taskType == sunnySubscriptionTaskType || taskType == sunnyTrialTaskType || taskType == sunnyCheckoutProbeTaskType || taskType == sunnyPaymentProbeTaskType || taskType == sunnyCheckoutTaskType
+	return taskType == sunnyHealthTaskType || taskType == sunnyAccessTokenCheckTaskType || taskType == sunnySubscriptionTaskType || taskType == sunnyTrialTaskType || taskType == sunnyPaymentProbeTaskType || taskType == sunnyCheckoutTaskType
 }
 
 type sunnyAccessTokenCandidate struct {
@@ -100,7 +100,6 @@ var sunnyConcurrencyConfigSpecs = []sunnyConcurrencyConfigSpec{
 	{Key: "rebind_concurrency", Max: 6},
 	{Key: "sub2_import_concurrency", Max: 6},
 	{Key: "trial_concurrency", EnvKey: "SUNNY_TRIAL_CONCURRENCY", Max: 16},
-	{Key: "checkout_probe_concurrency", EnvKey: "SUNNY_CHECKOUT_PROBE_CONCURRENCY", Max: 16},
 	{Key: "payment_probe_concurrency", EnvKey: "SUNNY_PAYMENT_PROBE_CONCURRENCY", Max: 8},
 	{Key: "payment_country_concurrency", EnvKey: "SUNNY_PAYMENT_PROBE_COUNTRY_CONCURRENCY", Max: 8},
 	{Key: "add_ls_concurrency", Max: 6},
@@ -134,7 +133,6 @@ func defaultSunnyMaintenanceConfigForCPU(cpu int) map[string]any {
 		"rebind_concurrency":          sunnyScaledConcurrency(cpu, 3, 4, 6),
 		"sub2_import_concurrency":     sunnyScaledConcurrency(cpu, 1, 1, 6),
 		"trial_concurrency":           sunnyScaledConcurrency(cpu, 1, 1, 16),
-		"checkout_probe_concurrency":  sunnyScaledConcurrency(cpu, 1, 1, 16),
 		"payment_probe_concurrency":   sunnyScaledConcurrency(cpu, 1, 2, 8),
 		"payment_country_concurrency": sunnyScaledConcurrency(cpu, 1, 2, 8),
 		"add_ls_concurrency":          sunnyScaledConcurrency(cpu, 3, 4, 6),
@@ -150,6 +148,7 @@ func defaultSunnyMaintenanceConfig() map[string]any {
 
 func normalizeSunnyMaintenanceConfig(value map[string]any) (map[string]any, error) {
 	config := mergeConfig(defaultSunnyMaintenanceConfig(), value)
+	delete(config, "checkout_probe_concurrency")
 	for _, key := range []string{"health_time", "at_time"} {
 		textValue := strings.TrimSpace(text(config[key]))
 		if _, err := time.Parse("15:04", textValue); err != nil {

@@ -25,48 +25,12 @@ const (
 )
 
 var (
-	sunnyTrialCheckEndpoint    = "https://chatgpt.com/backend-api/promo_campaign/check_coupon?coupon=plus-1-month-free&is_coupon_from_query_param=true"
-	sunnyCheckoutEndpoint      = "https://chatgpt.com/backend-api/payments/checkout"
-	sunnyCheckTrialOnly        = checkSunnyTrialOnly
-	sunnyCheckTrialEligibility = func(ctx context.Context, accessToken string) (bool, string, bool, error) {
-		proxyURL, _ := ctx.Value(sunnyTrialProxyContextKey{}).(string)
-		return checkSunnyTrialEligibility(ctx, accessToken, proxyURL)
-	}
-	sunnyCheckCommerce = func(ctx context.Context, accessToken string) sunnyCommerceProbeResult {
-		promotionProxyURL, _ := ctx.Value(sunnyTrialProxyContextKey{}).(string)
-		checkoutProxyURL, _ := ctx.Value(sunnyCheckoutProxyContextKey{}).(string)
-		result := checkSunnyCommerce(ctx, accessToken, promotionProxyURL, checkoutProxyURL)
-		if result.Eligibility != sunnyTrialUnknown || result.TrialError != "" {
-			return result
-		}
-		eligible, message, invalid, err := sunnyCheckTrialEligibility(ctx, accessToken)
-		if err == nil {
-			if eligible {
-				result.Eligibility = sunnyTrialEligible
-				result.TrialState = sunnyTrialEligible
-			} else {
-				result.Eligibility = sunnyTrialIneligible
-				result.TrialState = sunnyTrialIneligible
-			}
-			result.TrialMessage = message
-		} else {
-			result.Eligibility = sunnyTrialUnknown
-			result.TrialState = ""
-			result.TrialError = err.Error()
-		}
-		result.InvalidToken = result.InvalidToken || invalid
-		return result
-	}
+	sunnyTrialCheckEndpoint = "https://chatgpt.com/backend-api/promo_campaign/check_coupon?coupon=plus-1-month-free&is_coupon_from_query_param=true"
+	sunnyCheckoutEndpoint   = "https://chatgpt.com/backend-api/payments/checkout"
+	sunnyCheckTrialOnly     = checkSunnyTrialOnly
 )
 
 type sunnyTrialProxyContextKey struct{}
-type sunnyCheckoutProxyContextKey struct{}
-type sunnyCheckoutBillingContextKey struct{}
-
-type sunnyCheckoutBillingOverride struct {
-	Country  string
-	Currency string
-}
 
 type sunnyTrialCandidate struct {
 	SessionID   uint
@@ -86,9 +50,6 @@ type sunnyTrialResult struct {
 	TrialState     string
 	Message        string
 	TrialError     string
-	CheckoutKind   string
-	PaymentMethods []string
-	CheckoutError  string
 	SkipReason     string
 	InvalidToken   bool
 	Retried        bool
@@ -97,16 +58,13 @@ type sunnyTrialResult struct {
 	TrafficBytes   int64
 }
 
-type sunnyCommerceProbeResult struct {
-	Eligibility    string
-	TrialState     string
-	TrialMessage   string
-	CheckoutKind   string
-	PaymentMethods []string
-	TrialError     string
-	CheckoutError  string
-	InvalidToken   bool
-	TrafficBytes   int64
+type sunnyTrialProbeResult struct {
+	Eligibility  string
+	TrialState   string
+	TrialMessage string
+	TrialError   string
+	InvalidToken bool
+	TrafficBytes int64
 }
 
 func normalizeSunnyTrialEligibility(value string) string {
@@ -263,34 +221,6 @@ func probeSunnyTrial(ctx context.Context, client *http.Client, accessToken strin
 	}
 }
 
-func sunnyCheckoutBilling() (string, string) {
-	country := strings.ToUpper(strings.TrimSpace(os.Getenv("SUNNY_CHECKOUT_COUNTRY")))
-	if country == "" {
-		country = "US"
-	}
-	currency := strings.ToUpper(strings.TrimSpace(os.Getenv("SUNNY_CHECKOUT_CURRENCY")))
-	if currency == "" {
-		currency = map[string]string{"DE": "EUR", "JP": "JPY", "GB": "GBP"}[country]
-		if currency == "" {
-			currency = "USD"
-		}
-	}
-	return country, currency
-}
-
-func sunnyCheckoutBillingForContext(ctx context.Context) (string, string) {
-	country, currency := sunnyCheckoutBilling()
-	if override, ok := ctx.Value(sunnyCheckoutBillingContextKey{}).(sunnyCheckoutBillingOverride); ok {
-		if value := strings.ToUpper(strings.TrimSpace(override.Country)); value != "" {
-			country = value
-		}
-		if value := strings.ToUpper(strings.TrimSpace(override.Currency)); value != "" {
-			currency = value
-		}
-	}
-	return country, currency
-}
-
 func sunnyFindStringByKeys(value any, keys map[string]bool) string {
 	switch node := value.(type) {
 	case map[string]any:
@@ -314,15 +244,6 @@ func sunnyFindStringByKeys(value any, keys map[string]bool) string {
 		}
 	}
 	return ""
-}
-
-func sunnyCheckoutSessionID(payload map[string]any) string {
-	for _, key := range []string{"checkout_session_id", "session_id", "id"} {
-		if value := strings.TrimSpace(text(payload[key])); value != "" {
-			return value
-		}
-	}
-	return sunnyFindStringByKeys(payload, map[string]bool{"checkout_session_id": true, "session_id": true})
 }
 
 func sunnyAppendPaymentMethods(value any, methods *[]string, seen map[string]bool) {
@@ -370,16 +291,7 @@ func sunnyPaymentMethods(value any) []string {
 	return methods
 }
 
-func probeSunnyCheckout(ctx context.Context, client *http.Client, accessToken string) (string, []string, bool, error) {
-	country, currency := sunnyCheckoutBillingForContext(ctx)
-	return probeSunnyCheckoutForCountry(ctx, client, accessToken, country, currency)
-}
-
-func probeSunnyCheckoutForCountry(ctx context.Context, client *http.Client, accessToken, country, currency string) (string, []string, bool, error) {
-	return probeSunnyCheckoutForCountryWithPromotion(ctx, client, accessToken, country, currency, false)
-}
-
-func probeSunnyCheckoutForCountryWithPromotion(ctx context.Context, client *http.Client, accessToken, country, currency string, useTrialPromotion bool) (string, []string, bool, error) {
+func probeSunnyPaymentMethodsForCountry(ctx context.Context, client *http.Client, accessToken, country, currency string, useTrialPromotion bool) ([]string, bool, error) {
 	country = strings.ToUpper(strings.TrimSpace(country))
 	currency = strings.ToUpper(strings.TrimSpace(currency))
 	payload := map[string]any{
@@ -398,11 +310,11 @@ func probeSunnyCheckoutForCountryWithPromotion(ctx context.Context, client *http
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return sunnyCheckoutUnknown, nil, false, err
+		return nil, false, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sunnyCheckoutEndpoint, bytes.NewReader(body))
 	if err != nil {
-		return sunnyCheckoutUnknown, nil, false, err
+		return nil, false, err
 	}
 	sunnyCommerceHeaders(req, accessToken)
 	req.Header.Set("Content-Type", "application/json")
@@ -410,169 +322,25 @@ func probeSunnyCheckoutForCountryWithPromotion(ctx context.Context, client *http
 	req.Header.Set("X-OpenAI-Target-Route", "/backend-api/payments/checkout")
 	resp, err := client.Do(req)
 	if err != nil {
-		return sunnyCheckoutUnknown, nil, false, fmt.Errorf("连接 ChatGPT Checkout 接口失败: %w", err)
+		return nil, false, fmt.Errorf("连接 ChatGPT Checkout 接口失败: %w", err)
 	}
 	defer resp.Body.Close()
 	payload, raw, err := readSunnyCommerceResponse(resp)
 	if err != nil {
-		return sunnyCheckoutUnknown, nil, false, fmt.Errorf("读取 ChatGPT Checkout 接口失败: %w", err)
+		return nil, false, fmt.Errorf("读取 ChatGPT Checkout 接口失败: %w", err)
 	}
 	message := sunnyCommerceErrorMessage(payload, raw)
 	if resp.StatusCode == http.StatusUnauthorized {
-		return sunnyCheckoutUnknown, nil, true, fmt.Errorf("%s", fallback(message, "Access Token 无效或已过期"))
+		return nil, true, fmt.Errorf("%s", fallback(message, "Access Token 无效或已过期"))
 	}
 	if resp.StatusCode != http.StatusOK {
-		return sunnyCheckoutUnknown, nil, false, fmt.Errorf("ChatGPT Checkout 接口返回 HTTP %d: %s", resp.StatusCode, fallback(message, "无法创建 Checkout"))
+		return nil, false, fmt.Errorf("ChatGPT Checkout 接口返回 HTTP %d: %s", resp.StatusCode, fallback(message, "无法创建 Checkout"))
 	}
-	sessionID := sunnyCheckoutSessionID(payload)
-	kind := sunnyCheckoutUnknown
-	switch {
-	case strings.HasPrefix(sessionID, "oaics_"):
-		kind = "oaics"
-	case strings.HasPrefix(sessionID, "cs_live_"):
-		kind = "cs_live"
-	case strings.HasPrefix(sessionID, "cs_test_"):
-		kind = "cs_test"
-	}
-	if kind == sunnyCheckoutUnknown {
-		return kind, sunnyPaymentMethods(payload), false, fmt.Errorf("Checkout 响应未包含可识别的会话类型")
-	}
-	return kind, sunnyPaymentMethods(payload), false, nil
+	return sunnyPaymentMethods(payload), false, nil
 }
 
-func checkSunnyCommerce(ctx context.Context, accessToken string, proxyURLs ...string) sunnyCommerceProbeResult {
-	result := sunnyCommerceProbeResult{Eligibility: sunnyTrialUnknown, CheckoutKind: sunnyCheckoutUnknown, PaymentMethods: []string{}}
-	token := strings.TrimSpace(accessToken)
-	if token == "" {
-		result.TrialError = "账户缺少 Access Token"
-		result.CheckoutError = result.TrialError
-		return result
-	}
-	promotionProxyURL := ""
-	checkoutProxyURL := ""
-	if len(proxyURLs) > 0 {
-		promotionProxyURL = strings.TrimSpace(proxyURLs[0])
-	}
-	if len(proxyURLs) > 1 {
-		checkoutProxyURL = strings.TrimSpace(proxyURLs[1])
-	}
-	if checkoutProxyURL == "" {
-		checkoutProxyURL = promotionProxyURL
-	}
-	if workerResult, ok := probeSunnyCommerceViaWorker(ctx, token, promotionProxyURL, checkoutProxyURL); ok {
-		sunnyTrafficMeterFromContext(ctx).addExternal(workerResult.TrafficBytes)
-		return workerResult
-	}
-	client := sunnyCommerceHTTPClientWithMeter(sunnyTrafficMeterFromContext(ctx), checkoutProxyURL)
-	checkoutKind, methods, checkoutInvalid, checkoutErr := probeSunnyCheckout(ctx, client, token)
-	result.CheckoutKind, result.PaymentMethods = checkoutKind, methods
-	result.InvalidToken = result.InvalidToken || checkoutInvalid
-	if checkoutErr != nil {
-		result.CheckoutError = checkoutErr.Error()
-	}
-	return result
-}
-
-// checkSunnyCheckoutOnly deliberately skips the promotion/trial endpoints.
-// It is used by the no-promotion branch so a diagnostic probe cannot mutate or
-// reject a task based on an offer the caller explicitly disabled.
-func checkSunnyCheckoutOnly(ctx context.Context, accessToken string, proxyURL string) sunnyCommerceProbeResult {
-	result := sunnyCommerceProbeResult{
-		Eligibility:    sunnyTrialUnknown,
-		CheckoutKind:   sunnyCheckoutUnknown,
-		PaymentMethods: []string{},
-	}
-	token := strings.TrimSpace(accessToken)
-	if token == "" {
-		result.CheckoutError = "账户缺少 Access Token"
-		return result
-	}
-	client := sunnyCommerceHTTPClientWithMeter(sunnyTrafficMeterFromContext(ctx), strings.TrimSpace(proxyURL))
-	checkoutKind, methods, invalid, err := probeSunnyCheckout(ctx, client, token)
-	result.CheckoutKind, result.PaymentMethods = checkoutKind, methods
-	result.InvalidToken = invalid
-	if err != nil {
-		result.CheckoutError = err.Error()
-	}
-	return result
-}
-
-func probeSunnyCommerceViaWorker(ctx context.Context, accessToken, promotionProxyURL string, checkoutProxyURLs ...string) (sunnyCommerceProbeResult, bool) {
-	result := sunnyCommerceProbeResult{Eligibility: sunnyTrialUnknown, CheckoutKind: sunnyCheckoutUnknown, PaymentMethods: []string{}}
-	workerURL := strings.TrimRight(strings.TrimSpace(os.Getenv("PYTHON_WORKER_URL")), "/")
-	if workerURL == "" {
-		workerURL = "http://127.0.0.1:8765"
-	}
-	country, currency := sunnyCheckoutBillingForContext(ctx)
-	checkoutProxyURL := promotionProxyURL
-	if len(checkoutProxyURLs) > 0 && strings.TrimSpace(checkoutProxyURLs[0]) != "" {
-		checkoutProxyURL = strings.TrimSpace(checkoutProxyURLs[0])
-	}
-	body, _ := json.Marshal(map[string]string{
-		"access_token":        accessToken,
-		"proxy_url":           promotionProxyURL,
-		"promotion_proxy_url": promotionProxyURL,
-		"checkout_proxy_url":  checkoutProxyURL,
-		"country":             country,
-		"currency":            currency,
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, workerURL+"/probe-commerce", bytes.NewReader(body))
-	if err != nil {
-		return result, false
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if token := secretValue("PYTHON_WORKER_TOKEN", "PYTHON_WORKER_TOKEN_FILE"); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
-	if err != nil {
-		return result, false
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-	if err != nil || resp.StatusCode == http.StatusNotFound || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return result, false
-	}
-	var payload struct {
-		Trial struct {
-			State string `json:"state"`
-			HTTP  int    `json:"http"`
-			Error string `json:"error"`
-		} `json:"trial"`
-		Checkout struct {
-			Kind           string   `json:"kind"`
-			PaymentMethods []string `json:"payment_methods"`
-			HTTP           int      `json:"http"`
-			Error          string   `json:"error"`
-		} `json:"checkout"`
-		Traffic struct {
-			TotalBytes int64 `json:"total_bytes"`
-		} `json:"traffic"`
-	}
-	if json.Unmarshal(raw, &payload) != nil {
-		return result, false
-	}
-	result.TrialState = strings.ToLower(strings.TrimSpace(payload.Trial.State))
-	switch result.TrialState {
-	case "eligible":
-		result.Eligibility = sunnyTrialEligible
-	case "not_eligible", "ineligible":
-		result.Eligibility = sunnyTrialIneligible
-	default:
-		result.TrialError = fallback(strings.TrimSpace(payload.Trial.Error), fmt.Sprintf("ChatGPT 试用接口返回 HTTP %d，未提供有效状态", payload.Trial.HTTP))
-	}
-	result.CheckoutKind = normalizeSunnyCheckoutKind(payload.Checkout.Kind)
-	result.PaymentMethods = payload.Checkout.PaymentMethods
-	if result.CheckoutKind == sunnyCheckoutUnknown {
-		result.CheckoutError = fallback(strings.TrimSpace(payload.Checkout.Error), fmt.Sprintf("ChatGPT Checkout 接口返回 HTTP %d，未提供可识别类型", payload.Checkout.HTTP))
-	}
-	result.InvalidToken = payload.Trial.HTTP == http.StatusUnauthorized || payload.Checkout.HTTP == http.StatusUnauthorized
-	result.TrafficBytes = payload.Traffic.TotalBytes
-	return result, true
-}
-
-func probeSunnyTrialViaWorker(ctx context.Context, accessToken, proxyURL string) (sunnyCommerceProbeResult, bool) {
-	result := sunnyCommerceProbeResult{Eligibility: sunnyTrialUnknown, CheckoutKind: sunnyCheckoutUnknown, PaymentMethods: []string{}}
+func probeSunnyTrialViaWorker(ctx context.Context, accessToken, proxyURL string) (sunnyTrialProbeResult, bool) {
+	result := sunnyTrialProbeResult{Eligibility: sunnyTrialUnknown}
 	workerURL := strings.TrimRight(strings.TrimSpace(os.Getenv("PYTHON_WORKER_URL")), "/")
 	if workerURL == "" {
 		workerURL = "http://127.0.0.1:8765"
@@ -624,8 +392,8 @@ func probeSunnyTrialViaWorker(ctx context.Context, accessToken, proxyURL string)
 	return result, true
 }
 
-func checkSunnyTrialOnly(ctx context.Context, accessToken string) sunnyCommerceProbeResult {
-	result := sunnyCommerceProbeResult{Eligibility: sunnyTrialUnknown, CheckoutKind: sunnyCheckoutUnknown, PaymentMethods: []string{}}
+func checkSunnyTrialOnly(ctx context.Context, accessToken string) sunnyTrialProbeResult {
+	result := sunnyTrialProbeResult{Eligibility: sunnyTrialUnknown}
 	token := strings.TrimSpace(accessToken)
 	if token == "" {
 		result.TrialError = "账户缺少 Access Token"
@@ -655,48 +423,7 @@ func (s *Server) sunnyTrialConcurrency() int {
 	return s.sunnyConfiguredConcurrency("trial_concurrency", "SUNNY_TRIAL_CONCURRENCY", 16)
 }
 
-func sunnyCommerceProbeNeedsRetry(result sunnyCommerceProbeResult) bool {
-	if result.InvalidToken {
-		return false
-	}
-	return normalizeSunnyTrialEligibility(result.Eligibility) == sunnyTrialUnknown || normalizeSunnyCheckoutKind(result.CheckoutKind) == sunnyCheckoutUnknown
-}
-
-func mergeSunnyCommerceProbeResults(initial, retried sunnyCommerceProbeResult) sunnyCommerceProbeResult {
-	merged := retried
-	if normalizeSunnyTrialEligibility(retried.Eligibility) == sunnyTrialUnknown {
-		if normalizeSunnyTrialEligibility(initial.Eligibility) != sunnyTrialUnknown {
-			merged.Eligibility = initial.Eligibility
-			merged.TrialState = initial.TrialState
-			merged.TrialMessage = initial.TrialMessage
-			merged.TrialError = initial.TrialError
-		} else if strings.TrimSpace(merged.TrialError) == "" {
-			merged.TrialError = initial.TrialError
-		}
-	}
-	if normalizeSunnyCheckoutKind(retried.CheckoutKind) == sunnyCheckoutUnknown {
-		if normalizeSunnyCheckoutKind(initial.CheckoutKind) != sunnyCheckoutUnknown {
-			merged.CheckoutKind = initial.CheckoutKind
-			merged.PaymentMethods = initial.PaymentMethods
-			merged.CheckoutError = initial.CheckoutError
-		} else if strings.TrimSpace(merged.CheckoutError) == "" {
-			merged.CheckoutError = initial.CheckoutError
-		}
-	}
-	merged.InvalidToken = initial.InvalidToken || retried.InvalidToken
-	return merged
-}
-
-func checkSunnyCommerceWithRetry(ctx context.Context, accessToken string) (sunnyCommerceProbeResult, bool) {
-	initial := sunnyCheckCommerce(ctx, accessToken)
-	if !sunnyCommerceProbeNeedsRetry(initial) {
-		return initial, false
-	}
-	retried := sunnyCheckCommerce(ctx, accessToken)
-	return mergeSunnyCommerceProbeResults(initial, retried), true
-}
-
-func checkSunnyTrialWithRetry(ctx context.Context, accessToken string) (sunnyCommerceProbeResult, bool) {
+func checkSunnyTrialWithRetry(ctx context.Context, accessToken string) (sunnyTrialProbeResult, bool) {
 	initial := sunnyCheckTrialOnly(ctx, accessToken)
 	if initial.InvalidToken || normalizeSunnyTrialEligibility(initial.Eligibility) != sunnyTrialUnknown {
 		return initial, false
@@ -778,25 +505,6 @@ func selectSunnyCommerceProxyCountries(groups map[string][]SunnyProxy, requested
 		selectedGroups[country] = groups[country]
 	}
 	return sunnyCommerceProxyCountryList(selectedGroups), nil
-}
-
-func (s *Server) sunnyCommerceProxyURLForCountries(accountKey string, countries []string) string {
-	if len(countries) == 0 {
-		return s.sunnyCommerceProxyURL(accountKey)
-	}
-	groups, err := s.sunnyCommerceProxyGroups()
-	if err != nil {
-		return ""
-	}
-	selected, err := selectSunnyCommerceProxyCountries(groups, countries)
-	if err != nil || len(selected) == 0 {
-		return ""
-	}
-	hash := fnv.New32a()
-	_, _ = hash.Write([]byte(strings.ToLower(strings.TrimSpace(accountKey))))
-	country := selected[int(hash.Sum32())%len(selected)]
-	proxies := groups[country]
-	return normalizeSunnyProxyAddress(proxies[int(hash.Sum32()/uint32(len(selected)))%len(proxies)].Address)
 }
 
 func sunnyProxyURLFromCountryGroup(accountKey string, proxies []SunnyProxy) string {
@@ -1203,13 +911,6 @@ func (s *Server) sunnyRegisterProxyURL(accountKey string) string {
 	return s.sunnyPurposeProxyURL(sunnyProxyPurposeRegister, accountKey, "")
 }
 
-// Checkout checks retain the dedicated account-check proxy pool and prefer the
-// configured billing country when that country has an available proxy.
-func (s *Server) sunnyCommerceProxyURL(accountKey string) string {
-	country, _ := sunnyCheckoutBilling()
-	return s.sunnyPurposeProxyURL(sunnyProxyPurposeCommerce, accountKey, country)
-}
-
 func (s *Server) failSunnyTrialTask(task *Task, message string) {
 	task.Status = TaskFailed
 	task.Error = message
@@ -1251,16 +952,4 @@ func normalizeSunnyCheckoutKind(value string) string {
 	default:
 		return sunnyCheckoutUnknown
 	}
-}
-
-func normalizeSunnyCheckoutFilter(value string) string {
-	raw := strings.ToLower(strings.TrimSpace(value))
-	if raw == "" {
-		return ""
-	}
-	normalized := normalizeSunnyCheckoutKind(raw)
-	if normalized == sunnyCheckoutUnknown && raw != sunnyCheckoutUnknown {
-		return ""
-	}
-	return normalized
 }

@@ -95,11 +95,8 @@ type sunnyCheckoutPrecheckRequest struct {
 	SystemAT         bool     `json:"system_at"`
 	SessionIDs       []uint   `json:"session_ids"`
 	ExternalATs      []string `json:"external_ats"`
-	CheckoutProxies  string   `json:"checkout_proxies"`
 	PromotionProxies string   `json:"promotion_proxies"`
 	UsePromo         bool     `json:"use_promo"`
-	Country          string   `json:"country"`
-	Currency         string   `json:"currency"`
 }
 
 type sunnyCheckoutCredential struct {
@@ -275,29 +272,6 @@ func normalizeCheckoutRequest(in sunnyCheckoutRequest) (sunnyCheckoutRequest, []
 	return in, checkout, promotion, nil
 }
 
-func normalizeCheckoutPrecheckBilling(country, currency string) (string, string, error) {
-	country = strings.ToUpper(strings.TrimSpace(country))
-	currency = strings.ToUpper(strings.TrimSpace(currency))
-	if country == "" && currency == "" {
-		country, currency = sunnyCheckoutBilling()
-		return country, currency, nil
-	}
-	if country == "" {
-		return "", "", fmt.Errorf("预检国家/地区不能为空")
-	}
-	expected := checkoutCountryCurrency[country]
-	if expected == "" {
-		return "", "", fmt.Errorf("不支持的预检国家/地区")
-	}
-	if currency == "" {
-		currency = expected
-	}
-	if currency != expected {
-		return "", "", fmt.Errorf("预检国家/地区与币种不匹配")
-	}
-	return country, currency, nil
-}
-
 func checkoutCredentialID() string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%d-%d", time.Now().UnixNano(), len(checkoutProviders))))
 	return base64.RawURLEncoding.EncodeToString(sum[:])[:24]
@@ -318,18 +292,9 @@ func (s *Server) sunnyCheckout(w http.ResponseWriter, r *http.Request, parts []s
 			writeError(w, http.StatusBadRequest, "请求格式无效")
 			return
 		}
-		country, currency, err := normalizeCheckoutPrecheckBilling(body.Country, body.Currency)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		checkout, err := splitCheckoutPool(body.CheckoutProxies)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "Checkout 代理池: "+err.Error())
-			return
-		}
-		promotion := append([]string(nil), checkout...)
+		var promotion []string
 		if body.UsePromo {
+			var err error
 			promotion, err = splitCheckoutPool(body.PromotionProxies)
 			if err != nil {
 				writeError(w, http.StatusBadRequest, "Promotion 代理池: "+err.Error())
@@ -368,28 +333,21 @@ func (s *Server) sunnyCheckout(w http.ResponseWriter, r *http.Request, parts []s
 		items := make([]any, 0, len(candidates))
 		for candidateIndex, item := range candidates {
 			if item.Token == "" {
-				items = append(items, map[string]any{"email": item.Email, "session_id": item.SessionID, "check_status": "invalid", "check_error": "AT 为空、格式无效或已过期", "trial_eligibility": sunnyTrialUnknown, "checkout_kind": sunnyCheckoutUnknown, "payment_methods": []string{}})
+				items = append(items, map[string]any{"email": item.Email, "session_id": item.SessionID, "check_status": "invalid", "check_error": "AT 为空、格式无效或已过期", "trial_eligibility": sunnyTrialUnknown})
 				continue
 			}
-			probeCtx := context.WithValue(context.Background(), sunnyTrialProxyContextKey{}, promotion[candidateIndex%len(promotion)])
-			probeCtx = context.WithValue(probeCtx, sunnyCheckoutProxyContextKey{}, checkout[candidateIndex%len(checkout)])
-			probeCtx = context.WithValue(probeCtx, sunnyCheckoutBillingContextKey{}, sunnyCheckoutBillingOverride{Country: country, Currency: currency})
-			var commerce sunnyCommerceProbeResult
+			trial := sunnyTrialProbeResult{Eligibility: sunnyTrialUnknown}
 			if body.UsePromo {
-				commerce = sunnyCheckCommerce(probeCtx, item.Token)
-			} else {
-				// No-promotion prechecks are intentionally Checkout-only. This
-				// avoids trial/coupon calls and keeps the disabled branch free of
-				// Promotion side effects.
-				commerce = checkSunnyCheckoutOnly(probeCtx, item.Token, checkout[candidateIndex%len(checkout)])
+				probeCtx := context.WithValue(r.Context(), sunnyTrialProxyContextKey{}, promotion[candidateIndex%len(promotion)])
+				trial = sunnyCheckTrialOnly(probeCtx, item.Token)
 			}
-			trial := normalizeSunnyTrialEligibility(commerce.Eligibility)
 			checkStatus := "checked"
-			if commerce.InvalidToken {
+			if trial.InvalidToken {
 				checkStatus = "invalid"
+			} else if trial.TrialError != "" {
+				checkStatus = "failed"
 			}
-			checkError := strings.Join(compactStrings(commerce.TrialError, commerce.CheckoutError), "; ")
-			items = append(items, map[string]any{"email": item.Email, "session_id": item.SessionID, "check_status": checkStatus, "check_error": checkError, "trial_eligibility": trial, "trial_message": commerce.TrialMessage, "checkout_kind": commerce.CheckoutKind, "payment_methods": commerce.PaymentMethods, "checkout_error": commerce.CheckoutError})
+			items = append(items, map[string]any{"email": item.Email, "session_id": item.SessionID, "check_status": checkStatus, "check_error": trial.TrialError, "trial_eligibility": normalizeSunnyTrialEligibility(trial.Eligibility), "trial_message": trial.TrialMessage})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		return
@@ -772,7 +730,7 @@ func (s *Server) runSunnyCheckoutAttempt(ctx context.Context, task *Task, payloa
 	s.appendCheckoutProgress(task, email, accountID, rowIndex, 100, "支付链接已提取")
 	if detectedKind := normalizeSunnyCheckoutKind(text(item["checkout_kind"])); detectedKind != sunnyCheckoutUnknown {
 		// The created Checkout session is the authoritative type for future
-		// trial checks and PayPal branch selection.
+		// PayPal branch selection.
 		s.db.Model(&SunnyAccount{}).Where("email = ?", email).Update("checkout_kind", detectedKind)
 	}
 	// Keep the latest successful payment material on the account so the account

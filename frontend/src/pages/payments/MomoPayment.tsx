@@ -535,7 +535,7 @@ export default function MomoPayment() {
     if (!usePromo || plan !== "plus") {
       return notify("当前未开启 Plus 优惠，无需进行试用资格检测");
     }
-    if (!proxyCount || !promotionProxyCount) return notify("请先填写 Checkout 与 Promotion 代理池", "error");
+    if (!promotionProxyCount) return notify("请先填写 Promotion 代理池", "error");
     const snapshot = currentSelectionSnapshot();
     if (!snapshot.length) return notify("请先选择至少一个有效 AT", "error");
     setPrecheckBusy(true);
@@ -546,11 +546,8 @@ export default function MomoPayment() {
           system_at: false,
           session_ids: [],
           external_ats: snapshot.map((item) => item.raw),
-          checkout_proxies: checkoutProxies,
           promotion_proxies: promotionProxies,
           use_promo: plan === "plus" && usePromo,
-          country: "VN",
-          currency: "VND",
         }),
       });
       setChecks((current) => {
@@ -558,7 +555,7 @@ export default function MomoPayment() {
         snapshot.forEach((account, index) => { next[String(account.index)] = data.items?.[index] || {}; });
         return next;
       });
-      notify("资格与 Checkout 检测完成");
+      notify("试用资格检测完成");
     } catch (error) { notify(error instanceof Error ? error.message : "检测失败", "error"); }
     finally { setPrecheckBusy(false); }
   }
@@ -586,7 +583,6 @@ export default function MomoPayment() {
           system_at: false,
           session_ids: [],
           external_ats: snapshot.map((item) => item.raw),
-          checkout_kinds: snapshot.map((item) => normalized(checks[String(item.index)]?.checkout_kind) || "unknown"),
           checkout_proxies: checkoutProxies,
           promotion_proxies: plan === "plus" && usePromo ? promotionProxies : "",
           plan,
@@ -715,16 +711,15 @@ export default function MomoPayment() {
         <label className={cn(configBusy && "is-disabled")}><input type="checkbox" checked={accounts.some((item) => item.status === "ready") && selectedAccounts.length === accounts.filter((item) => item.status === "ready").length} onChange={(event) => setSelected(event.target.checked ? accounts.filter((item) => item.status === "ready").map((item) => item.index) : [])} disabled={configBusy} />选择全部有效 AT</label>
         <span>已选择 {selectedAccounts.length} / {accounts.length}</span>
       </div>
-      <div className="gopay-table-wrap momo-at-table"><table aria-label="MOMO Access Token 列表"><thead><tr><th>选择</th><th>账户</th><th>AT 状态</th><th>试用资格</th><th>Checkout</th><th>支付方式</th><th>检测信息</th></tr></thead><tbody>{accounts.length ? accounts.map((account) => {
+      <div className="gopay-table-wrap momo-at-table"><table aria-label="MOMO Access Token 列表"><thead><tr><th>选择</th><th>账户</th><th>AT 状态</th><th>试用资格</th><th>检测信息</th></tr></thead><tbody>{accounts.length ? accounts.map((account) => {
         const check = checks[String(account.index)] || {};
-        const methods = Array.isArray(check.payment_methods) ? check.payment_methods.join(", ") : "";
-        return <tr key={`${account.index}-${account.token.slice(-12)}`}><td><input type="checkbox" aria-label={`选择 ${account.email}`} checked={selected.includes(account.index)} disabled={account.status !== "ready" || configBusy} onChange={(event) => setSelected((current) => event.target.checked ? Array.from(new Set([...current, account.index])) : current.filter((item) => item !== account.index))} /></td><td><strong>{account.email}</strong><small className="momo-subtext">{account.expiresAt ? `到期 ${formatTime(account.expiresAt)}` : `AT ${account.index + 1}`}</small></td><td><span className={cn("gopay-status", account.status === "ready" ? "is-success" : "is-error")}>{account.status === "ready" ? "可用" : account.status === "expired" ? "已过期" : "格式无效"}</span></td><td>{check.trial_eligibility === "eligible" ? <span className="momo-positive">有试用</span> : check.trial_eligibility === "ineligible" ? "无试用" : "-"}</td><td>{check.checkout_kind ? String(check.checkout_kind).toUpperCase() : "-"}</td><td className="gopay-message" title={methods}>{methods || "-"}</td><td className="gopay-message" title={String(check.check_error || check.checkout_error || "")}>{check.check_error || check.checkout_error || (check.check_status === "checked" ? "检测通过" : "-")}</td></tr>;
-      }) : <tr><td colSpan={7}><div className="gopay-empty"><WalletCards /><strong>暂无 MOMO 支付账户</strong><span>导入 AT 后即可检测并创建任务</span></div></td></tr>}</tbody></table></div>
+        return <tr key={`${account.index}-${account.token.slice(-12)}`}><td><input type="checkbox" aria-label={`选择 ${account.email}`} checked={selected.includes(account.index)} disabled={account.status !== "ready" || configBusy} onChange={(event) => setSelected((current) => event.target.checked ? Array.from(new Set([...current, account.index])) : current.filter((item) => item !== account.index))} /></td><td><strong>{account.email}</strong><small className="momo-subtext">{account.expiresAt ? `到期 ${formatTime(account.expiresAt)}` : `AT ${account.index + 1}`}</small></td><td><span className={cn("gopay-status", account.status === "ready" ? "is-success" : "is-error")}>{account.status === "ready" ? "可用" : account.status === "expired" ? "已过期" : "格式无效"}</span></td><td>{check.trial_eligibility === "eligible" ? <span className="momo-positive">有试用</span> : check.trial_eligibility === "ineligible" ? "无试用" : "-"}</td><td className="gopay-message" title={String(check.check_error || "")}>{check.check_error || (check.check_status === "checked" ? "检测通过" : "-")}</td></tr>;
+      }) : <tr><td colSpan={5}><div className="gopay-empty"><WalletCards /><strong>暂无 MOMO 支付账户</strong><span>导入 AT 后即可检测并创建任务</span></div></td></tr>}</tbody></table></div>
     </section>
 
     <div className="momo-toolbar">
       <div className="momo-toolbar-status"><Gauge /><span><strong>{watchError ? "任务恢复异常" : task ? taskStatusLabel(task.status) : "等待任务"}</strong><small>{watchError || (task ? `任务 ${task.id} · ${task.progress || "0/0"}` : "VN / VND")}</small></span></div>
-      <Button variant="outline" onClick={() => void precheck()} disabled={precheckBusy || checkoutBusy || !selectedAccounts.length}>{precheckBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-1 h-4 w-4" />}{precheckBusy ? "检测中" : "检测资格 / Checkout"}</Button>
+      <Button variant="outline" onClick={() => void precheck()} disabled={precheckBusy || checkoutBusy || !selectedAccounts.length}>{precheckBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-1 h-4 w-4" />}{precheckBusy ? "检测中" : "检测试用资格"}</Button>
       <Button onClick={() => void startTask()} disabled={configBusy || !selectedAccounts.length}><Play className="mr-1 h-4 w-4" />开始 MOMO 任务</Button>
       <Button variant="outline" onClick={() => void cancelTask()} disabled={!task || task.terminal || cancelBusy}>{cancelBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Square className="mr-1 h-3.5 w-3.5" />}{cancelBusy ? "停止中" : "停止"}</Button>
       <Button variant="outline" onClick={() => void refreshTask()} disabled={!activeTaskID}><RefreshCw className="mr-1 h-4 w-4" />刷新状态</Button>

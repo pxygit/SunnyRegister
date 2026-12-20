@@ -1652,7 +1652,7 @@ func TestSunnyMaintenanceConfigAppliesImmediatelyAndPersists(t *testing.T) {
 	s := newSunnySessionTestServer(t)
 	s.maintenance = defaultSunnyMaintenanceConfigForCPU(4)
 
-	body := strings.NewReader(`{"health_enabled":true,"health_time":"07:15","health_frequency_hours":12,"health_concurrency":5,"at_enabled":true,"at_time":"07:45","at_frequency_hours":6,"at_concurrency":2,"rebind_concurrency":2,"sub2_import_concurrency":4,"trial_concurrency":5,"checkout_probe_concurrency":4,"payment_probe_concurrency":2,"payment_country_concurrency":2,"add_ls_concurrency":3,"subscription_concurrency":3}`)
+	body := strings.NewReader(`{"health_enabled":true,"health_time":"07:15","health_frequency_hours":12,"health_concurrency":5,"at_enabled":true,"at_time":"07:45","at_frequency_hours":6,"at_concurrency":2,"rebind_concurrency":2,"sub2_import_concurrency":4,"trial_concurrency":5,"payment_probe_concurrency":2,"payment_country_concurrency":2,"add_ls_concurrency":3,"subscription_concurrency":3}`)
 	req := httptest.NewRequest(http.MethodPut, "/sunny/maintenance-config", body)
 	recorder := httptest.NewRecorder()
 	s.sunnyMaintenanceConfigHandler(recorder, req)
@@ -1682,7 +1682,7 @@ func TestSunnyMaintenanceCPUDefaultsUseResourceTiers(t *testing.T) {
 	config := defaultSunnyMaintenanceConfigForCPU(4)
 	want := map[string]int{
 		"rebind_concurrency": 3, "sub2_import_concurrency": 4, "trial_concurrency": 4,
-		"checkout_probe_concurrency": 4, "payment_probe_concurrency": 2,
+		"payment_probe_concurrency":   2,
 		"payment_country_concurrency": 2, "add_ls_concurrency": 3,
 		"at_concurrency": 2, "health_concurrency": 4, "subscription_concurrency": 3,
 	}
@@ -1690,5 +1690,57 @@ func TestSunnyMaintenanceCPUDefaultsUseResourceTiers(t *testing.T) {
 		if got := intValue(config[key], 0); got != expected {
 			t.Fatalf("%s default = %d, want %d", key, got, expected)
 		}
+	}
+}
+
+func TestRetiredCheckoutProbeRouteDoesNotCreateTasks(t *testing.T) {
+	s := newSunnySessionTestServer(t)
+	rec := httptest.NewRecorder()
+	s.sunnySessions(rec, httptest.NewRequest(http.MethodPost, "/api/sunny/sessions/checkout-probe", strings.NewReader(`{"session_ids":[1]}`)), []string{"checkout-probe"})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("retired route returned %d %s", rec.Code, rec.Body.String())
+	}
+	var count int64
+	if err := s.db.Model(&Task{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("retired route queued task: count=%d err=%v", count, err)
+	}
+}
+
+func TestMaintenanceConfigDropsRetiredProbeConcurrency(t *testing.T) {
+	cfg, err := normalizeSunnyMaintenanceConfig(map[string]any{"checkout_probe_concurrency": 99, "trial_concurrency": 3, "payment_probe_concurrency": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg["checkout_probe_concurrency"]; ok {
+		t.Fatal("retired concurrency remains")
+	}
+	if cfg["trial_concurrency"] != 3 || cfg["payment_probe_concurrency"] != 2 {
+		t.Fatalf("adjacent concurrency settings changed %#v", cfg)
+	}
+}
+
+func TestSessionListOmitsRetiredProbeFields(t *testing.T) {
+	s := newSunnySessionTestServer(t)
+	rec := httptest.NewRecorder()
+	s.sunnySessions(rec, httptest.NewRequest(http.MethodGet, "/api/sunny/sessions?checkout_kind=oaics", nil), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list %d %s", rec.Code, rec.Body.String())
+	}
+	var result struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || len(result.Items) != 1 {
+		t.Fatalf("list changed by retired filter %s", rec.Body.String())
+	}
+	for _, key := range []string{"checkout_kind", "commerce_check_error", "commerce_checked_at"} {
+		if _, ok := result.Items[0][key]; ok {
+			t.Fatalf("retired field %s returned", key)
+		}
+	}
+	if _, ok := result.Items[0]["payment_methods"]; !ok {
+		t.Fatal("payment methods missing")
+	}
+	if _, ok := result.Items[0]["checkout_result"]; !ok {
+		t.Fatal("checkout extraction result missing")
 	}
 }

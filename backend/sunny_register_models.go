@@ -118,8 +118,6 @@ type SunnyAccount struct {
 	PaymentProbeResultsJSON string     `gorm:"type:text;default:'{}'" json:"payment_probe_results_json"`
 	PaymentProbeError       string     `gorm:"type:text" json:"payment_probe_error"`
 	PaymentProbedAt         *time.Time `gorm:"index" json:"payment_probed_at"`
-	CommerceCheckError      string     `gorm:"type:text" json:"commerce_check_error"`
-	CommerceCheckedAt       *time.Time `gorm:"index" json:"commerce_checked_at"`
 	OpenAIRT                string     `gorm:"column:openai_rt;type:text" json:"openai_rt"`
 	AccessToken             string     `gorm:"type:text" json:"access_token"`
 	PhoneNumber             string     `gorm:"index" json:"phone_number"`

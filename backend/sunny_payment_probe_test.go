@@ -159,9 +159,9 @@ func TestSunnyPaymentProbeFallbackCheckoutCarriesTrialPromotion(t *testing.T) {
 		}, nil
 	})}
 
-	kind, methods, invalid, err := probeSunnyCheckoutForCountryWithPromotion(context.Background(), client, "token", "JP", "JPY", true)
-	if err != nil || invalid || kind != "oaics" || strings.Join(methods, ",") != "card" {
-		t.Fatalf("unexpected promoted checkout result: kind=%q methods=%v invalid=%v err=%v", kind, methods, invalid, err)
+	methods, invalid, err := probeSunnyPaymentMethodsForCountry(context.Background(), client, "token", "JP", "JPY", true)
+	if err != nil || invalid || strings.Join(methods, ",") != "card" {
+		t.Fatalf("unexpected promoted checkout result: methods=%v invalid=%v err=%v", methods, invalid, err)
 	}
 	if text(receivedPromotion["promo_campaign_id"]) != "plus-1-month-free" || !boolValue(receivedPromotion["is_coupon_from_query_param"], false) {
 		t.Fatalf("promotion payload=%#v", receivedPromotion)

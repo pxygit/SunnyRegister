@@ -53,7 +53,7 @@ const checkoutAccountTableColumns: CheckoutTableColumn[] = [
   { width: 58, minWidth: 52, maxWidth: 88 }, { width: 190, minWidth: 150, maxWidth: 420 },
   { width: 190, minWidth: 150, maxWidth: 420 }, { width: 130, minWidth: 100, maxWidth: 320 },
   { width: 100, minWidth: 88, maxWidth: 220 }, { width: 86, minWidth: 76, maxWidth: 180 },
-  { width: 112, minWidth: 96, maxWidth: 360 }, { width: 128, minWidth: 108, maxWidth: 260 },
+  { width: 112, minWidth: 96, maxWidth: 360 },
   { width: 118, minWidth: 100, maxWidth: 240 }, { width: 330, minWidth: 220, maxWidth: 900 },
   { width: 86, minWidth: 76, maxWidth: 220 }, { width: 150, minWidth: 120, maxWidth: 360 },
 ];
@@ -127,7 +127,6 @@ type CheckoutPreferences = {
   status?: string;
   planFilter?: string;
   trialFilter?: string;
-  checkoutFilter?: string;
   paymentMethods?: string[];
   plan?: string;
   linkType?: string;
@@ -163,7 +162,6 @@ const statusLabels: Record<string, string> = {
 };
 const planLabels: Record<string, string> = { free: "Free", plus: "Plus", k12: "K12", team: "Team", pro: "Pro" };
 const trialLabels: Record<string, string> = { eligible: "有0元试用", ineligible: "无0元试用", unknown: "未检测" };
-const checkoutLabels: Record<string, string> = { oaics: "OAICS", cs_live: "CS Live", cs_test: "CS Test", unknown: "未检测" };
 const pathLabels: Record<string, string> = {
   hosted: "官方长链", ph_short: "菲律宾短链", paypal: "PayPal", ideal: "iDEAL", upi: "UPI",
   pix: "PIX", twint: "TWINT", momo: "MoMo", gcash: "GCash", gopay: "GoPay", blik: "BLIK", kakao: "Kakao Pay",
@@ -247,7 +245,6 @@ function AccountStatusBadge({ value }: { value: unknown }) { return <span classN
 function AccountPlanBadge({ value }: { value: unknown }) { const key = normalized(value); return key ? <span className={`sr-plan-badge sr-plan-${sessionPlans.includes(key) ? key : "default"}`}>{labelFor(value, planLabels)}</span> : <span className="text-slate-400">-</span>; }
 function accountCommerceCheckable(row: AnyRow) { return Boolean(row.token) || (["已注册", "registered"].includes(String(row.status || "")) && normalized(row.plan_type) === "free"); }
 function AccountTrialValue({ row }: { row: AnyRow }) { const key = normalized(row.trial_eligibility); if (!accountCommerceCheckable(row)) return <span className="text-slate-400">-</span>; const results = row.trial_country_results && typeof row.trial_country_results === "object" ? row.trial_country_results as Record<string, string> : {}; const eligible = Object.entries(results).filter(([, value]) => value === "eligible").map(([country]) => country).sort(); const ineligible = Object.entries(results).filter(([, value]) => value === "ineligible").map(([country]) => country).sort(); if (eligible.length || ineligible.length) return <span className="inline-flex flex-col items-start gap-0.5 font-semibold leading-4 whitespace-nowrap"><span className={eligible.length ? "text-emerald-600 dark:text-emerald-400" : "hidden"}>试用：{eligible.join(",")}</span><span className={ineligible.length ? "text-red-500" : "hidden"}>无试用：{ineligible.join(",")}</span></span>; if (key === "eligible") return <span className="font-semibold text-emerald-600 dark:text-emerald-400">{trialLabels.eligible}</span>; if (key === "ineligible") return <span className="font-semibold text-red-500">{trialLabels.ineligible}</span>; return <span className="text-slate-400">-</span>; }
-function AccountCheckoutValue({ row }: { row: AnyRow }) { const key = normalized(row.checkout_kind); return accountCommerceCheckable(row) && key && key !== "unknown" ? <span className="font-semibold text-sky-600 dark:text-sky-400">{labelFor(row.checkout_kind, checkoutLabels)}</span> : <span className="text-slate-400">-</span>; }
 function pathTone(value: unknown): BadgeTone { return ({ hosted: "blue", ph_short: "cyan", paypal: "violet", ideal: "green", upi: "amber", pix: "green", twint: "red", momo: "rose", gcash: "blue", gopay: "green", blik: "red", kakao: "amber" } as Record<string, BadgeTone>)[normalized(value)] || "slate"; }
 
 function taskStatusLabel(value: unknown) { return ({ pending: "等待中", claimed: "已领取", running: "运行中", succeeded: "已完成", failed: "失败", cancelled: "已停止", cancel_requested: "停止中" } as Record<string, string>)[normalized(value)] || String(value || "未开始"); }
@@ -480,7 +477,6 @@ export default function CheckoutManager() {
   const [rebindEmailFilter, setRebindEmailFilter] = useState<PresenceFilterValue>(savedPreferences.rebindEmailFilter ?? "");
   const [trialCountryFilters, setTrialCountryFilters] = useState<string[]>(() => Array.isArray(savedPreferences.trialCountryFilters) ? savedPreferences.trialCountryFilters : []);
   const [trialCountryOptions, setTrialCountryOptions] = useState<string[]>([]);
-  const [checkoutFilter, setCheckoutFilter] = useState(savedPreferences.checkoutFilter ?? "");
   const [paymentMethods, setPaymentMethods] = useState<string[]>(() => Array.isArray(savedPreferences.paymentMethods) ? savedPreferences.paymentMethods : []);
   const [plan, setPlan] = useState(savedPreferences.plan ?? "plus");
   const [linkType, setLinkType] = useState(initialLinkType);
@@ -531,7 +527,7 @@ export default function CheckoutManager() {
     try {
       const preferences: CheckoutPreferences = {
         checkoutProxies, promotionProxies, systemAT, externalText, query, group, status, planFilter, trialFilter,
-        checkoutFilter, paymentMethods, plan, linkType, hostedLinkMode, country, currency, retryCount, concurrency, usePromo, promoCampaign,
+        paymentMethods, plan, linkType, hostedLinkMode, country, currency, retryCount, concurrency, usePromo, promoCampaign,
         promoCode, promoCountry, idealBank, workspaceName, workspaceId, seatQuantity, priceInterval,
         creditQuantity, pixTaxID, pixAutoKind, pageSize, logOpen, sortBy, sortOrder, rebindEmailFilter, trialCountryFilters,
       };
@@ -540,7 +536,7 @@ export default function CheckoutManager() {
       window.localStorage.setItem("pay153.proxy_pool_2", checkoutProxies);
       window.localStorage.setItem("pay153.proxy_pool_1", promotionProxies);
     } catch { /* private browsing may disable local storage */ }
-  }, [checkoutFilter, checkoutProxies, concurrency, country, creditQuantity, currency, externalText, group, hostedLinkMode, idealBank, linkType, logOpen, pageSize, paymentMethods, pixAutoKind, pixTaxID, plan, planFilter, priceInterval, promoCampaign, promoCode, promoCountry, promotionProxies, query, retryCount, seatQuantity, sortBy, sortOrder, status, systemAT, trialFilter, usePromo, workspaceId, workspaceName]);
+  }, [checkoutProxies, concurrency, country, creditQuantity, currency, externalText, group, hostedLinkMode, idealBank, linkType, logOpen, pageSize, paymentMethods, pixAutoKind, pixTaxID, plan, planFilter, priceInterval, promoCampaign, promoCode, promoCountry, promotionProxies, query, retryCount, seatQuantity, sortBy, sortOrder, status, systemAT, trialFilter, usePromo, workspaceId, workspaceName]);
   useEffect(() => {
     try {
       if (activeTaskID) window.localStorage.setItem(checkoutTaskStorageKey, activeTaskID);
@@ -700,7 +696,7 @@ export default function CheckoutManager() {
     let active = true;
     const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
     if (sortBy) { params.set("sort_by", sortBy); params.set("sort_order", sortOrder); }
-    if (query) params.set("q", query); if (group) params.set("group_id", group); if (status) params.set("status", status); if (planFilter) params.set("plan_type", planFilter); if (trialFilter) params.set("trial_eligibility", trialFilter); if (checkoutFilter) params.set("checkout_kind", checkoutFilter); if (rebindEmailFilter) params.set("rebind_email", rebindEmailFilter); if (trialCountryFilters.length) params.set("trial_countries", trialCountryFilters.join(",")); if (paymentMethods.length) params.set("payment_methods", paymentMethods.join(","));
+    if (query) params.set("q", query); if (group) params.set("group_id", group); if (status) params.set("status", status); if (planFilter) params.set("plan_type", planFilter); if (trialFilter) params.set("trial_eligibility", trialFilter); if (rebindEmailFilter) params.set("rebind_email", rebindEmailFilter); if (trialCountryFilters.length) params.set("trial_countries", trialCountryFilters.join(",")); if (paymentMethods.length) params.set("payment_methods", paymentMethods.join(","));
     setListLoading(true);
     void apiFetch(`/sunny/sessions?${params}`).then((data) => {
       if (!active) return;
@@ -715,7 +711,7 @@ export default function CheckoutManager() {
       setTrialCountryOptions(Array.isArray(data.trial_country_options) ? data.trial_country_options.map((item: any) => String(item).toUpperCase()) : []);
     }).catch(() => { if (active) { setSessions([]); setTotal(0); } }).finally(() => { if (active) setListLoading(false); });
     return () => { active = false; };
-  }, [systemAT, query, group, status, planFilter, trialFilter, checkoutFilter, rebindEmailFilter, trialCountryFilters, paymentMethods, sortBy, sortOrder, page, pageSize, refreshKey]);
+  }, [systemAT, query, group, status, planFilter, trialFilter, rebindEmailFilter, trialCountryFilters, paymentMethods, sortBy, sortOrder, page, pageSize, refreshKey]);
   useEffect(() => { setExternalRows(parseExternalRows(externalText)); }, [externalText]);
   useEffect(() => { if (logOpen && logScrollRef.current) logScrollRef.current.scrollTop = logScrollRef.current.scrollHeight; }, [logOpen, taskLogs]);
   const visibleExternalRows = useMemo(() => externalRows.slice((page - 1) * pageSize, page * pageSize), [externalRows, page, pageSize]);
@@ -791,7 +787,6 @@ export default function CheckoutManager() {
       if (status) params.set("status", status);
       if (planFilter) params.set("plan_type", planFilter);
       if (trialFilter) params.set("trial_eligibility", trialFilter);
-      if (checkoutFilter) params.set("checkout_kind", checkoutFilter);
       if (rebindEmailFilter) params.set("rebind_email", rebindEmailFilter);
       if (trialCountryFilters.length) params.set("trial_countries", trialCountryFilters.join(","));
       if (paymentMethods.length) params.set("payment_methods", paymentMethods.join(","));
@@ -830,16 +825,15 @@ export default function CheckoutManager() {
   }
   async function precheck() {
     const promoRequested = plan === "plus" && usePromo;
-    const promotionRequired = promoRequested && linkType !== "gcash";
-    const effectivePromotionProxies = linkType === "gcash" || !promoRequested ? checkoutProxies : promotionProxies;
-    if (!splitLines(checkoutProxies).length || (promotionRequired && !splitLines(effectivePromotionProxies).length) || !selected.length) {
-      setNotice(linkType === "gcash" ? "请先填写 PH Checkout 代理池并勾选账户" : promotionRequired ? "请先填写两个代理池并勾选账户" : "请先填写 Checkout 代理池并勾选账户");
+    if (!promoRequested) { setNotice("当前未开启 Plus 优惠，无需进行试用资格检测"); return; }
+    const effectivePromotionProxies = linkType === "gcash" ? checkoutProxies : promotionProxies;
+    if (!splitLines(effectivePromotionProxies).length || !selected.length) {
+      setNotice(linkType === "gcash" ? "请先填写 PH 代理池并勾选账户" : "请先填写 Promotion 代理池并勾选账户");
       return;
     }
-    if (!promoRequested) { setNotice("当前未开启 Plus 优惠，无需进行试用资格检测"); return; }
     setPrecheckBusy(true);
     try {
-      const data = await apiFetch("/sunny/checkout/precheck", { method: "POST", body: JSON.stringify({ system_at: systemAT, session_ids: systemAT ? selected : [], external_ats: systemAT ? [] : selectedExternalRows.map((x) => x.token), checkout_proxies: checkoutProxies, promotion_proxies: effectivePromotionProxies, use_promo: promoRequested, country, currency }) });
+      const data = await apiFetch("/sunny/checkout/precheck", { method: "POST", body: JSON.stringify({ system_at: systemAT, session_ids: systemAT ? selected : [], external_ats: systemAT ? [] : selectedExternalRows.map((x) => x.token), promotion_proxies: effectivePromotionProxies, use_promo: promoRequested }) });
       const byEmail = new Map((data.items || []).map((item: AnyRow) => [item.email, item]));
       const apply = (old: AnyRow[]) => old.map((row) => {
         const found = byEmail.get(row.email) as AnyRow | undefined;
@@ -848,14 +842,11 @@ export default function CheckoutManager() {
           ...row,
           trial_eligibility: found.trial_eligibility,
           trial_message: found.trial_message,
-          checkout_kind: found.checkout_kind,
-          payment_methods: found.payment_methods,
-          checkout_error: found.checkout_error,
-          commerce_check_error: found.check_error || found.checkout_error,
+          trial_check_error: found.check_error,
         };
       });
       if (systemAT) setSessions(apply); else setExternalRows(apply);
-      setNotice("试用资格与 Checkout 检测完成");
+      setNotice("试用资格检测完成");
     } catch (error: any) { setNotice(error.message || String(error)); } finally { setPrecheckBusy(false); }
   }
   async function copy(value: string) { await navigator.clipboard?.writeText(value); setNotice("支付链接已复制"); window.setTimeout(() => setNotice(""), 1800); }
@@ -886,7 +877,7 @@ export default function CheckoutManager() {
       return Object.fromEntries(Object.entries(old).filter(([key]) => !currentBatchKeys.has(key)));
     });
     try {
-      const response = await apiFetch("/sunny/checkout", { method: "POST", body: JSON.stringify({ system_at: systemAT, session_ids: systemAT ? selected : [], external_ats: systemAT ? [] : selectedExternalRows.map((x) => x.token), checkout_kinds: systemAT ? [] : selectedExternalRows.map((x) => normalized(x.checkout_kind) || "unknown"), checkout_proxies: checkoutProxies, promotion_proxies: effectivePromotionProxies, plan, link_type: linkType, hosted_link_mode: linkType === "hosted" && plan !== "codex_low" ? hostedLinkMode : undefined, country, currency, retry_count: retryCount, concurrency, use_promo: promoRequested, promo_campaign: promoRequested ? promoCampaign : "", promo_country: linkType === "gcash" ? "PH" : promoCountry, promo_code: promoCode, ideal_bank: idealBank, workspace_name: workspaceName, workspace_id: workspaceId, seat_quantity: seatQuantity, price_interval: priceInterval, credit_quantity: creditQuantity, pix_tax_id: pixTaxID, pix_auto_kind: pixAutoKind }) });
+      const response = await apiFetch("/sunny/checkout", { method: "POST", body: JSON.stringify({ system_at: systemAT, session_ids: systemAT ? selected : [], external_ats: systemAT ? [] : selectedExternalRows.map((x) => x.token), checkout_proxies: checkoutProxies, promotion_proxies: effectivePromotionProxies, plan, link_type: linkType, hosted_link_mode: linkType === "hosted" && plan !== "codex_low" ? hostedLinkMode : undefined, country, currency, retry_count: retryCount, concurrency, use_promo: promoRequested, promo_campaign: promoRequested ? promoCampaign : "", promo_country: linkType === "gcash" ? "PH" : promoCountry, promo_code: promoCode, ideal_bank: idealBank, workspace_name: workspaceName, workspace_id: workspaceId, seat_quantity: seatQuantity, price_interval: priceInterval, credit_quantity: creditQuantity, pix_tax_id: pixTaxID, pix_auto_kind: pixAutoKind }) });
       const taskID = String(response.id || response.task_id);
       setTask(response);
       setActiveTaskID(taskID);
@@ -949,7 +940,7 @@ export default function CheckoutManager() {
         <label className="w-52 max-w-full"><span className="mb-1 flex h-5 items-center text-xs text-[var(--text-muted)]">优惠码（Team）</span><input className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={promoCode} onChange={(e) => setPromoCode(e.target.value)} disabled={plan !== "team"} placeholder="选填" /></label>
         <label><span className="mb-1 flex h-5 items-center text-xs text-[var(--text-muted)]">失败重试次数</span><input className="h-10 w-24 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" type="number" min={0} max={50} value={retryCount} onChange={(e) => setRetryCount(Number(e.target.value))} /></label>
         <label><span className="mb-1 flex h-5 items-center text-xs text-[var(--text-muted)]">提链并发</span><input className="h-10 w-24 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" type="number" min={1} max={100} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} /></label>
-        <Button variant="outline" disabled={precheckBusy || selectedCount === 0} onClick={() => void precheck()}>{precheckBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{precheckBusy ? "检测中..." : "检测资格 / Checkout"}</Button>
+        <Button variant="outline" disabled={precheckBusy || selectedCount === 0} onClick={() => void precheck()}>{precheckBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{precheckBusy ? "检测中..." : "检测试用资格"}</Button>
         <Button className="ml-auto" disabled={checkoutBusy || selectedCount === 0} onClick={() => void start()}>{checkoutBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Play className="mr-2 h-4 w-4" />}{checkoutBusy ? "提链中..." : "开始提链"}</Button>
       </div>
       {task && <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--bg-main)]/40 p-3">
@@ -971,13 +962,12 @@ export default function CheckoutManager() {
           <select aria-label="状态筛选" className="h-9 w-32 shrink-0 rounded-lg border border-[var(--border)] bg-[var(--bg-shell)] px-2 text-xs" value={status} onChange={(e) => changeFilter(setStatus, e.target.value)}><option value="">全部状态</option>{sessionStatuses.map((value) => <option key={value} value={value}>{value}</option>)}</select>
           <select aria-label="套餐筛选" className="h-9 w-32 shrink-0 rounded-lg border border-[var(--border)] bg-[var(--bg-shell)] px-2 text-xs" value={planFilter} onChange={(e) => changeFilter(setPlanFilter, e.target.value)}><option value="">全部套餐</option>{sessionPlans.map((value) => <option key={value} value={value}>{planLabels[value]}</option>)}</select>
           <select aria-label="试用资格筛选" className="h-9 w-36 shrink-0 rounded-lg border border-[var(--border)] bg-[var(--bg-shell)] px-2 text-xs" value={trialFilter} onChange={(e) => changeFilter(setTrialFilter, e.target.value)}><option value="">全部试用资格</option><option value="eligible">有0元试用</option><option value="ineligible">无0元试用</option><option value="unknown">未检测</option></select>
-          <select aria-label="Checkout 类型筛选" className="h-9 w-40 shrink-0 rounded-lg border border-[var(--border)] bg-[var(--bg-shell)] px-2 text-xs" value={checkoutFilter} onChange={(e) => changeFilter(setCheckoutFilter, e.target.value)}><option value="">全部 Checkout</option><option value="oaics">OAICS</option><option value="cs_live">CS Live</option><option value="cs_test">CS Test</option><option value="unknown">未检测</option></select>
           <PaymentMethodFilter value={paymentMethods} options={availablePaymentMethods} onChange={(value) => { setPaymentMethods(value); setPage(1); }} />
         </div>}
         <div className="sr-selection-summary shrink-0" aria-live="polite"><button type="button" className="sr-select-all" disabled={selectingAll || listTotal <= 0} onClick={() => void selectAllRows()}>{selectingAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ListChecks className="h-3.5 w-3.5" />}<span>全选</span></button>{selectedCount > 0 && <><span className="sr-selected-count">已选择 {selectedCount} 项</span><button type="button" className="sr-clear-selection" onClick={() => setSelected([])}>清除选择</button></>}</div>
         <button type="button" className="sr-text-btn ml-auto" disabled={listLoading} onClick={refreshRows}>{listLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}刷新列表</button>
       </div>
-      <div className="checkout-account-table-scroll relative overflow-x-auto">{listLoading && <div className="absolute inset-0 z-30 flex items-center justify-center bg-[var(--bg-shell)]/70"><Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" /></div>}<ResizableCheckoutAccountTable headers={[<input type="checkbox" aria-label="本页全选" checked={allCurrentSelected} disabled={!rows.length} onChange={toggleCurrentPage} />, "邮箱", <CheckoutPresenceFilter label="换绑邮箱" value={rebindEmailFilter} onChange={(value) => { setRebindEmailFilter(value); setPage(1); }} title="筛选换绑邮箱" />, "分组", "状态", "套餐", <CheckoutTrialCountryFilter value={trialCountryFilters} options={trialCountryOptions} onChange={(value) => { setTrialCountryFilters(value); setPage(1); }} />, "Checkout 类型", "支付路径", "支付链接", "支付二维码", "操作"]}><tbody>{rows.length ? rows.map((row, index) => { const result = row.checkout_result || {}; const live = row.checkout_live as CheckoutLiveState | undefined; const link = resultDisplayLink(result); const error = resultError(result); const failed = normalized(result.status) === "failed"; const statusValue = row.at_status || row.status; const planValue = row.plan_type; const pathValue = result.link_type; const detail = [result.plan && `套餐 ${labelFor(result.plan, planLabels)}`, result.country && `地区 ${result.country}`, result.currency && `币种 ${result.currency}`, result.checkout_amount != null && `金额 ${result.checkout_amount}`, result.payment_methods?.length && `支付方式 ${result.payment_methods.join(", ")}`, result.checkout_session_id && `会话 ${result.checkout_session_id}`, result.promo_requested != null && `优惠 ${result.promo_applied === true ? "已生效" : result.promo_applied === false ? "未生效" : "待确认"}`].filter(Boolean).join(" · "); const qrImage = resultQrImage(result); const rowKey = checkoutSelectionKey(row, systemAT); return <tr key={`${row.id || row.index || index}`} className="border-b border-[var(--border)]/60"><td className="checkout-sticky checkout-sticky-left p-2"><input type="checkbox" checked={selected.includes(rowKey)} onChange={() => toggleRow(row)} /></td><td className="checkout-sticky checkout-sticky-left p-2" style={{ left: "var(--checkout-checkbox-width)" }}><div className="truncate" title={row.email}>{row.email || "未知邮箱"}</div>{live && <div className="mt-1 w-full"><div className="mb-0.5 flex justify-between gap-2 text-[10px] text-[var(--text-muted)]"><span className="truncate">{live.message || "提链处理中"}</span><span>{Math.round(live.progress)}%</span></div><div className="h-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"><div className={`h-full rounded-full transition-[width] ${live.status === "failed" ? "bg-red-500" : live.status === "succeeded" ? "bg-emerald-500" : "bg-[var(--accent)]"}`} style={{ width: `${Math.max(0, Math.min(100, live.progress))}%` }} /></div></div>}</td><td className="p-2"><div className="truncate" title={row.rebind_email || "-"}>{row.rebind_email || "-"}</div></td><td className="p-2"><div className="truncate" title={row.group_name || "-"}>{row.group_name || "-"}</div></td><td className="p-2"><AccountStatusBadge value={statusValue} /></td><td className="p-2"><AccountPlanBadge value={planValue} /></td><td className="p-2"><AccountTrialValue row={row} /></td><td className="p-2"><AccountCheckoutValue row={row} /></td><td className="p-2">{pathValue ? <CompactBadge label={labelFor(pathValue, pathLabels)} tone={pathTone(pathValue)} /> : <span className="text-[var(--text-muted)]">-</span>}</td><td className="p-2">{link ? <button className="block w-full truncate text-left font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-2 hover:decoration-[var(--accent)]" title={`${link}\n${detail}\n点击复制支付链接`} onClick={() => void copy(link)}>{link}</button> : error || failed ? <div className="truncate font-medium text-red-600 dark:text-red-400" title={`提链失败：${error || "任务未返回支付链接"}`}>提链失败：{error || "任务未返回支付链接"}</div> : live?.status === "running" ? <span className="text-[var(--text-muted)]">提链中...</span> : <span className="text-[var(--text-muted)]">-</span>}</td><td className="p-2">{qrImage ? <QRImageThumb src={qrImage} onClick={() => { setQrValue(result.qr_data || ""); setQrImage(qrImage); }} /> : result.qr_data ? <QRThumb value={result.qr_data} onClick={() => { setQrValue(result.qr_data); setQrImage(""); }} /> : <span className="text-[var(--text-muted)]">-</span>}</td><td className="checkout-sticky checkout-sticky-right p-2"><div className="flex items-center gap-1"><button className="sr-link inline-flex items-center gap-1 whitespace-nowrap" title="查看当前账户提链日志" onClick={() => setDetailKey(checkoutLiveKey(row))}><FileText className="h-3 w-3" />详情</button>{link && <><button className="sr-link inline-flex items-center gap-1 whitespace-nowrap" title="复制支付链接" onClick={() => void copy(link)}><Clipboard className="h-3 w-3" />复制</button><button className="sr-link inline-flex items-center gap-1 whitespace-nowrap" title="在新窗口打开支付链接" onClick={() => window.open(link, "_blank", "noopener,noreferrer")}><ExternalLink className="h-3 w-3" />打开</button></>}</div></td></tr>; }) : <tr><td colSpan={12} className="p-10 text-center text-sm text-[var(--text-muted)]">暂无账户，请先导入或选择 AT。</td></tr>}</tbody></ResizableCheckoutAccountTable></div>
+      <div className="checkout-account-table-scroll relative overflow-x-auto">{listLoading && <div className="absolute inset-0 z-30 flex items-center justify-center bg-[var(--bg-shell)]/70"><Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" /></div>}<ResizableCheckoutAccountTable headers={[<input type="checkbox" aria-label="本页全选" checked={allCurrentSelected} disabled={!rows.length} onChange={toggleCurrentPage} />, "邮箱", <CheckoutPresenceFilter label="换绑邮箱" value={rebindEmailFilter} onChange={(value) => { setRebindEmailFilter(value); setPage(1); }} title="筛选换绑邮箱" />, "分组", "状态", "套餐", <CheckoutTrialCountryFilter value={trialCountryFilters} options={trialCountryOptions} onChange={(value) => { setTrialCountryFilters(value); setPage(1); }} />, "支付路径", "支付链接", "支付二维码", "操作"]}><tbody>{rows.length ? rows.map((row, index) => { const result = row.checkout_result || {}; const live = row.checkout_live as CheckoutLiveState | undefined; const link = resultDisplayLink(result); const error = resultError(result); const failed = normalized(result.status) === "failed"; const statusValue = row.at_status || row.status; const planValue = row.plan_type; const pathValue = result.link_type; const detail = [result.plan && `套餐 ${labelFor(result.plan, planLabels)}`, result.country && `地区 ${result.country}`, result.currency && `币种 ${result.currency}`, result.checkout_amount != null && `金额 ${result.checkout_amount}`, result.payment_methods?.length && `支付方式 ${result.payment_methods.join(", ")}`, result.checkout_session_id && `会话 ${result.checkout_session_id}`, result.promo_requested != null && `优惠 ${result.promo_applied === true ? "已生效" : result.promo_applied === false ? "未生效" : "待确认"}`].filter(Boolean).join(" · "); const qrImage = resultQrImage(result); const rowKey = checkoutSelectionKey(row, systemAT); return <tr key={`${row.id || row.index || index}`} className="border-b border-[var(--border)]/60"><td className="checkout-sticky checkout-sticky-left p-2"><input type="checkbox" checked={selected.includes(rowKey)} onChange={() => toggleRow(row)} /></td><td className="checkout-sticky checkout-sticky-left p-2" style={{ left: "var(--checkout-checkbox-width)" }}><div className="truncate" title={row.email}>{row.email || "未知邮箱"}</div>{live && <div className="mt-1 w-full"><div className="mb-0.5 flex justify-between gap-2 text-[10px] text-[var(--text-muted)]"><span className="truncate">{live.message || "提链处理中"}</span><span>{Math.round(live.progress)}%</span></div><div className="h-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"><div className={`h-full rounded-full transition-[width] ${live.status === "failed" ? "bg-red-500" : live.status === "succeeded" ? "bg-emerald-500" : "bg-[var(--accent)]"}`} style={{ width: `${Math.max(0, Math.min(100, live.progress))}%` }} /></div></div>}</td><td className="p-2"><div className="truncate" title={row.rebind_email || "-"}>{row.rebind_email || "-"}</div></td><td className="p-2"><div className="truncate" title={row.group_name || "-"}>{row.group_name || "-"}</div></td><td className="p-2"><AccountStatusBadge value={statusValue} /></td><td className="p-2"><AccountPlanBadge value={planValue} /></td><td className="p-2"><AccountTrialValue row={row} /></td><td className="p-2">{pathValue ? <CompactBadge label={labelFor(pathValue, pathLabels)} tone={pathTone(pathValue)} /> : <span className="text-[var(--text-muted)]">-</span>}</td><td className="p-2">{link ? <button className="block w-full truncate text-left font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-2 hover:decoration-[var(--accent)]" title={`${link}\n${detail}\n点击复制支付链接`} onClick={() => void copy(link)}>{link}</button> : error || failed ? <div className="truncate font-medium text-red-600 dark:text-red-400" title={`提链失败：${error || "任务未返回支付链接"}`}>提链失败：{error || "任务未返回支付链接"}</div> : live?.status === "running" ? <span className="text-[var(--text-muted)]">提链中...</span> : <span className="text-[var(--text-muted)]">-</span>}</td><td className="p-2">{qrImage ? <QRImageThumb src={qrImage} onClick={() => { setQrValue(result.qr_data || ""); setQrImage(qrImage); }} /> : result.qr_data ? <QRThumb value={result.qr_data} onClick={() => { setQrValue(result.qr_data); setQrImage(""); }} /> : <span className="text-[var(--text-muted)]">-</span>}</td><td className="checkout-sticky checkout-sticky-right p-2"><div className="flex items-center gap-1"><button className="sr-link inline-flex items-center gap-1 whitespace-nowrap" title="查看当前账户提链日志" onClick={() => setDetailKey(checkoutLiveKey(row))}><FileText className="h-3 w-3" />详情</button>{link && <><button className="sr-link inline-flex items-center gap-1 whitespace-nowrap" title="复制支付链接" onClick={() => void copy(link)}><Clipboard className="h-3 w-3" />复制</button><button className="sr-link inline-flex items-center gap-1 whitespace-nowrap" title="在新窗口打开支付链接" onClick={() => window.open(link, "_blank", "noopener,noreferrer")}><ExternalLink className="h-3 w-3" />打开</button></>}</div></td></tr>; }) : <tr><td colSpan={11} className="p-10 text-center text-sm text-[var(--text-muted)]">暂无账户，请先导入或选择 AT。</td></tr>}</tbody></ResizableCheckoutAccountTable></div>
       <div className="sr-pagination">
         <div className="sr-pagination-left"><span className="sr-pagination-range">显示 {pageFrom} 至 {pageTo}，共 {listTotal} 条</span><span className="sr-page-size-label">每页:</span><select className="sr-page-size-select" value={pageSize} onChange={(e) => changePageSize(Number(e.target.value))}>{[10, 20, 50, 100].map((value) => <option key={value} value={value}>{value}</option>)}</select></div>
         <div className="sr-pagination-actions" aria-label="pagination"><button type="button" className="sr-page-nav" title="上一页" disabled={page <= 1 || listLoading} onClick={() => changePage(page - 1)}>‹</button>{checkoutPaginationTokens(page, pageCount).map((token, index) => token === "..." ? <span key={`ellipsis-${index}`} className="sr-page-ellipsis">...</span> : <button type="button" key={token} className={`sr-page-number ${token === page ? "active" : ""}`} onClick={() => changePage(token)}>{token}</button>)}<button type="button" className="sr-page-nav" title="下一页" disabled={page >= pageCount || listLoading} onClick={() => changePage(page + 1)}>›</button></div>

@@ -4164,15 +4164,12 @@ type sunnySessionAccountSummary struct {
 	TrialEligibility        string     `gorm:"column:trial_eligibility"`
 	TrialCountryResultsJSON string     `gorm:"column:trial_country_results_json"`
 	TrialCheckedAt          *time.Time `gorm:"column:trial_checked_at"`
-	CheckoutKind            string     `gorm:"column:checkout_kind"`
 	CheckoutResultJSON      string     `gorm:"column:checkout_result_json"`
 	PaymentMethodsJSON      string     `gorm:"column:payment_methods_json"`
 	PaymentProbeMethodsJSON string     `gorm:"column:payment_probe_methods_json"`
 	PaymentProbeResultsJSON string     `gorm:"column:payment_probe_results_json"`
 	PaymentProbeError       string     `gorm:"column:payment_probe_error"`
 	PaymentProbedAt         *time.Time `gorm:"column:payment_probed_at"`
-	CommerceCheckError      string     `gorm:"column:commerce_check_error"`
-	CommerceCheckedAt       *time.Time `gorm:"column:commerce_checked_at"`
 	AccessToken             string     `gorm:"column:access_token"`
 	PhoneNumber             string     `gorm:"column:phone_number"`
 	HasAccessToken          int        `gorm:"column:has_access_token"`
@@ -4242,7 +4239,6 @@ func serializeSunnySessionList(row sunnySessionListRow, accounts map[string]sunn
 	}
 	expiresAt := sunnyAccessTokenExpiry(sunnyPreferredAccessToken(row.AccessToken, sunnyAccessTokenFromSessionJSON(row.SessionJSON), account.AccessToken), row.ExpiresAt)
 	trialEligibility := sunnyTrialEligibilityFor(account.TrialEligibility, mailbox.TrialEligibility)
-	checkoutKind := normalizeSunnyCheckoutKind(account.CheckoutKind)
 	paymentMethods := []string{}
 	paymentMethodsJSON := account.PaymentMethodsJSON
 	if account.PaymentProbedAt != nil {
@@ -4271,8 +4267,8 @@ func serializeSunnySessionList(row sunnySessionListRow, accounts map[string]sunn
 		"id": row.ID, "account_id": accountID, "mailbox_id": mailbox.ID, "email": displayEmail,
 		"status": status, "plan_type": plan, "trial_eligibility": trialEligibility, "group_id": mailbox.GroupID, "group_name": mailbox.GroupName,
 		"trial_country_results": sunnyTrialCountryResults(account.TrialCountryResultsJSON, mailbox.TrialCountryResultsJSON),
-		"checkout_kind":         checkoutKind, "checkout_result": sunnyCheckoutResultJSON(account.CheckoutResultJSON), "payment_methods": paymentMethods, "payment_probe_results": paymentProbeResults,
-		"payment_probe_error": account.PaymentProbeError, "payment_probed_at": nullableTime(account.PaymentProbedAt != nil, pointerTime(account.PaymentProbedAt)), "commerce_check_error": account.CommerceCheckError,
+		"checkout_result":       sunnyCheckoutResultJSON(account.CheckoutResultJSON), "payment_methods": paymentMethods, "payment_probe_results": paymentProbeResults,
+		"payment_probe_error": account.PaymentProbeError, "payment_probed_at": nullableTime(account.PaymentProbedAt != nil, pointerTime(account.PaymentProbedAt)),
 		"phone_bound":          sunnyPhoneBindingCompleted(account.PhoneNumber, account.Status, mailbox.Status),
 		"rebind_email":         fallback(strings.TrimSpace(mailbox.RebindEmail), strings.TrimSpace(account.RebindEmail)),
 		"has_access_token":     row.HasAccessToken != 0 || account.HasAccessToken != 0,
@@ -4285,8 +4281,7 @@ func serializeSunnySessionList(row sunnySessionListRow, accounts map[string]sunn
 		"access_token_status": fallback(row.AccessTokenStatus, "unknown"), "access_token_error": row.AccessTokenError,
 		"access_token_checked_at": nullableTime(row.AccessTokenCheckedAt != nil, sunnyTimePointerValue(row.AccessTokenCheckedAt)),
 		"health_check_status":     fallback(row.HealthCheckStatus, "unknown"), "health_check_error": row.HealthCheckError,
-		"trial_checked_at":    nullableTime(trialCheckedAt != nil, pointerTime(trialCheckedAt)),
-		"commerce_checked_at": nullableTime(account.CommerceCheckedAt != nil, pointerTime(account.CommerceCheckedAt)),
+		"trial_checked_at": nullableTime(trialCheckedAt != nil, pointerTime(trialCheckedAt)),
 	}
 }
 
@@ -4388,7 +4383,7 @@ func (s *Server) sunnyTrialCountryOptions() []string {
 }
 
 // sunnyPaymentMethodOptions aggregates every normalized method already saved
-// by payment/checkout probes. It intentionally does not use a fixed allowlist:
+// by payment probes. It intentionally does not use a fixed allowlist:
 // new country-specific methods should become filterable as soon as they are
 // returned by the upstream checkout API.
 func (s *Server) sunnyPaymentMethodOptions() []string {
@@ -4486,7 +4481,7 @@ func (s *Server) sunnySessionListSidecars(rows []sunnySessionListRow) (map[strin
 			accountIDs = append(accountIDs, row.AccountID)
 		}
 	}
-	accountQuery := s.db.Model(&SunnyAccount{}).Select(`id, mailbox_id, email, status, account_type, trial_eligibility, trial_country_results_json, trial_checked_at, checkout_kind, checkout_result_json, payment_methods_json, payment_probe_methods_json, payment_probe_results_json, payment_probe_error, payment_probed_at, commerce_check_error, commerce_checked_at, access_token, phone_number, last_health_checked_at, rebind_email,
+	accountQuery := s.db.Model(&SunnyAccount{}).Select(`id, mailbox_id, email, status, account_type, trial_eligibility, trial_country_results_json, trial_checked_at, checkout_result_json, payment_methods_json, payment_probe_methods_json, payment_probe_results_json, payment_probe_error, payment_probed_at, access_token, phone_number, last_health_checked_at, rebind_email,
 		CASE WHEN access_token IS NOT NULL AND access_token <> '' THEN 1 ELSE 0 END AS has_access_token,
 		CASE WHEN openai_rt IS NOT NULL AND openai_rt <> '' THEN 1 ELSE 0 END AS has_refresh_token`).Where("email IN ?", emails)
 	if len(accountIDs) > 0 {
@@ -4635,7 +4630,6 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 		statusFilter := strings.TrimSpace(q.Get("status"))
 		planFilter := strings.ToLower(strings.TrimSpace(q.Get("plan_type")))
 		trialFilter := normalizeSunnyTrialFilter(q.Get("trial_eligibility"))
-		checkoutFilter := normalizeSunnyCheckoutFilter(q.Get("checkout_kind"))
 		paymentMethodFilter := normalizeSunnyPaymentMethodFilter(q.Get("payment_methods"))
 		paymentProbeFilter := normalizeSunnyPaymentProbeFilter(q.Get("payment_probe_status"))
 		loginSecretFilter := normalizeSunnyLoginSecretFilter(q.Get("login_secret"))
@@ -4643,7 +4637,7 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 		trialCountryFilter := normalizeSunnyTrialCountryFilter(q.Get("trial_countries"))
 		groupFilter := uint(intValue(q.Get("group_id"), 0))
 		sortBy := strings.ToLower(strings.TrimSpace(q.Get("sort_by")))
-		if statusFilter == "" && planFilter == "" && trialFilter == "" && checkoutFilter == "" && len(paymentMethodFilter) == 0 && paymentProbeFilter == "" && loginSecretFilter == "" && rebindEmailFilter == "" && len(trialCountryFilter) == 0 && sortBy != "rebind_email" {
+		if statusFilter == "" && planFilter == "" && trialFilter == "" && len(paymentMethodFilter) == 0 && paymentProbeFilter == "" && loginSecretFilter == "" && rebindEmailFilter == "" && len(trialCountryFilter) == 0 && sortBy != "rebind_email" {
 			query := s.db.Model(&SunnySession{})
 			query = sunnyUniqueSessionIdentityScope(query)
 			if kw != "" {
@@ -4704,9 +4698,6 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 				if !sunnyTrialApplies(text(item["status"]), text(item["plan_type"])) || normalizeSunnyTrialEligibility(text(item["trial_eligibility"])) != trialFilter {
 					continue
 				}
-			}
-			if checkoutFilter != "" && normalizeSunnyCheckoutKind(text(item["checkout_kind"])) != checkoutFilter {
-				continue
 			}
 			if loginSecretFilter != "" && (loginSecretFilter == "present") != boolValue(item["has_login_secret"], false) {
 				continue
@@ -4828,20 +4819,6 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"countries": sunnyCommerceProxyCountryList(groups)})
-		return
-	}
-	if len(parts) == 1 && parts[0] == "checkout-probe" && r.Method == http.MethodPost {
-		body, err := parseBody(r)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		task, err := s.createSunnyCheckoutProbeTask(body)
-		if err != nil {
-			writeError(w, http.StatusConflict, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusAccepted, serializeTask(task))
 		return
 	}
 	if len(parts) == 2 && parts[0] == "payment-probe" && parts[1] == "countries" && r.Method == http.MethodGet {

@@ -10,17 +10,10 @@ from curl_cffi import requests as curl_requests
 
 from .browser_traffic import ProxyTrafficMeter, use_traffic_meter
 
-try:
-    from tools.pay153_checkout.paypal_routing import session_checkout_kind
-except ImportError:  # pragma: no cover - direct module execution compatibility
-    from paypal_routing import session_checkout_kind
-
-
 TRIAL_URL = (
     "https://chatgpt.com/backend-api/promo_campaign/check_coupon"
     "?coupon=plus-1-month-free&is_coupon_from_query_param=true"
 )
-CHECKOUT_URL = "https://chatgpt.com/backend-api/payments/checkout"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:144.0) Gecko/20100101 Firefox/144.0"
 STRIPE_HOSTED_PAYMENT_COUNTRIES = {"SG", "MY", "TH", "IN", "JP", "BR", "NL", "PL", "PT"}
 
@@ -100,7 +93,7 @@ def _session(proxy_url: str) -> Any:
     return session
 
 
-def _checkout_probe_options(country: str, currency: str, use_trial_promotion: bool = False) -> dict[str, Any]:
+def _payment_probe_options(country: str, currency: str, use_trial_promotion: bool = False) -> dict[str, Any]:
     indonesia_gopay_probe = country.upper() == "ID" and currency.upper() == "IDR"
     hosted_payment_probe = country.upper() in STRIPE_HOSTED_PAYMENT_COUNTRIES
     return {
@@ -118,7 +111,7 @@ def _checkout_probe_options(country: str, currency: str, use_trial_promotion: bo
     }
 
 
-def _task_style_checkout_probe(
+def _task_style_payment_probe(
     access_token: str,
     country: str,
     currency: str,
@@ -135,7 +128,7 @@ def _task_style_checkout_probe(
         fetch_custom_checkout_session_with_retry,
     )
 
-    options = _checkout_probe_options(country, currency, use_trial_promotion)
+    options = _payment_probe_options(country, currency, use_trial_promotion)
     payload = checkout_payload(options, {})
     device_id = str(uuid.uuid4())
     did = str(uuid.uuid4())
@@ -187,7 +180,6 @@ def _task_style_checkout_probe(
                 [str(item) for item in context.get("elements_payment_method_types") or []],
             )
         return {
-            "kind": session_checkout_kind(session_id),
             "payment_methods": methods,
             "http": 200,
             "error": "",
@@ -245,7 +237,7 @@ def probe_payment_methods(
     token = str(access_token or "").strip()
     if not token:
         return {
-            "checkout": {"kind": "", "payment_methods": [], "http": 0, "error": "missing access token"},
+            "checkout": {"payment_methods": [], "http": 0, "error": "missing access token"},
             "traffic": {"requests": 0, "total_bytes": 0},
         }
     billing_country = str(country or "US").strip().upper() or "US"
@@ -257,12 +249,12 @@ def probe_payment_methods(
         operation="payment_method_probe",
     )
     result: dict[str, Any] = {
-        "checkout": {"kind": "", "payment_methods": [], "http": 0, "error": ""},
+        "checkout": {"payment_methods": [], "http": 0, "error": ""},
         "traffic": {"requests": 0, "total_bytes": 0},
     }
     try:
         with use_traffic_meter(meter):
-            result["checkout"] = _task_style_checkout_probe(
+            result["checkout"] = _task_style_payment_probe(
                 token,
                 billing_country,
                 billing_currency,
@@ -276,70 +268,3 @@ def probe_payment_methods(
         result["checkout"]["error"] = message
     result["traffic"] = meter.snapshot()
     return result
-
-
-def probe_commerce(
-    access_token: str,
-    proxy_url: str = "",
-    country: str = "DE",
-    currency: str = "",
-    *,
-    promotion_proxy_url: str = "",
-    checkout_proxy_url: str = "",
-) -> dict[str, Any]:
-    token = str(access_token or "").strip()
-    if not token:
-        return {"trial": {"state": "", "http": 0, "error": "missing access token"}, "checkout": {"kind": "", "payment_methods": [], "http": 0, "error": "missing access token"}}
-    billing_country = str(country or "DE").strip().upper() or "DE"
-    billing_currency = str(currency or ("EUR" if billing_country == "DE" else "USD")).strip().upper()
-    selected_promotion_proxy = str(promotion_proxy_url or proxy_url).strip()
-    selected_checkout_proxy = str(checkout_proxy_url or proxy_url).strip()
-    promotion_session = _session(selected_promotion_proxy)
-    promotion_meter = ProxyTrafficMeter(
-        proxy_url=selected_promotion_proxy,
-        tracked_proxy=bool(selected_promotion_proxy),
-        operation="commerce_trial",
-    )
-    checkout_meter = ProxyTrafficMeter(
-        proxy_url=selected_checkout_proxy,
-        tracked_proxy=bool(selected_checkout_proxy),
-        operation="commerce_checkout",
-    )
-    headers = _headers(token)
-    result: dict[str, Any] = {
-        "trial": {"state": "", "http": 0, "error": ""},
-        "checkout": {"kind": "", "payment_methods": [], "http": 0, "error": ""},
-        "traffic": {"requests": 0, "total_bytes": 0},
-    }
-    try:
-        try:
-            with use_traffic_meter(promotion_meter):
-                trial_response = _request_with_retry(lambda: promotion_session.get(TRIAL_URL, headers=headers, timeout=30))
-            trial_payload, trial_error = _safe_json(trial_response)
-            result["trial"] = {
-                "state": str(trial_payload.get("state") or "").strip().lower(),
-                "http": trial_response.status_code,
-                "error": trial_error,
-            }
-        except Exception as exc:
-            result["trial"]["error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
-
-        try:
-            with use_traffic_meter(checkout_meter):
-                result["checkout"] = _task_style_checkout_probe(
-                    token,
-                    billing_country,
-                    billing_currency,
-                    selected_checkout_proxy,
-                )
-        except Exception as exc:
-            result["checkout"]["error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
-        promotion_traffic = promotion_meter.snapshot()
-        checkout_traffic = checkout_meter.snapshot()
-        result["traffic"] = {
-            "requests": int(promotion_traffic.get("requests") or 0) + int(checkout_traffic.get("requests") or 0),
-            "total_bytes": int(promotion_traffic.get("total_bytes") or 0) + int(checkout_traffic.get("total_bytes") or 0),
-        }
-        return result
-    finally:
-        promotion_session.close()

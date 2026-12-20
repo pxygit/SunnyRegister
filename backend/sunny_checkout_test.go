@@ -46,16 +46,6 @@ func TestGoPayProviderDefaultsToIndonesia(t *testing.T) {
 	}
 }
 
-func TestNormalizeCheckoutPrecheckBillingUsesMomoRegion(t *testing.T) {
-	country, currency, err := normalizeCheckoutPrecheckBilling("vn", "vnd")
-	if err != nil || country != "VN" || currency != "VND" {
-		t.Fatalf("MOMO precheck billing=%s/%s err=%v", country, currency, err)
-	}
-	if _, _, err := normalizeCheckoutPrecheckBilling("VN", "USD"); err == nil {
-		t.Fatal("mismatched MOMO precheck currency should fail")
-	}
-}
-
 func TestNormalizeGoPayRequestUsesIndonesiaCheckout(t *testing.T) {
 	normalized, checkout, promotion, err := normalizeCheckoutRequest(sunnyCheckoutRequest{
 		Plan:             "plus",
