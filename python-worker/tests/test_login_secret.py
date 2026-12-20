@@ -1058,13 +1058,14 @@ class LoginSecretTests(unittest.TestCase):
     def test_protocol_password_invalid_state_switches_to_browser_takeover(self):
         flow = ProtocolLoginSecretSetupFlow(self._account(), {}, object())
         flow._reauthenticate = Mock(return_value={"accessToken": "access-token"})
+        flow._prime_auth_session = Mock(return_value={})
         flow._request = Mock(return_value=(409, {"error": {"code": "invalid_state", "message": "Your sign-in session is no longer valid."}}, "invalid_state"))
 
         with self.assertRaises(ProtocolChallengeRequired):
             flow._add_password("Strong-password-1!")
 
         flow._reauthenticate.assert_called_once_with(
-            "https://chatgpt.com/?action=add_password",
+            "https://chatgpt.com/settings/security",
             prefer_recent_email_code=False,
             post_login_add_password=True,
         )
@@ -1114,7 +1115,7 @@ class LoginSecretTests(unittest.TestCase):
             flow._add_password("Strong-password-1!")
 
         flow._reauthenticate.assert_called_once_with(
-            "https://chatgpt.com/?action=add_password",
+            "https://chatgpt.com/settings/security",
             prefer_recent_email_code=False,
             post_login_add_password=True,
         )

@@ -1526,6 +1526,7 @@ class ProtocolLoginSecretSetupFlow:
         self._persisted_credentials: set[tuple[str, str]] = set()
         self.last_access_token_probe_error = ""
         self.reader: Any | None = None
+        self._auth_page_url = ""
 
     def _persist_credential(self, kind: str, value: str) -> None:
         value = str(value or "").strip()
@@ -1588,8 +1589,25 @@ class ProtocolLoginSecretSetupFlow:
             timeout_message=f"在 {timeout} 秒内未获取到不同的新邮箱验证码",
         )
 
+    def _remember_auth_page(self, url: str) -> None:
+        """Keep the opaque page context returned by the auth server."""
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme == "https"
+            and parsed.hostname == "auth.openai.com"
+            and parse_qs(parsed.query).get("auth_page")
+        ):
+            self._auth_page_url = url
+
     def _request(self, method: str, url: str, **kwargs) -> tuple[int, Any, str]:
         self._check_cancelled()
+        parsed = urlsplit(url)
+        if parsed.scheme == "https" and parsed.hostname == "auth.openai.com" and parsed.path.startswith("/api/accounts/"):
+            auth_page = parse_qs(urlsplit(self._auth_page_url).query).get("auth_page", [""])[0]
+            if auth_page:
+                headers = dict(kwargs.get("headers") or {})
+                headers["openai-auth-page"] = auth_page
+                kwargs["headers"] = headers
         sentinel_flow = str(kwargs.pop("sentinel_flow", "") or "").strip()
         if sentinel_flow:
             sentinel_builder = getattr(self.http, "sentinel_headers", None)
@@ -1600,6 +1618,8 @@ class ProtocolLoginSecretSetupFlow:
         kwargs.setdefault("timeout", 30)
         response = self.http.request(method, url, **kwargs)
         self._check_cancelled()
+        response_url = getattr(response, "url", "")
+        self._remember_auth_page(response_url if isinstance(response_url, str) and response_url else url)
         text = str(getattr(response, "text", "") or "")
         try:
             data = response.json()
@@ -1610,6 +1630,8 @@ class ProtocolLoginSecretSetupFlow:
     @staticmethod
     def _require_ok(status: int, data: Any, text: str, operation: str) -> Any:
         if status < 200 or status >= 300:
+            if _invalid_auth_state({"data": data}, text):
+                raise _ProtocolAuthSessionExpired(f"{operation}失败: HTTP {status} invalid_state；重认证会话已失效")
             raise RuntimeError(f"{operation}失败: HTTP {status} {text[:240]}")
         return data
 
@@ -1621,6 +1643,8 @@ class ProtocolLoginSecretSetupFlow:
             headers={"accept": "application/json", "referer": referer or f"{AUTH_BASE_URL}/"},
         )
         if status != 200:
+            if _invalid_auth_state({"data": data}, text):
+                self._require_ok(status, data, text, "读取重认证会话状态")
             self.log(f"[认证] client_auth_session_dump 返回 HTTP {status}，继续当前认证事务")
             return {}
         return data if isinstance(data, dict) else {}
@@ -1784,6 +1808,8 @@ class ProtocolLoginSecretSetupFlow:
         prefer_recent_email_code: bool = False,
         post_login_add_password: bool = False,
     ) -> dict[str, Any]:
+        self._auth_page_url = ""
+        self.log("[登录密钥] 协议重认证流程版本 auth-page-context-v1，开始新的认证事务")
         status, csrf, text = self._request("GET", f"{CHATGPT_BASE_URL}/api/auth/csrf", headers={"accept": "application/json"})
         csrf = self._require_ok(status, csrf, text, "读取 ChatGPT CSRF")
         csrf_token = str((csrf or {}).get("csrfToken") or "") if isinstance(csrf, dict) else ""
@@ -1835,7 +1861,11 @@ class ProtocolLoginSecretSetupFlow:
         )
         if status >= 400:
             raise RuntimeError(f"加载 ChatGPT 重认证页面失败: HTTP {status} {text[:180]}")
+        page_path = urlsplit(self._auth_page_url or auth_url).path
+        context_status = "已获取" if self._auth_page_url else "未返回"
+        self.log(f"[登录密钥] 重认证页面已加载：{page_path}；页面事务标识={context_status}")
         self._prime_auth_session(f"{AUTH_BASE_URL}/")
+        self.log(f"[邮箱] 等待当前重认证事务的邮箱验证码（最多 {EMAIL_OTP_AUTOSEND_GRACE_SECONDS} 秒）")
         code_timestamp = sent_at
         rejected_codes: set[str] = set()
         otp_requested = False
@@ -1864,10 +1894,9 @@ class ProtocolLoginSecretSetupFlow:
                 except TimeoutError as exc:
                     if otp_requested:
                         raise TimeoutError(f"主动请求协议重认证验证码后等待 {EMAIL_OTP_REAUTH_WAIT_AFTER_SEND_SECONDS} 秒仍未收到验证码") from exc
-                    # Loading the auth page only renders the verification step;
-                    # the browser SPA is what triggers the first OTP send. The
-                    # protocol path has to request it explicitly after a short
-                    # grace window instead of waiting 120 seconds for nothing.
+                    # No email by itself does not identify why delivery stalled.
+                    # Request a resend in the current page transaction, then wait
+                    # within the configured bounded delivery window.
                     self.log(
                         f"[邮箱] {EMAIL_OTP_AUTOSEND_GRACE_SECONDS} 秒内未收到协议重认证页面自动发送的验证码，"
                         f"改为主动请求发送，继续等待 {EMAIL_OTP_REAUTH_WAIT_AFTER_SEND_SECONDS} 秒"
@@ -1883,7 +1912,6 @@ class ProtocolLoginSecretSetupFlow:
                         raise TimeoutError(
                             f"主动请求协议重认证验证码后等待 {EMAIL_OTP_REAUTH_WAIT_AFTER_SEND_SECONDS} 秒仍未收到验证码"
                         ) from resend_exc
-            auth_page = str(parse_qs(urlsplit(auth_url).query).get("auth_page", [""])[0] or "")
             validate_headers = {
                 "accept": "application/json",
                 "content-type": "application/json",
@@ -1891,8 +1919,6 @@ class ProtocolLoginSecretSetupFlow:
                 "referer": f"{AUTH_BASE_URL}/",
                 **generate_datadog_trace_headers(),
             }
-            if auth_page:
-                validate_headers["openai-auth-page"] = auth_page
             status, payload, text = self._request(
                 "POST",
                 EMAIL_OTP_VALIDATE_URL,
@@ -1922,7 +1948,7 @@ class ProtocolLoginSecretSetupFlow:
         continue_url = str((payload or {}).get("continue_url") or "") if isinstance(payload, dict) else ""
         if not continue_url:
             raise RuntimeError("邮箱重认证验证码校验成功，但响应缺少 continue_url")
-        self._request(
+        status, continued, text = self._request(
             "GET",
             continue_url,
             headers={
@@ -1931,6 +1957,7 @@ class ProtocolLoginSecretSetupFlow:
             },
             allow_redirects=True,
         )
+        self._require_ok(status, continued, text, "加载重认证后续页面")
         self._prime_auth_session(f"{AUTH_BASE_URL}/")
         return self._session_json()
 
@@ -1968,7 +1995,7 @@ class ProtocolLoginSecretSetupFlow:
 
     def _add_password(self, password: str) -> dict[str, Any]:
         self._reauthenticate(
-            f"{CHATGPT_BASE_URL}/?action=add_password",
+            f"{CHATGPT_BASE_URL}/settings/security",
             prefer_recent_email_code=False,
             post_login_add_password=True,
         )
@@ -2047,7 +2074,7 @@ class ProtocolLoginSecretSetupFlow:
             if attempt == 0 and status in {401, 403}:
                 self.log("[登录密钥] 密码协议接口要求重新认证，将最多重认证一次后重试")
                 self._reauthenticate(
-                    f"{CHATGPT_BASE_URL}/?action=add_password",
+                    f"{CHATGPT_BASE_URL}/settings/security",
                     prefer_recent_email_code=False,
                     post_login_add_password=True,
                 )
