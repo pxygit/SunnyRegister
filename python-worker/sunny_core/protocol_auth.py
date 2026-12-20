@@ -691,7 +691,7 @@ class ProtocolRegistrationFlow:
                 "ext-oai-did": self.device_id,
                 "auth_session_logging_id": str(uuid.uuid4()),
                 "ext-passkey-client-capabilities": "0111",
-                "screen_hint": "login" if self.existing_account else "signup",
+                "screen_hint": "login" if self.existing_account else "login_or_signup",
                 "login_hint": self.account.email,
                 "locale": "ja-JP",
             }
@@ -763,7 +763,7 @@ class ProtocolRegistrationFlow:
             data=json.dumps(
                 {
                     "username": {"value": self.account.email, "kind": "email"},
-                    "screen_hint": "login" if self.existing_account else "signup",
+                    "screen_hint": "login" if self.existing_account else "login_or_signup",
                 },
                 separators=(",", ":"),
             ),
@@ -1280,7 +1280,16 @@ class ProtocolRegistrationFlow:
             self._start_next_auth()
             initial_path = urlsplit(self.auth_page_url).path.rstrip("/")
             initial_otp_redirect = initial_path == "/email-verification"
-            if initial_otp_redirect:
+            password_first_registration = not self.existing_account
+            if password_first_registration:
+                # Match the browser registration order: establish the password
+                # transaction before requesting and validating the email OTP.
+                # The password submission itself creates the registration state;
+                # authorize/continue is only needed by the login route.
+                initial_otp_redirect = False
+                self.log("[认证] 注册采用密码优先流程：先提交 ChatGPT 密码，再进行邮箱验证")
+                state = self._submit_password()
+            elif initial_otp_redirect:
                 state = {
                     "page": {"type": "email_otp_verification"},
                     "continue_url": self.auth_page_url,
@@ -1330,11 +1339,24 @@ class ProtocolRegistrationFlow:
                     min_timestamp=auth_started_at,
                 )
 
-            if self._page_type(state) in {"email_otp_verification", "email_otp_send"}:
-                state = self._verify_email(
-                    self._continue_url(state) or continue_url,
-                    min_timestamp=auth_started_at,
-                )
+            # Registration can reach the password page after email OTP validation.
+            # The initial auth response may be email_otp_verification, so handle
+            # the returned state transitions instead of treating OTP validation
+            # as the end of the credential stage.
+            if not self.existing_account:
+                for _ in range(4):
+                    next_page_type = self._page_type(state)
+                    if next_page_type in {"email_otp_verification", "email_otp_send"}:
+                        state = self._verify_email(
+                            self._continue_url(state) or continue_url,
+                            min_timestamp=auth_started_at,
+                        )
+                    elif next_page_type in {"password", "create_account_password"}:
+                        self.log("[认证] 邮箱验证后进入 ChatGPT 密码阶段，继续提交注册密码")
+                        state = self._submit_password()
+                    else:
+                        break
+                    continue_url = self._continue_url(state) or continue_url
 
             try:
                 state = self._complete_mfa(state)

@@ -287,8 +287,6 @@ def test_protocol_registration_completes_without_browser() -> None:
         FakeResponse(payload={"csrfToken": "csrf-token"}),
         FakeResponse(payload={"url": "https://auth.openai.com/authorize"}),
         FakeResponse(text="auth page"),
-        sentinel_response(),
-        FakeResponse(payload={"page": {"type": "password"}, "continue_url": "https://auth.openai.com/create-account/password"}),
         FakeResponse(text="password page"),
         sentinel_response(),
         FakeResponse(payload={"page": {"type": "email_otp_verification"}, "continue_url": "https://auth.openai.com/email-verification"}),
@@ -296,7 +294,7 @@ def test_protocol_registration_completes_without_browser() -> None:
         FakeResponse(payload={}),
         FakeResponse(payload={"continue_url": "https://auth.openai.com/email-verification"}),
         FakeResponse(payload={"page": {"type": "about_you"}, "continue_url": "https://auth.openai.com/about-you"}),
-        FakeResponse(payload={"page": {"type": "about_you"}}),
+        FakeResponse(payload={}),
         sentinel_response(),
         FakeResponse(payload={"continue_url": "https://chatgpt.com/api/auth/callback/openai?code=test"}),
         FakeResponse(text="callback"),
@@ -327,14 +325,13 @@ def test_protocol_registration_completes_without_browser() -> None:
     assert result["execution_mode"] == "protocol"
     assert result["protocol_challenge_strategy"] == "native_headless"
     assert result["sentinel_runtime_used"] is False
-    assert result["protocol_traffic"]["requests"] == 18
+    assert result["protocol_traffic"]["requests"] == 16
     assert result["protocol_traffic"]["total_bytes"] > 0
-    assert traffic_meter.snapshot()["requests"] == 18
+    assert traffic_meter.snapshot()["requests"] == 16
     assert traffic_meter.snapshot()["total_bytes"] > 0
     assert set(traffic_meter.snapshot()["by_kind"]) == {"protocol_http"}
     assert checkpoints == [
         "protocol_started",
-        "email_submitted",
         "password_created",
         "email_verified",
         "auth_completed",
@@ -349,9 +346,50 @@ def test_protocol_registration_completes_without_browser() -> None:
     assert FakeReader.instances[-1].closed is True
 
 
+def test_registration_password_first_then_email_verification() -> None:
+    account = MailAccount("user@outlook.com", "mail-password", "client", "refresh", "raw")
+    flow = ProtocolRegistrationFlow(account, session=FakeSession([]))
+    flow.auth_page_url = "https://auth.openai.com/create-account"
+    flow._start_next_auth = lambda: None
+    flow._submit_password = Mock(side_effect=[
+        {
+            "page": {"type": "email_otp_verification"},
+            "continue_url": "https://auth.openai.com/email-verification",
+        },
+        {
+            "page": {"type": "about_you"},
+            "continue_url": "https://auth.openai.com/about-you",
+        },
+    ])
+    flow._verify_email = Mock(return_value={
+        "page": {"type": "create_account_password"},
+        "continue_url": "https://auth.openai.com/create-account/password",
+    })
+    flow._complete_mfa = Mock(side_effect=lambda payload: payload)
+    flow._create_account = Mock(return_value={
+        "page": {"type": "login_success"},
+        "continue_url": "https://chatgpt.com/callback",
+    })
+    flow._select_workspace = Mock(side_effect=lambda payload: payload)
+    flow._finish_session = lambda _url: {
+        "access_token": "access",
+        "session_json": {"accessToken": "access"},
+        "auth_action": "register",
+        "protocol_traffic": flow.traffic.snapshot(),
+    }
+
+    with patch("sunny_core.protocol_auth.create_mailbox_reader", FakeReader):
+        result = flow.run()
+
+    assert result["access_token"] == "access"
+    flow._verify_email.assert_called_once()
+    assert flow._submit_password.call_count == 2
+    flow._create_account.assert_called_once()
+
+
 def test_initial_email_verification_redirect_skips_duplicate_authorize_submit() -> None:
     account = MailAccount("user@outlook.com", "MailboxPass123!", "client-id", "mail-refresh-token", "raw")
-    flow = ProtocolRegistrationFlow(account, session=FakeSession([]))
+    flow = ProtocolRegistrationFlow(account, existing_account=True, session=FakeSession([]))
     flow.auth_page_url = "https://auth.openai.com/email-verification"
     flow._start_next_auth = lambda: None
     flow._verify_email = lambda _url, **_kwargs: {"page": {"type": "login_success"}, "continue_url": "https://chatgpt.com/callback"}
@@ -412,7 +450,7 @@ def test_protocol_challenge_exports_browser_handoff_checkpoint() -> None:
     flow._start_next_auth = Mock()
     challenge = ProtocolChallengeRequired("Sentinel oauth_create_account requires a browser challenge")
     challenge.challenge_flow = "oauth_create_account"
-    flow._authorize_email = Mock(side_effect=challenge)
+    flow._submit_password = Mock(side_effect=challenge)
 
     with patch("sunny_core.protocol_auth.create_mailbox_reader", FakeReader):
         with pytest.raises(ProtocolChallengeRequired) as raised:
