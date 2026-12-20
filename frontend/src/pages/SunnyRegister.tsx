@@ -1086,7 +1086,7 @@ function Input(props: React.InputHTMLAttributes<HTMLInputElement>) { return <inp
 function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) { return <textarea {...props} className={cn("control-surface min-h-28", props.className)} />; }
 type SelectBoxOption = { value: string | number; label: React.ReactNode; searchText?: string };
 
-function SelectBox({ value, onChange, options, className, searchable = false, searchPlaceholder = "Search...", noResultsLabel = "No results" }: { value: string | number; onChange: (v: string | number) => void; options: SelectBoxOption[]; className?: string; searchable?: boolean; searchPlaceholder?: string; noResultsLabel?: string }) {
+function SelectBox({ value, onChange, options, className, searchable = false, placeholder, searchPlaceholder = "Search...", noResultsLabel = "No results" }: { value: string | number; onChange: (v: string | number) => void; options: SelectBoxOption[]; className?: string; searchable?: boolean; placeholder?: string; searchPlaceholder?: string; noResultsLabel?: string }) {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -1094,7 +1094,7 @@ function SelectBox({ value, onChange, options, className, searchable = false, se
   const menuRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [menuRect, setMenuRect] = useState<{ left: number; top: number; width: number; maxHeight: number; zIndex: number } | null>(null);
-  const active = options.find((x) => String(x.value) === String(value)) || options[0];
+  const active = options.find((x) => String(x.value) === String(value)) ?? (placeholder ? undefined : options[0]);
   const normalizedQuery = useDeferredValue(searchQuery).trim().toLocaleLowerCase();
   const filteredOptions = normalizedQuery
     ? options.filter((opt) => {
@@ -1166,7 +1166,7 @@ function SelectBox({ value, onChange, options, className, searchable = false, se
     </div></PagePortal> : null;
   return <div ref={wrapRef} className={cn("sr-custom-select", className)}>
     <button ref={triggerRef} type="button" aria-haspopup="listbox" aria-expanded={open} className={cn("sr-custom-select-trigger", open && "open")} onClick={() => { updateRect(); setSearchQuery(""); setOpen((v) => !v); }} onKeyDown={(event)=>{ if (event.key === "Escape" && open) closeMenu(); }}>
-      <span>{active?.label}</span><ChevronDown className={cn("h-4 w-4 transition-transform", open && "rotate-180")} />
+      <span>{active?.label ?? placeholder}</span><ChevronDown className={cn("h-4 w-4 transition-transform", open && "rotate-180")} />
     </button>
     {menu}
   </div>;
@@ -2041,7 +2041,7 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
   const [batchEditing,setBatchEditing]=useState(false);
   const [mailboxForMail,setMailboxForMail]=useState<AnyObj|null>(null);
   const [mailboxCfg,setMailboxCfg]=useCachedState<AnyObj>("mailbox.config",{pool_enabled:true});
-  const [remailCfg,setRemailCfg]=useCachedState<AnyObj>("mailbox.remail.config",{enabled:false,base_url:"https://remail.aishop6.com",project_id:0,service_mode:"purchase",supply:"private_first"});
+  const [remailCfg,setRemailCfg]=useCachedState<AnyObj>("mailbox.remail.config",{enabled:false,base_url:"https://remail.best",project_id:0,service_mode:"purchase",supply:"private_first"});
   const [domainCfg,setDomainCfg]=useCachedState<AnyObj>("mailbox.domain.config",{enabled:true,enabled_for_registration:false,enabled_for_rebinding:false,random_local_length:12,auto_add_user:true});
   const [fieldLoading,setFieldLoading]=useState<Record<string,boolean>>({});
   const [credentialVisible,setCredentialVisible]=useState<Record<string,boolean>>({});
@@ -2240,21 +2240,15 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
 
 function RemailProviderConfig({ t, config, setConfig, notify }: { t: typeof zh; config: AnyObj; setConfig: (v: AnyObj)=>void; notify:(type:"ok"|"fail", text:string)=>void }) {
   const [busy, setBusy] = useState(false);
-  const [projects, setProjects] = useState<AnyObj[]>([]);
+  const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [wallet, setWallet] = useState<AnyObj|null>(null);
   const [expanded, setExpanded] = useCachedState("mailbox.remail.expanded", true);
   const update = (key:string, value:any) => setConfig({...config, [key]: value});
-  function projectList(value:any):AnyObj[] {
-    if (Array.isArray(value)) return value.filter((item)=>item && typeof item === "object");
-    if (!value || typeof value !== "object") return [];
-    for (const key of ["projects","items","data","result"]) {
-      const found=projectList(value[key]);
-      if(found.length) return found;
-    }
-    return [];
-  }
-  function projectLabel(project:AnyObj) {
-    return String(project.name || project.title || project.code || project.slug || project.productType || "项目");
+  const projectId = String(config.project_id || "");
+  const projectOptions: SelectBoxOption[] = projects.map(({ id, name }) => ({ value: id, label: `${name} (#${id})` }));
+  function updateCredentials(key: "base_url" | "api_key", value: string) {
+    setProjects([]);
+    update(key, value);
   }
   async function toggleEnabled() {
     const next={...config,enabled:!config.enabled};
@@ -2290,13 +2284,8 @@ function RemailProviderConfig({ t, config, setConfig, notify }: { t: typeof zh; 
     setBusy(true);
     try {
       const result = await apiFetch("/sunny/remail/projects", {method:"POST", body:JSON.stringify(config)});
-      const list = projectList(result);
-      setProjects(list);
-      if (!Number(config.project_id || 0)) {
-        const preferred=list.find((project)=>projectLabel(project).trim().toLowerCase()==="chatgpt") || list.find((project)=>projectLabel(project).toLowerCase().includes("chatgpt"));
-        if(preferred) update("project_id",Number(preferred.id || preferred.projectId || 0));
-      }
-      notify("ok", `已加载 ${list.length} 个 Remail 项目`);
+      setProjects(result.items);
+      notify("ok", `已加载 ${result.items.length} 个 Remail 项目`);
     } catch (e:any) { notify("fail", e.message || String(e)); }
     finally { setBusy(false); }
   }
@@ -2304,9 +2293,15 @@ function RemailProviderConfig({ t, config, setConfig, notify }: { t: typeof zh; 
     <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-bold">Remail 第三方邮箱供应商</h2><p className="mt-1 text-sm text-slate-500">启用后，自动注册将按配置下单邮箱，并将订单邮箱写入自建邮箱池。</p></div><div className="flex items-center gap-3"><button type="button" aria-label={expanded ? "折叠 Remail 配置" : "展开 Remail 配置"} title={expanded ? "折叠 Remail 配置" : "展开 Remail 配置"} className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white/80 text-slate-600 transition hover:border-emerald-300 hover:text-emerald-700" onClick={()=>setExpanded((value)=>!value)}><ChevronDown className={cn("h-4 w-4 transition-transform", expanded && "rotate-180")} /></button><button type="button" aria-label="启用 Remail" title="启用 Remail" disabled={busy} className={cn("sr-switch-only", config.enabled && "on")} onClick={toggleEnabled}><span/></button></div></div>
     {config.enabled && expanded && <div className="sr-mailbox-expanded mt-5 space-y-4">
     <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-      <div><Label>API 地址</Label><Input value={config.base_url || ""} onChange={(e)=>update("base_url",e.target.value)} placeholder="https://remail.aishop6.com"/></div>
-      <div><Label>API Key</Label><Input type="password" autoComplete="new-password" value={config.api_key || ""} onChange={(e)=>update("api_key",e.target.value)} placeholder="请输入 Remail API Key"/></div>
-      <div><Label>项目 / 产品</Label>{projects.length ? <SelectBox searchable value={config.project_id || 0} onChange={(v)=>update("project_id",Number(v))} options={projects.map((project:any)=>({value:Number(project.id || project.projectId || 0),label:`${projectLabel(project)} (#${project.id || project.projectId})`}))}/> : <Input type="number" min={1} value={config.project_id || ""} onChange={(e)=>update("project_id",Number(e.target.value || 0))}/>}</div>
+      <div><Label>API 地址</Label><Input disabled={busy} value={config.base_url || ""} onChange={(e)=>updateCredentials("base_url", e.target.value)} placeholder="https://remail.best"/></div>
+      <div><Label>API Key</Label><Input disabled={busy} type="password" autoComplete="new-password" value={config.api_key || ""} onChange={(e)=>updateCredentials("api_key", e.target.value)} placeholder="请输入 Remail API Key"/></div>
+      <div><Label>项目 / 产品</Label>{projects.length ? (
+        <SelectBox searchable value={projectId} onChange={(value)=>update("project_id", value)} options={projectOptions}
+          placeholder={projectId ? `当前项目 (#${projectId})` : "请选择项目"}
+          searchPlaceholder="搜索项目名称或 ID" noResultsLabel="没有匹配的项目"/>
+      ) : (
+        <Input type="number" min={1} value={projectId} onChange={(e)=>update("project_id", e.target.value)} placeholder="输入项目 ID 或加载项目"/>
+      )}</div>
       <div><Label>邮箱后缀（可选）</Label><Input value={config.email_suffix || ""} onChange={(e)=>update("email_suffix",e.target.value)} placeholder="outlook.com"/></div>
       <div><Label>服务模式</Label><SelectBox value={config.service_mode || "purchase"} onChange={(v)=>update("service_mode",String(v))} options={[{value:"purchase",label:"购买邮箱"},{value:"code",label:"验证码服务"}]}/></div>
       <div><Label>供给策略</Label><SelectBox value={config.supply || "private_first"} onChange={(v)=>update("supply",String(v))} options={[{value:"private_first",label:"私有资源优先"},{value:"public_only",label:"仅公共资源"}]}/></div>
@@ -2453,7 +2448,7 @@ function MailboxEditModal({ t, mailbox, groups, onClose, onSaved, notify }: { t:
         <div><Label>换绑邮箱名</Label><Input type="email" placeholder="未换绑" value={form.rebind_email||""} onChange={(e)=>setForm({...form,rebind_email:e.target.value})}/></div>
         <div className="md:col-span-2"><Label>换绑邮箱 API</Label><Input type="text" autoComplete="new-password" placeholder="可填写任意邮箱取件 API 或凭证" value={form.rebind_mailbox_api||""} onChange={(e)=>setForm({...form,rebind_mailbox_api:e.target.value})}/></div>
         <div><Label>{t.mailboxType}</Label><Input disabled value={isRemail ? "Remail邮箱" : isDomain ? t.domainMailboxIdentity : isApple ? t.appleMailbox : t.microsoftMailbox}/></div>
-        {isRemail ? <><div><Label>{t.channelType}</Label><Input disabled value="remail_api"/></div><div><Label>查询 Key</Label><Input type="url" autoComplete="new-password" placeholder="https://remail.aishop6.com/v1/pickup?email=...&token=..." value={form.access_key||""} onChange={(e)=>setForm({...form,access_key:e.target.value})}/></div></> : isDomain ? <>
+        {isRemail ? <><div><Label>{t.channelType}</Label><Input disabled value="remail_api"/></div><div><Label>查询 Key</Label><Input type="url" autoComplete="new-password" placeholder="https://remail.best/v1/pickup?email=...&token=..." value={form.access_key||""} onChange={(e)=>setForm({...form,access_key:e.target.value})}/></div></> : isDomain ? <>
           <div><Label>{t.channelType}</Label><Input disabled value="domain_api"/></div><div><Label>{t.domainMailboxPickupURL}</Label><Input type="text" autoComplete="new-password" placeholder="https://sunny.example.com/api/sunny/domain-mail/pickup?email=...&token=..." value={form.access_key||""} onChange={(e)=>setForm({...form,access_key:e.target.value})}/></div>
         </> : isApple ? <>
           <div><Label>{t.channelType}</Label><Input disabled value={String(form.mailbox_channel || "xbovo") === "url_api" ? t.urlAPIChannel : t.xbovoChannel}/></div>

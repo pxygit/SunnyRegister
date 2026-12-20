@@ -68,6 +68,64 @@ func TestRemailWalletUsesDocumentedEndpoint(t *testing.T) {
 	}
 }
 
+func TestRemailProjectRouteLoadsAllVisibleProjects(t *testing.T) {
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/open/projects" ||
+			query.Get("limit") != "100" || query.Get("scope") != "visible" ||
+			r.Header.Get("Authorization") != "Bearer secret" {
+			t.Errorf("unexpected project request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		call, offset := requests.Add(1), query.Get("offset")
+		switch {
+		case call == 1 && offset == "0":
+			_, _ = w.Write([]byte(`{"items":[{"id":1,"name":"First"},{"id":2,"name":"Second"}],"total":3,"offset":0,"limit":2}`))
+		case call == 2 && offset == "2":
+			_, _ = w.Write([]byte(`{"items":[{"id":9007199254740993,"name":"Later Project"}],"total":3,"offset":2,"limit":2}`))
+		default:
+			t.Errorf("unexpected offset %q for request %d", offset, call)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer provider.Close()
+	s := newSunnySessionTestServer(t)
+	s.sunnySaveConfig(sunnyCfgRemail, map[string]any{"base_url": provider.URL, "api_key": "secret"})
+	req := httptest.NewRequest(http.MethodPost, "/api/sunny/remail/projects", strings.NewReader(`{"api_key":""}`))
+	recorder := httptest.NewRecorder()
+	s.handleSunny(recorder, req, "remail/projects")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("load projects status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var result struct {
+		Items []remailProject `json:"items"`
+		Total int             `json:"total"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() != 2 || result.Total != 3 || len(result.Items) != 3 ||
+		result.Items[2] != (remailProject{ID: "9007199254740993", Name: "Later Project"}) {
+		t.Fatalf("unexpected project catalog after %d requests: %#v", requests.Load(), result)
+	}
+}
+
+func TestRemailProjectsRejectIncompletePage(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[],"total":1,"offset":0,"limit":100}`))
+	}))
+	defer provider.Close()
+	client, err := newRemailClient(map[string]any{"base_url": provider.URL, "api_key": "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.projects(t.Context()); err == nil {
+		t.Fatal("expected an error for an empty page before reaching total")
+	}
+}
+
 func TestRemailTokenPayloadRoundTrip(t *testing.T) {
 	order := remailOrder{OrderNo: "R-1", ServiceToken: "st-1", ReceiveUntil: "2026-08-23T08:00:00Z"}
 	raw := remailTokenPayload("https://remail.example", "secret", order)

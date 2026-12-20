@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -19,7 +20,7 @@ var remailOTPPattern = regexp.MustCompile(`(?:^|\D)(\d{6})(?:\D|$)`)
 func defaultRemailConfig() map[string]any {
 	return map[string]any{
 		"enabled":               false,
-		"base_url":              "https://remail.aishop6.com",
+		"base_url":              "https://remail.best",
 		"api_key":               "",
 		"project_id":            0,
 		"email_suffix":          "",
@@ -116,7 +117,9 @@ func (c *remailClient) request(ctx context.Context, method, path string, query u
 	}
 	var payload map[string]any
 	if len(strings.TrimSpace(string(raw))) > 0 {
-		if err := json.Unmarshal(raw, &payload); err != nil {
+		decoder := json.NewDecoder(strings.NewReader(string(raw)))
+		decoder.UseNumber()
+		if err := decoder.Decode(&payload); err != nil {
 			return nil, fmt.Errorf("Remail 返回格式错误：%w", err)
 		}
 	}
@@ -140,8 +143,48 @@ func (c *remailClient) profile(ctx context.Context) (map[string]any, error) {
 	return c.request(ctx, http.MethodGet, "/v1/open/apikey/profile", nil, nil)
 }
 
+type remailProject struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 func (c *remailClient) projects(ctx context.Context) (map[string]any, error) {
-	return c.request(ctx, http.MethodGet, "/v1/open/projects", nil, nil)
+	const pageSize = 100
+	projects := []remailProject{}
+	seen := make(map[string]struct{})
+	for offset := 0; ; {
+		query := url.Values{"offset": {strconv.Itoa(offset)}, "limit": {strconv.Itoa(pageSize)}, "scope": {"visible"}}
+		page, err := c.request(ctx, http.MethodGet, "/v1/open/projects", query, nil)
+		if err != nil {
+			return nil, err
+		}
+		total := intValue(page["total"], -1)
+		items, ok := page["items"].([]any)
+		if !ok || total < 0 || intValue(page["offset"], -1) != offset {
+			return nil, fmt.Errorf("Remail 项目分页响应无效（offset=%d）", offset)
+		}
+		for _, value := range items {
+			item, _ := value.(map[string]any)
+			id, err := strconv.ParseInt(text(item["id"]), 10, 64)
+			name := text(item["name"])
+			if err != nil || id <= 0 || name == "" {
+				return nil, fmt.Errorf("Remail 返回了缺少有效 ID 或名称的项目")
+			}
+			// Keep int64 project IDs exact when sending them to the browser.
+			idText := strconv.FormatInt(id, 10)
+			if _, exists := seen[idText]; !exists {
+				seen[idText] = struct{}{}
+				projects = append(projects, remailProject{ID: idText, Name: name})
+			}
+		}
+		offset += len(items)
+		if offset >= total {
+			return map[string]any{"items": projects, "total": len(projects)}, nil
+		}
+		if len(items) == 0 {
+			return nil, fmt.Errorf("Remail 项目目录尚未取完，但分页返回了空列表（offset=%d）", offset)
+		}
+	}
 }
 
 func (c *remailClient) wallet(ctx context.Context) (map[string]any, error) {
