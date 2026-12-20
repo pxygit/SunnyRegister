@@ -33,7 +33,6 @@ CHATGPT_BASE_URL = "https://chatgpt.com"
 AUTHORIZE_CONTINUE_URL = f"{AUTH_BASE_URL}/api/accounts/authorize/continue"
 REGISTER_PASSWORD_URL = f"{AUTH_BASE_URL}/api/accounts/user/register"
 SEND_EMAIL_OTP_URL = f"{AUTH_BASE_URL}/api/accounts/email-otp/send"
-PASSWORDLESS_SEND_OTP_URL = f"{AUTH_BASE_URL}/api/accounts/passwordless/send-otp"
 VALIDATE_EMAIL_OTP_URL = f"{AUTH_BASE_URL}/api/accounts/email-otp/validate"
 AUTH_SESSION_DUMP_URL = f"{AUTH_BASE_URL}/api/accounts/client_auth_session_dump"
 CREATE_ACCOUNT_URL = f"{AUTH_BASE_URL}/api/accounts/create_account"
@@ -285,6 +284,7 @@ class ProtocolRegistrationFlow:
             challenge_strategy if challenge_strategy in {"native_headless", "sentinel_protocol"} else "native_headless"
         )
         self._sentinel_runtime: SentinelBrowserRuntime | SentinelNodeRuntime | None = None
+        self.document_navigation_id = str(uuid.uuid4())
 
     def _check_cancelled(self) -> None:
         if self.should_cancel():
@@ -694,6 +694,7 @@ class ProtocolRegistrationFlow:
                 "ext-passkey-client-capabilities": "0111",
                 "screen_hint": "login" if self.existing_account else "login_or_signup",
                 "login_hint": self.account.email,
+                "ccaps": "login_methods chatgpt_login_finalizer_v1",
                 "locale": "ja-JP",
             }
         )
@@ -745,6 +746,7 @@ class ProtocolRegistrationFlow:
         self.auth_url = ""
         self.auth_page_url = ""
         self.browser_resume_url = ""
+        self.document_navigation_id = str(uuid.uuid4())
         self._start_next_auth()
 
     def _authorize_email(self, *, allow_retry: bool = True) -> dict[str, Any]:
@@ -797,54 +799,14 @@ class ProtocolRegistrationFlow:
         return str(parse_qs(urlsplit(str(url or "")).query).get("auth_page", [""])[0] or "").strip()
 
     def _auth_page_headers(self, referer: str = "") -> dict[str, str]:
-        headers: dict[str, str] = {}
+        headers: dict[str, str] = {
+            "x-access-flow-invocation-id": str(uuid.uuid4()),
+            "x-openai-document-navigation-id": self.document_navigation_id,
+        }
         auth_page = self._auth_page_value(referer or self.browser_resume_url or self.auth_page_url)
         if auth_page:
             headers["openai-auth-page"] = auth_page
         return headers
-
-    def _send_passwordless_otp(self, verification_url: str) -> tuple[dict[str, Any], str]:
-        response = self._request(
-            "POST",
-            PASSWORDLESS_SEND_OTP_URL,
-            step="Prime password-first registration state",
-            headers={
-                "accept": "application/json",
-                "content-type": "application/json",
-                "origin": AUTH_BASE_URL,
-                "referer": f"{AUTH_BASE_URL}/",
-                "oai-device-id": self.device_id,
-                **self._auth_page_headers(verification_url),
-                **generate_datadog_trace_headers(),
-            },
-            data="{}",
-        )
-        if response.status_code != 200:
-            raise _response_error(response, "Prime password-first registration state")
-        result = _json_response(response, "Prime password-first registration state")
-        next_url = self._continue_url(result) or verification_url
-        self.browser_resume_url = next_url
-        return result, next_url
-
-    def _prepare_password_first_registration(self, state: dict[str, Any], continue_url: str) -> tuple[dict[str, Any], str]:
-        verification_url = continue_url or self._continue_url(state) or self.auth_page_url
-        if not verification_url:
-            raise ProtocolRegistrationError("Password-first registration did not return an email verification context")
-        page = self._request(
-            "GET",
-            verification_url,
-            step="Load password-switch registration context",
-            allow_redirects=True,
-            headers={"accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
-        )
-        loaded_url = str(getattr(page, "url", "") or verification_url).strip()
-        if urlsplit(loaded_url).path.rstrip("/") == "/email-verification":
-            verification_url = loaded_url
-        self.browser_resume_url = verification_url
-        self._sync_client_auth_session(verification_url)
-        primed_state, primed_url = self._send_passwordless_otp(verification_url)
-        self.log("[认证] 已建立密码切换所需的邮箱认证快照")
-        return primed_state, primed_url
 
     def _submit_password(self) -> dict[str, Any]:
         context_url = self.browser_resume_url or self.auth_page_url
@@ -1110,6 +1072,8 @@ class ProtocolRegistrationFlow:
             if loaded_url and urlsplit(loaded_url).path.rstrip("/") == "/email-verification":
                 verification_url = loaded_url
                 self.browser_resume_url = verification_url
+            if otp_send_transition:
+                self.document_navigation_id = str(uuid.uuid4())
         else:
             self.log("[邮箱] 邮箱验证页已由认证初始化加载，跳过重复页面请求")
         # The browser calls this endpoint after the email-verification page
@@ -1141,7 +1105,6 @@ class ProtocolRegistrationFlow:
                     raise TimeoutError("重新发送协议验证码后等待 60 秒仍未收到验证码") from resend_exc
         self.recent_email_code = str(code or "").strip()
         self.recent_email_code_at = time.time()
-        auth_page = self._auth_page_value(verification_url)
         validate_headers = {
             "accept": "application/json",
             "content-type": "application/json",
@@ -1150,10 +1113,9 @@ class ProtocolRegistrationFlow:
             "sec-fetch-dest": "empty",
             "sec-fetch-mode": "cors",
             "sec-fetch-site": "same-origin",
+            **self._auth_page_headers(verification_url),
             **generate_datadog_trace_headers(),
         }
-        if auth_page:
-            validate_headers["openai-auth-page"] = auth_page
         if self.challenge_strategy == "sentinel_protocol":
             validated = self._request_with_sentinel_retry(
                 "email_otp_validate",
@@ -1213,8 +1175,9 @@ class ProtocolRegistrationFlow:
                     "accept": "application/json",
                     "content-type": "application/json",
                     "origin": AUTH_BASE_URL,
-                    "referer": f"{AUTH_BASE_URL}/about-you",
+                    "referer": f"{AUTH_BASE_URL}/",
                     "oai-device-id": self.device_id,
+                    **self._auth_page_headers(context_url),
                     **generate_datadog_trace_headers(),
                 },
                 data=json.dumps({"name": name, "birthdate": birthdate}, separators=(",", ":")),
@@ -1356,16 +1319,12 @@ class ProtocolRegistrationFlow:
             initial_otp_redirect = initial_path == "/email-verification"
             password_first_registration = not self.existing_account
             if password_first_registration:
-                # The browser first establishes an email-auth snapshot, switches
-                # to the password form, and only then validates the OTP.
+                # Match sentinel-rs: after OAuth authorize, go directly to the
+                # password page and validate the email only after registration
+                # password creation succeeds.
                 initial_otp_redirect = False
                 self.log("[认证] 注册采用密码优先流程：先提交 ChatGPT 密码，再进行邮箱验证")
-                state = self._authorize_email()
-                page_type = self._page_type(state)
-                continue_url = self._continue_url(state)
-                if page_type in {"email_otp_verification", "email_otp_send"}:
-                    state, continue_url = self._prepare_password_first_registration(state, continue_url)
-                self.browser_resume_url = continue_url or self.browser_resume_url
+                self.browser_resume_url = f"{AUTH_BASE_URL}/create-account/password"
                 state = self._submit_password()
             elif initial_otp_redirect:
                 state = {
