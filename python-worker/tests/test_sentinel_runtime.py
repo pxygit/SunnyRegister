@@ -91,3 +91,17 @@ def test_sentinel_node_runtime_requires_node() -> None:
     with patch("sunny_core.sentinel.shutil.which", return_value=None):
         with pytest.raises(RuntimeError, match="Node.js"):
             SentinelNodeRuntime(object())
+
+
+def test_sentinel_node_runtime_omits_invalid_observer_token():
+    with patch("sunny_core.sentinel.shutil.which", return_value="node"):
+        runtime = SentinelNodeRuntime(object())
+    with patch.object(runtime, "_v8_request", return_value={"p": None, "t": "", "so": "c3ludGF4ZXJyb3I="}):
+        headers = runtime.build_headers(
+            challenge_payload={"token": "challenge", "turnstile": {"required": False}},
+            cached_proof="requirements",
+            enforcement="",
+            device_id="device",
+            flow="authorize_continue",
+        )
+    assert "openai-sentinel-so-token" not in headers

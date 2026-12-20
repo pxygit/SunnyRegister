@@ -18,25 +18,28 @@ try {
 // 读取与部署包放在一起的 Sentinel SDK，避免依赖开发机私有目录。
 const sdkPath = process.env.SENTINEL_SDK_PATH || path.join(__dirname, "sentinel_sdk_full.js");
 let sdkCode = fs.readFileSync(sdkPath, "utf-8");
-sdkCode = sdkCode.replace(/^"var SentinelSDK/, "var SentinelSDK");
-sdkCode = sdkCode.replace(/\\n"$/, "");
-sdkCode = sdkCode.replace(/\\"/g, '"');
-sdkCode = sdkCode.replace(/\\n/g, "\n");
-sdkCode = sdkCode.replace(/\\\\/g, "\\");
 
-// Hook: 在 SDK IIFE 末尾 (t.token=ye 后) 暴露内部函数
-// SDK 结尾: t.sessionObserverToken=async function...; t.token=ye; t}({});
+// Hook: 在 SDK IIFE 末尾暴露内部函数，兼容旧版 ye 和 20261031 的 yn 符号
+// SDK 结尾形态为 t.sessionObserverToken=async function...; t.token=...; t}({});
 // 我们在 t}({}) 前插入暴露代码
 let hookedCode = sdkCode
-  .replace("t.token=ye,t}({});", "t.___n=_n,t.__Nt=Nt,t.__D=D,t.__$=$,t.token=ye,t}({});")
+  .replace(
+    "t.token=ye,t}({});",
+    "t.___n=_n,t.__Nt=Nt,t.__D=D,t.__$=$,t.token=ye,t}({});",
+  )
+  .replace(
+    "t.token=yn,t}({});",
+    "t.___n=pt,t.__Nt=X,t.__D=F,t.__$=L,t.token=yn,t}({});",
+  )
   .replace("var P=new _;", "var P=new _;globalThis.__debugP=P;")
+  .replace("var M=new R;", "var M=new R;globalThis.__debugP=M;");
 
 // 验证替换
 if (hookedCode === sdkCode) {
   console.error("WARNING: Hook replacement did not match!");
   // 尝试找模式
-  const idx = sdkCode.indexOf("t.token=ye");
-  console.error("t.token=ye at pos:", idx);
+  const idx = sdkCode.indexOf("t.token=ye") >= 0 ? sdkCode.indexOf("t.token=ye") : sdkCode.indexOf("t.token=yn");
+  console.error("token hook at pos:", idx);
   if (idx >= 0) console.error("Context:", sdkCode.substring(idx, idx + 30));
 } else {
   console.log("Hook replacement OK");

@@ -16,10 +16,11 @@ CHAT = "https://chatgpt.com"
 
 
 class Response:
-    def __init__(self, url, data, status=200):
+    def __init__(self, url, data, status=200, headers=None):
         self.url = url
         self.status_code = status
         self.data = data
+        self.headers = headers or {}
         self.text = "synthetic response"
 
     def json(self):
@@ -55,7 +56,7 @@ class PasswordSession:
                 return Response(url, {"error": {"code": "invalid_state"}}, 409)
             if path.endswith("/client_auth_session_dump"):
                 return Response(url, {"client_auth_session": {"reauth": True, "post_login_add_password": True}})
-            if path.endswith("/email-otp/send"):
+            if path.endswith("/passwordless/send-otp") or path.endswith("/email-otp/send"):
                 return Response(url, {})
             if path.endswith("/email-otp/validate"):
                 return Response(url, {
@@ -112,7 +113,7 @@ def test_password_and_2fa_follow_the_current_auth_page(needs_resend):
     assert ("/api/accounts/client_auth_session_dump", "email-page") in auth_calls
     assert ("/api/accounts/client_auth_session_dump", "password-page") in auth_calls
     if needs_resend:
-        assert ("/api/accounts/email-otp/send", "email-page") in auth_calls
+        assert ("/api/accounts/passwordless/send-otp", "email-page") in auth_calls
     for _, url, kwargs in http.calls:
         if urlsplit(url).hostname != "auth.openai.com":
             assert "openai-auth-page" not in kwargs.get("headers", {})
@@ -207,3 +208,15 @@ def test_failed_password_page_navigation_does_not_submit_password_or_start_2fa()
     assert "503" in result["errors"][0]
     assert not any(urlsplit(url).path.endswith("/password/add") or "/mfa/" in url for _, url, _ in http.calls)
     assert not flow.account.chatgpt_password and not flow.account.totp_secret
+
+
+def test_redirect_location_supplies_auth_page_context_when_final_url_is_opaque():
+    target = AUTH + "/oauth/authorize"
+    redirect = AUTH + "/email-verification?auth_page=redirect-context"
+    response = Response(target, {}, headers={"location": redirect})
+    http = SimpleNamespace(request=Mock(return_value=response))
+    flow = make_flow(http)
+
+    flow._request("GET", target, allow_redirects=True)
+
+    assert flow._auth_page_url == redirect

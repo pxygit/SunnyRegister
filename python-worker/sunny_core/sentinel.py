@@ -19,8 +19,8 @@ from .proxy import playwright_proxy
 
 
 SENTINEL_BASE = os.environ.get("SENTINEL_BASE_URL", "https://sentinel.openai.com")
-SENTINEL_SDK_VERSION = os.environ.get("SENTINEL_SDK_VERSION", "20260810913b")
-SENTINEL_FRAME_VERSION = os.environ.get("SENTINEL_FRAME_VERSION", "20260219f9f6")
+SENTINEL_SDK_VERSION = os.environ.get("SENTINEL_SDK_VERSION", "20261031bd56")
+SENTINEL_FRAME_VERSION = os.environ.get("SENTINEL_FRAME_VERSION", "20261031bd56")
 SENTINEL_SDK_URL = f"{SENTINEL_BASE}/sentinel/{SENTINEL_SDK_VERSION}/sdk.js"
 SENTINEL_REQ_URL = f"{SENTINEL_BASE}/backend-api/sentinel/req"
 SENTINEL_FRAME_URL = f"{SENTINEL_BASE}/backend-api/sentinel/frame.html?sv={SENTINEL_FRAME_VERSION}"
@@ -170,14 +170,27 @@ class SentinelBrowserRuntime:
             except Exception:
                 self._page.goto("about:blank", wait_until="domcontentloaded", timeout=10_000)
             sdk_code = self._load_sdk(session)
-            hook = "t.token=ye,t}({});"
-            replacement = "t.___n=_n,t.__Nt=Nt,t.__D=D,t.__jt=jt,t.token=ye,t}({});"
-            patched = sdk_code.replace(hook, replacement) if hook in sdk_code else sdk_code
+            hook_replacements = (
+                (
+                    "t.token=ye,t}({});",
+                    "t.___n=_n,t.__Nt=Nt,t.__D=D,t.__jt=jt,t.token=ye,t}({});",
+                ),
+                (
+                    "t.token=yn,t}({});",
+                    "t.___n=pt,t.__Nt=X,t.__D=F,t.__jt=X,t.token=yn,t}({});",
+                ),
+            )
+            patched = sdk_code
+            for hook, replacement in hook_replacements:
+                if hook in patched:
+                    patched = patched.replace(hook, replacement, 1)
+                    break
             # Keep the SDK's own PoW state alongside its browser-proof helpers.
             # The reference free-registration flow uses this instance for both
             # requirements and enforcement tokens; Python-generated PoW only
             # passes the Sentinel endpoint's shallow validation.
             patched = patched.replace("var P=new _;", "var P=new _;globalThis.__debugP=P;")
+            patched = patched.replace("var M=new R;", "var M=new R;globalThis.__debugP=M;")
             self._page.evaluate("code => window.eval(code)", patched)
             if self._page.evaluate("typeof window.SentinelSDK") != "object":
                 raise RuntimeError("Sentinel SDK 初始化失败")
@@ -497,10 +510,12 @@ class SentinelNodeRuntime:
             if isinstance(parsed_so, dict):
                 headers["openai-sentinel-so-token"] = json.dumps(parsed_so, separators=(",", ":"))
             else:
-                headers["openai-sentinel-so-token"] = json.dumps(
-                    {"so": so_value, "c": str(challenge_payload.get("token") or ""), "id": device_id, "flow": flow},
-                    separators=(",", ":"),
-                )
+                observer = SentinelBrowserRuntime._valid_observer_token(so_value)
+                if observer:
+                    headers["openai-sentinel-so-token"] = json.dumps(
+                        {"so": observer, "c": str(challenge_payload.get("token") or ""), "id": device_id, "flow": flow},
+                        separators=(",", ":"),
+                    )
         return headers
 
     def _ensure_v8_server(self) -> None:

@@ -884,9 +884,10 @@ class LoginSecretTests(unittest.TestCase):
         result = flow._reauthenticate("https://chatgpt.com/?action=add_password")
         self.assertEqual(result["accessToken"], "access-token")
         self.assertEqual([item.args[3] for item in flow._wait_for_reauth_code.call_args_list], [30, 60])
-        send_requests = [item for item in flow.requests if item[1].endswith("/api/accounts/email-otp/send")]
+        send_requests = [item for item in flow.requests if item[1].endswith("/api/accounts/passwordless/send-otp")]
         self.assertEqual(len(send_requests), 1)
-        self.assertEqual(send_requests[0][2]["headers"]["referer"], "https://auth.openai.com/authorize")
+        self.assertEqual(send_requests[0][2]["headers"]["referer"], "https://auth.openai.com/")
+        self.assertEqual(send_requests[0][2]["sentinel_flow"], "authorize_continue")
         # The explicit send must happen right after the grace window, before
         # the long wait for the delivered OTP.
         send_index = flow.requests.index(send_requests[0])
@@ -919,7 +920,7 @@ class LoginSecretTests(unittest.TestCase):
                     return 200, {}, ""
                 if url.endswith("/api/accounts/client_auth_session_dump"):
                     return 200, {}, ""
-                if url.endswith("/api/accounts/email-otp/send"):
+                if url.endswith("/api/accounts/passwordless/send-otp"):
                     self.send_count += 1
                     return 200, {}, ""
                 raise AssertionError(f"unexpected request: {method} {url}")

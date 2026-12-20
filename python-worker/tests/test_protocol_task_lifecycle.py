@@ -125,7 +125,7 @@ def reauth_flow(send_status=409, error_code="invalid_state"):
             return 200, {"csrfToken": f"csrf-{len(requests)}"}, ""
         if "/api/auth/signin/openai?" in url:
             return 200, {"url": f"https://auth.openai.com/authorize?transaction={len(requests)}"}, ""
-        if url.endswith("/api/accounts/email-otp/send"):
+        if url.endswith("/api/accounts/passwordless/send-otp"):
             return send_status, {"error": {"code": error_code}}, error_code
         if url.endswith("/api/accounts/email-otp/validate"):
             return 200, {"continue_url": "https://chatgpt.com/api/auth/callback/openai"}, ""

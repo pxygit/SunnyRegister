@@ -6,7 +6,7 @@ import re
 import secrets
 import time
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from .auth_challenges import generate_totp
 from .browser_backend import open_registration_browser
@@ -1589,18 +1589,70 @@ class ProtocolLoginSecretSetupFlow:
             timeout_message=f"在 {timeout} 秒内未获取到不同的新邮箱验证码",
         )
 
-    def _remember_auth_page(self, url: str) -> None:
-        """Keep the opaque page context returned by the auth server."""
-        parsed = urlsplit(url)
+    @staticmethod
+    def _valid_auth_page_url(value: str) -> str:
+        candidate = str(value or "").strip()
+        if not candidate:
+            return ""
+        parsed = urlsplit(candidate)
         if (
             parsed.scheme == "https"
             and parsed.hostname == "auth.openai.com"
             and parse_qs(parsed.query).get("auth_page")
         ):
-            self._auth_page_url = url
+            return candidate
+        return ""
+
+    def _remember_auth_page(self, url: str) -> None:
+        """Keep the opaque page context returned by the auth server."""
+        page_url = self._valid_auth_page_url(url)
+        if page_url:
+            self._auth_page_url = page_url
+
+    def _remember_auth_page_from_response(self, response: Any, request_url: str, data: Any = None) -> None:
+        """Capture auth_page from final URLs, redirect locations, and continue_url payloads."""
+        candidates: list[str] = []
+        response_url = getattr(response, "url", "")
+        if isinstance(response_url, str):
+            candidates.append(response_url)
+        headers = getattr(response, "headers", None)
+        if headers:
+            try:
+                location = headers.get("location") or headers.get("Location")
+            except AttributeError:
+                location = ""
+            if location:
+                candidates.append(urljoin(request_url, str(location)))
+        for item in getattr(response, "history", None) or []:
+            history_url = getattr(item, "url", "")
+            if isinstance(history_url, str):
+                candidates.append(history_url)
+            history_headers = getattr(item, "headers", None)
+            if history_headers:
+                try:
+                    location = history_headers.get("location") or history_headers.get("Location")
+                except AttributeError:
+                    location = ""
+                if location:
+                    candidates.append(urljoin(history_url or request_url, str(location)))
+        if isinstance(data, dict):
+            for key in ("continue_url", "continueUrl", "url"):
+                value = data.get(key)
+                if isinstance(value, str):
+                    candidates.append(value)
+            page = data.get("page")
+            if isinstance(page, dict):
+                payload = page.get("payload")
+                if isinstance(payload, dict) and isinstance(payload.get("url"), str):
+                    candidates.append(payload["url"])
+        for candidate in candidates:
+            page_url = self._valid_auth_page_url(candidate)
+            if page_url:
+                self._auth_page_url = page_url
 
     def _request(self, method: str, url: str, **kwargs) -> tuple[int, Any, str]:
         self._check_cancelled()
+        self._remember_auth_page(url)
         parsed = urlsplit(url)
         if parsed.scheme == "https" and parsed.hostname == "auth.openai.com" and parsed.path.startswith("/api/accounts/"):
             auth_page = parse_qs(urlsplit(self._auth_page_url).query).get("auth_page", [""])[0]
@@ -1618,13 +1670,12 @@ class ProtocolLoginSecretSetupFlow:
         kwargs.setdefault("timeout", 30)
         response = self.http.request(method, url, **kwargs)
         self._check_cancelled()
-        response_url = getattr(response, "url", "")
-        self._remember_auth_page(response_url if isinstance(response_url, str) and response_url else url)
         text = str(getattr(response, "text", "") or "")
         try:
             data = response.json()
         except Exception:
             data = None
+        self._remember_auth_page_from_response(response, url, data)
         return int(getattr(response, "status_code", 0) or 0), data, text[:800]
 
     @staticmethod
@@ -1846,6 +1897,7 @@ class ProtocolLoginSecretSetupFlow:
         auth_url = str(((payload or {}).get("url") or ((payload or {}).get("data") or {}).get("url") or "")) if isinstance(payload, dict) else ""
         if not auth_url:
             raise RuntimeError("ChatGPT 重认证响应缺少认证地址")
+        self._remember_auth_page(auth_url)
         # Snapshot the mailbox before GET auth_url triggers OTP delivery. This
         # prevents URL-based readers from recording the new OTP as baseline.
         reader = self._reader_instance()
@@ -1948,6 +2000,7 @@ class ProtocolLoginSecretSetupFlow:
         continue_url = str((payload or {}).get("continue_url") or "") if isinstance(payload, dict) else ""
         if not continue_url:
             raise RuntimeError("邮箱重认证验证码校验成功，但响应缺少 continue_url")
+        self._remember_auth_page(continue_url)
         status, continued, text = self._request(
             "GET",
             continue_url,
@@ -1973,16 +2026,21 @@ class ProtocolLoginSecretSetupFlow:
         return self._wait_for_code(reader, code_timestamp, timeout)
 
     def _request_reauth_email_otp(self, auth_url: str) -> float:
-        """Request the reauthentication OTP over the protocol path; returns its timestamp."""
+        """Request the reauthentication OTP using the current auth-page transaction."""
         sent_at = time.time() - 2
+        self._remember_auth_page(auth_url)
         status, _payload, text = self._request(
-            "GET",
-            f"{AUTH_BASE_URL}/api/accounts/email-otp/send",
+            "POST",
+            f"{AUTH_BASE_URL}/api/accounts/passwordless/send-otp",
             headers={
-                "accept": "application/json, text/plain, */*",
+                "accept": "*/*",
+                "cache-control": "no-cache",
                 "origin": AUTH_BASE_URL,
-                "referer": auth_url,
+                "pragma": "no-cache",
+                "referer": f"{AUTH_BASE_URL}/",
             },
+            data="",
+            sentinel_flow="authorize_continue",
         )
         if status != 200:
             if _invalid_auth_state({"data": _payload}, text):
