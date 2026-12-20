@@ -281,6 +281,22 @@ def json_bytes(payload):
     return json.dumps(payload or {}, separators=(",", ":")).encode("utf-8")
 
 
+def test_protocol_generated_password_uses_only_alphanumeric_characters() -> None:
+    flow = ProtocolRegistrationFlow(
+        MailAccount("user@outlook.com", "mail-password", "client", "refresh", "raw"),
+        session=FakeSession([]),
+    )
+
+    password = flow._password_value()
+
+    assert len(password) == 16
+    assert password.isascii()
+    assert password.isalnum()
+    assert any(char.isupper() for char in password)
+    assert any(char.islower() for char in password)
+    assert any(char.isdigit() for char in password)
+
+
 def test_protocol_registration_completes_without_browser() -> None:
     responses = [
         FakeResponse(text="landing"),

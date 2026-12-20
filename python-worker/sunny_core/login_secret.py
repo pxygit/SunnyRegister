@@ -171,12 +171,14 @@ LOGIN_SECRET_STEP_TIMEOUT_SECONDS = 30
 
 
 def generate_chatgpt_password(length: int = 16) -> str:
-    length = max(12, int(length or 16))
+    # ChatGPT automatic passwords are always 16 ASCII alphanumeric characters.
+    # Keep the parameter for API compatibility, but enforce the project-wide
+    # password policy instead of allowing symbols or variable lengths.
+    length = 16
     groups = (
-        "ABCDEFGHJKLMNPQRSTUVWXYZ",
-        "abcdefghijkmnopqrstuvwxyz",
-        "23456789",
-        "!@#$%^&*?_-+=",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "abcdefghijklmnopqrstuvwxyz",
+        "0123456789",
     )
     chars = [secrets.choice(group) for group in groups]
     pool = "".join(groups)

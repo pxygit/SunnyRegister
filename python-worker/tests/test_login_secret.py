@@ -1230,11 +1230,12 @@ class LoginSecretTests(unittest.TestCase):
 
     def test_generated_password_has_required_length_and_character_classes(self):
         password = generate_chatgpt_password(20)
-        self.assertEqual(len(password), 20)
+        self.assertEqual(len(password), 16)
+        self.assertTrue(password.isascii())
+        self.assertTrue(password.isalnum())
         self.assertRegex(password, r"[A-Z]")
         self.assertRegex(password, r"[a-z]")
         self.assertRegex(password, r"[0-9]")
-        self.assertRegex(password, r"[!@#$%^&*?_\-+=]")
 
     def test_complete_credentials_are_skipped_without_browser(self):
         account = MailAccount(

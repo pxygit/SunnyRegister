@@ -786,9 +786,13 @@ class ProtocolRegistrationFlow:
         value = str(self.account.chatgpt_password or "")
         if value:
             return value
-        alphabet = string.ascii_letters + string.digits + "._!@#"
-        required = [secrets.choice(string.ascii_uppercase), secrets.choice(string.ascii_lowercase), secrets.choice(string.digits), secrets.choice("._!@#")]
-        required.extend(secrets.choice(alphabet) for _ in range(12))
+        alphabet = string.ascii_letters + string.digits
+        required = [
+            secrets.choice(string.ascii_uppercase),
+            secrets.choice(string.ascii_lowercase),
+            secrets.choice(string.digits),
+        ]
+        required.extend(secrets.choice(alphabet) for _ in range(13))
         random.SystemRandom().shuffle(required)
         self.generated_password = "".join(required)
         self.account.chatgpt_password = self.generated_password
