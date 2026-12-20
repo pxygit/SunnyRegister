@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -236,6 +237,8 @@ def _sanitize_event_detail(value: Any, key: str = "") -> Any:
 class SunnyDB:
     def __init__(self, task_id: str, *, ensure_schema: bool = True):
         self.task_id = task_id
+        self._last_event_heartbeat = float("-inf")
+        self._has_sqlite_recording_setting: bool | None = None
         target = db_path()
         self.postgres = is_postgres_url(target)
         if self.postgres:
@@ -454,6 +457,22 @@ class SunnyDB:
             raise RuntimeError(f"task not found: {self.task_id}")
         return dict(row)
 
+    def _log_recording_enabled(self) -> bool:
+        if self.postgres:
+            # The worker can start before the Go backend has migrated the settings table.
+            row = self.conn.execute(
+                "select (to_jsonb(settings)->>'recording_enabled')::boolean as recording_enabled "
+                "from audit_settings settings where id=1",
+            ).fetchone()
+        else:
+            if self._has_sqlite_recording_setting is None:
+                columns = self.conn.execute("pragma table_info(audit_settings)").fetchall()
+                self._has_sqlite_recording_setting = any(row["name"] == "recording_enabled" for row in columns)
+            if not self._has_sqlite_recording_setting:
+                return True
+            row = self.conn.execute("select recording_enabled from audit_settings where id=1").fetchone()
+        return row is None or row["recording_enabled"] is None or bool(row["recording_enabled"])
+
     def event(
         self,
         message: str,
@@ -463,6 +482,17 @@ class SunnyDB:
         *,
         context: dict[str, Any] | None = None,
     ) -> None:
+        if not self._log_recording_enabled():
+            # The task watchdog also uses tasks.updated_at as a sign of activity.
+            now = time.monotonic()
+            if now - self._last_event_heartbeat >= 15:
+                self.conn.execute(
+                    "update tasks set updated_at=? where id=? and status in ('pending','claimed','running','cancel_requested')",
+                    (now_sql(), self.task_id),
+                )
+                self.conn.commit()
+                self._last_event_heartbeat = now
+            return
         created_at = now_sql()
         raw_message = str(message)
         sanitized_message = _sanitize_event_message(raw_message)

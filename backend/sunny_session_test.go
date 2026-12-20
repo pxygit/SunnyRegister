@@ -31,7 +31,7 @@ func newSunnySessionTestServer(t *testing.T) *Server {
 		t.Fatalf("get test database: %v", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&SunnyMailboxGroup{}, &SunnyMailbox{}, &SunnyAccount{}, &SunnySession{}, &Task{}, &TaskEvent{}, &SunnyKVConfig{}, &SunnyProxy{}); err != nil {
+	if err := db.AutoMigrate(&SunnyMailboxGroup{}, &SunnyMailbox{}, &SunnyAccount{}, &SunnySession{}, &Task{}, &TaskEvent{}, &SunnyKVConfig{}, &SunnyProxy{}, &AuditSetting{}); err != nil {
 		t.Fatalf("migrate test database: %v", err)
 	}
 	ensureSunnySchema(db)

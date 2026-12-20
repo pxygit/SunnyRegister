@@ -16,7 +16,7 @@ func TestCancelPendingRenewalPreservesMailboxStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	if err := db.AutoMigrate(&Task{}, &TaskEvent{}, &SunnyMailbox{}); err != nil {
+	if err := db.AutoMigrate(&Task{}, &TaskEvent{}, &SunnyMailbox{}, &AuditSetting{}); err != nil {
 		t.Fatalf("migrate database: %v", err)
 	}
 	if sqlDB, err := db.DB(); err == nil {

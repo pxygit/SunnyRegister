@@ -39,13 +39,55 @@ func newAuditTestServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatalf("open audit database: %v", err)
 	}
-	if err := db.AutoMigrate(&AuditLog{}, &AuditSetting{}, &AuditExportJob{}, &Task{}, &SunnyAccount{}, &SunnySession{}, &SunnyMailbox{}); err != nil {
+	if err := db.AutoMigrate(&AuditLog{}, &AuditSetting{}, &AuditExportJob{}, &Task{}, &TaskEvent{}, &SunnyAccount{}, &SunnySession{}, &SunnyMailbox{}); err != nil {
 		t.Fatalf("migrate audit database: %v", err)
 	}
 	if sqlDB, err := db.DB(); err == nil {
 		t.Cleanup(func() { _ = sqlDB.Close() })
 	}
 	return &Server{db: db, adminUser: "admin", sessions: map[string]time.Time{}, loginFailures: map[string]*loginFailure{}, stop: make(chan struct{})}
+}
+
+func TestLogRecordingSettingControlsAuditAndTaskEvents(t *testing.T) {
+	s := newAuditTestServer(t)
+	update := func(body string) AuditSetting {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/api/audit/settings", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		s.handleAudit(rec, req, "/settings")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("update log settings: %d %s", rec.Code, rec.Body.String())
+		}
+		var setting AuditSetting
+		if err := json.Unmarshal(rec.Body.Bytes(), &setting); err != nil {
+			t.Fatalf("decode log settings: %v", err)
+		}
+		return setting
+	}
+	record := func(message string) {
+		s.recordAudit(AuditLog{Summary: message})
+		s.appendTaskEvent("task-1", message, "log", "info", nil)
+	}
+	record("before disabling")
+	if setting := update(`{"recording_enabled":false,"retention_days":14}`); setting.RecordingEnabled || !setting.Enabled || setting.RetentionDays != 14 {
+		t.Fatalf("unexpected disabled settings: %#v", setting)
+	}
+	record("while disabled")
+	if setting := update(`{"enabled":false}`); setting.RecordingEnabled || setting.Enabled || setting.RetentionDays != 14 {
+		t.Fatalf("retention update changed recording settings: %#v", setting)
+	}
+	if setting := update(`{"recording_enabled":true}`); !setting.RecordingEnabled || setting.Enabled || setting.RetentionDays != 14 {
+		t.Fatalf("unexpected re-enabled settings: %#v", setting)
+	}
+	record("after re-enabling")
+	var audits []AuditLog
+	var events []TaskEvent
+	if err := s.db.Order("id").Find(&audits).Error; err != nil || len(audits) != 2 || audits[0].Summary != "before disabling" || audits[1].Summary != "after re-enabling" {
+		t.Fatalf("unexpected audit logs: %#v, error: %v", audits, err)
+	}
+	if err := s.db.Order("id").Find(&events).Error; err != nil || len(events) != 2 || events[0].Message != "before disabling" || events[1].Message != "after re-enabling" {
+		t.Fatalf("unexpected task events: %#v, error: %v", events, err)
+	}
 }
 
 func TestAuditMiddlewareRecordsMutationsAndRedactsSecrets(t *testing.T) {

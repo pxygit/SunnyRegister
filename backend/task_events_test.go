@@ -14,7 +14,7 @@ func newTaskEventTestServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	if err := db.AutoMigrate(&Task{}, &TaskEvent{}); err != nil {
+	if err := db.AutoMigrate(&Task{}, &TaskEvent{}, &AuditSetting{}); err != nil {
 		t.Fatalf("migrate database: %v", err)
 	}
 	return &Server{db: db}

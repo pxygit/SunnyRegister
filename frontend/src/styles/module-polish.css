@@ -237,6 +237,17 @@
   .checkout-manager .checkout-account-table .checkout-sticky { position: static; z-index: auto; box-shadow: none; }
 }
 
+.audit-page .audit-retention {
+  flex-wrap: wrap;
+}
+
+.audit-page .audit-retention .audit-recording {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: 8px;
+}
+
 @media (max-width: 760px) {
   .payment-management .gopay-content { padding: 12px; }
   .payment-management .gopay-summary > div { align-items: flex-start; flex-direction: column; gap: 8px; }

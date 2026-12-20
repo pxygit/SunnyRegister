@@ -29,6 +29,33 @@ def _create_database(path: Path, *, structured: bool) -> None:
 
 
 class StructuredTaskEventTests(unittest.TestCase):
+    def test_log_recording_switch_preserves_task_heartbeat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "events.db"
+            _create_database(database, structured=True)
+            with patch("sunny_core.db.db_path", return_value=str(database)):
+                db = SunnyDB("task-1", ensure_schema=False)
+                try:
+                    db.conn.execute("create table audit_settings (id integer primary key, recording_enabled boolean not null)")
+                    db.conn.execute("insert into audit_settings values (1, false)")
+                    db.conn.commit()
+                    with patch("sunny_core.db.time.monotonic", side_effect=[0, 5, 16]), \
+                         patch("sunny_core.db.now_sql", side_effect=["first heartbeat", "next heartbeat"]):
+                        db.event("disabled")
+                        self.assertEqual(db.task()["updated_at"], "first heartbeat")
+                        db.event("still disabled")
+                        self.assertEqual(db.task()["updated_at"], "first heartbeat")
+                        db.event("after heartbeat interval")
+                        self.assertEqual(db.task()["updated_at"], "next heartbeat")
+                    self.assertEqual(db.conn.execute("select count(*) from task_events").fetchone()[0], 0)
+
+                    db.conn.execute("update audit_settings set recording_enabled=true where id=1")
+                    db.conn.commit()
+                    db.event("enabled again")
+                    self.assertEqual(db.conn.execute("select message from task_events").fetchone()[0], "enabled again")
+                finally:
+                    db.close()
+
     def test_account_event_writes_queryable_context(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / "events.db"

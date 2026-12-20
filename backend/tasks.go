@@ -251,6 +251,9 @@ func (s *Server) appendAccountTaskEvent(taskID, email, module, action, message, 
 }
 
 func (s *Server) appendTaskEventWithContext(taskID, message, typ, level string, detail map[string]any, ctx TaskEventContext) TaskEvent {
+	if !s.logRecordingEnabled() {
+		return TaskEvent{}
+	}
 	if typ == "" {
 		typ = "log"
 	}

@@ -36,11 +36,12 @@ type AuditLog struct {
 func (AuditLog) TableName() string { return "audit_logs" }
 
 type AuditSetting struct {
-	ID            uint      `gorm:"primaryKey" json:"id"`
-	RetentionDays int       `gorm:"default:7" json:"retention_days"`
-	CleanupHour   int       `gorm:"default:3" json:"cleanup_hour"`
-	Enabled       bool      `gorm:"default:true" json:"enabled"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID               uint      `gorm:"primaryKey" json:"id"`
+	RetentionDays    int       `gorm:"default:7" json:"retention_days"`
+	CleanupHour      int       `gorm:"default:3" json:"cleanup_hour"`
+	Enabled          bool      `gorm:"default:true" json:"enabled"`
+	RecordingEnabled bool      `gorm:"not null;default:true" json:"recording_enabled"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 func (AuditSetting) TableName() string { return "audit_settings" }

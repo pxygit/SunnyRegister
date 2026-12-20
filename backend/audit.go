@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -484,6 +485,9 @@ func truncateAuditText(value string, limit int) string {
 }
 
 func (s *Server) recordAudit(item AuditLog) {
+	if !s.logRecordingEnabled() {
+		return
+	}
 	if item.OccurredAt.IsZero() {
 		item.OccurredAt = time.Now()
 	}
@@ -659,28 +663,60 @@ func (s *Server) handleAuditStats(w http.ResponseWriter) {
 }
 
 func (s *Server) auditSettings() AuditSetting {
-	setting := AuditSetting{ID: 1, RetentionDays: 7, CleanupHour: 3, Enabled: true}
-	if err := s.db.First(&setting, 1).Error; err != nil {
-		s.db.Create(&setting)
-	}
+	setting := AuditSetting{ID: 1, RetentionDays: 7, CleanupHour: 3, Enabled: true, RecordingEnabled: true}
+	s.db.Find(&setting, 1)
 	return setting
 }
 
+func (s *Server) logRecordingEnabled() bool {
+	var setting AuditSetting
+	result := s.db.Select("recording_enabled").Find(&setting, 1)
+	return result.Error == nil && (result.RowsAffected == 0 || setting.RecordingEnabled)
+}
+
 func (s *Server) updateAuditSettings(w http.ResponseWriter, r *http.Request) {
-	body, _ := parseBody(r)
-	days := intValue(body["retention_days"], 7)
-	allowed := map[int]bool{1: true, 3: true, 7: true, 14: true, 30: true}
-	if !allowed[days] {
-		writeError(w, http.StatusBadRequest, "retention_days must be one of 1,3,7,14,30")
+	body, err := parseBody(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid log settings")
 		return
 	}
 	setting := s.auditSettings()
-	setting.RetentionDays = days
-	if value, ok := body["enabled"]; ok {
-		setting.Enabled = boolValue(value, true)
+	updates := map[string]any{"updated_at": time.Now()}
+	if value, ok := body["retention_days"]; ok {
+		days := intValue(value, 0)
+		switch days {
+		case 1, 3, 7, 14, 30:
+			updates["retention_days"] = days
+		default:
+			writeError(w, http.StatusBadRequest, "retention_days must be one of 1,3,7,14,30")
+			return
+		}
 	}
-	s.db.Save(&setting)
-	writeJSON(w, 200, setting)
+	if value, ok := body["enabled"]; ok {
+		updates["enabled"] = boolValue(value, true)
+	}
+	if value, ok := body["recording_enabled"]; ok {
+		recordingEnabled, valid := value.(bool)
+		if !valid {
+			writeError(w, http.StatusBadRequest, "recording_enabled must be a boolean")
+			return
+		}
+		updates["recording_enabled"] = recordingEnabled
+	}
+	values := map[string]any{
+		"id": setting.ID, "retention_days": setting.RetentionDays, "cleanup_hour": setting.CleanupHour,
+		"enabled": setting.Enabled, "recording_enabled": setting.RecordingEnabled,
+	}
+	for field, value := range updates {
+		values[field] = value
+	}
+	if err := s.db.WithContext(r.Context()).Model(&AuditSetting{}).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.Assignments(updates),
+	}).Create(values).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save log settings")
+		return
+	}
+	writeJSON(w, 200, s.auditSettings())
 }
 
 func uintsFromAny(value any) []uint {
