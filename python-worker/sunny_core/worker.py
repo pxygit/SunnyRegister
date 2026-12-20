@@ -30,6 +30,7 @@ from .login_secret import setup_login_secret, setup_login_secret_protocol
 from .proxy import build_proxy, proxy_target_tls_check, redact_proxy_url
 from .proxy_scheduler import ProxyLease, TaskProxyScheduler
 from .smsbower import SMSBowerClient
+from .tigersms import TigerSMSClient
 from .smspool import SMSPOOL_CODE_TIMEOUT_SECONDS, SMSPoolClient
 from .rebind import rebind_one
 
@@ -721,7 +722,11 @@ def _sms_country_metadata(db: SunnyDB, option: dict[str, Any] | None, country: s
 
 def _smsbower_provider(db: SunnyDB, email: str, proxy_url: str = "", country_override: str = "", provider_key: str = "smsbower"):
     active: dict[str, Any] = {}
-    provider_name = "HeroSMS" if provider_key == "herosms" else "SMSBower"
+    provider_name, client_type = {
+        "herosms": ("HeroSMS", HeroSMSClient),
+        "smsbower": ("SMSBower", SMSBowerClient),
+        "tigersms": ("Tiger SMS", TigerSMSClient),
+    }[provider_key]
     proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
     phone_cfg = db.get_config("phone")
     country_value = str(country_override or phone_cfg.get(f"{provider_key}_default_country") or "187").strip()
@@ -735,7 +740,7 @@ def _smsbower_provider(db: SunnyDB, email: str, proxy_url: str = "", country_ove
         f"{provider_key}_default_service": str((service_option or {}).get("value") or service_value),
     }
     country_metadata = _sms_country_metadata(db, country_option, resolved_country)
-    client = (HeroSMSClient if provider_key == "herosms" else SMSBowerClient)(phone_cfg, proxies=proxies)
+    client = client_type(phone_cfg, proxies=proxies)
 
     def provider(action: str, _email: str, payload: Any = None):
         nonlocal active
@@ -969,6 +974,10 @@ def _herosms_provider(db: SunnyDB, email: str, proxy_url: str = "", country_over
     return _smsbower_provider(db, email, proxy_url, country_override, provider_key="herosms")
 
 
+def _tigersms_provider(db: SunnyDB, email: str, proxy_url: str = "", country_override: str = ""):
+    return _smsbower_provider(db, email, proxy_url, country_override, provider_key="tigersms")
+
+
 def _combined_phone_provider(db: SunnyDB, email: str, proxy_url: str = "", execution_mode: str = "protocol"):
     background_us_only = str(execution_mode or "").strip().lower() == "background"
     candidates: list[tuple[str, Any]] = []
@@ -976,6 +985,8 @@ def _combined_phone_provider(db: SunnyDB, email: str, proxy_url: str = "", execu
         candidates.append(("LubanSMS", lambda: _luban_provider(db, email, proxy_url)))
     if _provider_is_available(db, "smsbower"):
         candidates.append(("SMSBower", lambda: _smsbower_provider(db, email, proxy_url, "187" if background_us_only else "")))
+    if _provider_is_available(db, "tigersms"):
+        candidates.append(("Tiger SMS", lambda: _tigersms_provider(db, email, proxy_url, "187" if background_us_only else "")))
     if _provider_is_available(db, "smspool"):
         candidates.append(("SMSPool", lambda: _smspool_provider(db, email, proxy_url, "1" if background_us_only else "")))
     if _provider_is_available(db, "herosms"):
@@ -1819,8 +1830,8 @@ def _run_one_impl(
     if wants_rt:
         sms_cfg = db.get_config("phone")
         db.event(
-            f"[{email}] [接码] 接码资源检查：自建号池可用 {db.usable_phone_count()} 个，LubanSMS={'启用' if _provider_is_available(db, 'luban') else '不可用'}，SMSBower={'启用' if _provider_is_available(db, 'smsbower') else '不可用'}，SMSPool={'启用' if _provider_is_available(db, 'smspool') else '不可用'}，HeroSMS={'启用' if _provider_is_available(db, 'herosms') else '不可用'}",
-            detail={"email": email, "scope": "selected", "sms_provider": "resource_check", "phone_config": {"pool_enabled": sms_cfg.get("pool_enabled"), "luban_enabled": sms_cfg.get("luban_enabled"), "smsbower_enabled": sms_cfg.get("smsbower_enabled"), "smspool_enabled": sms_cfg.get("smspool_enabled"), "herosms_enabled": sms_cfg.get("herosms_enabled")}},
+            f"[{email}] [接码] 接码资源检查：自建号池可用 {db.usable_phone_count()} 个，LubanSMS={'启用' if _provider_is_available(db, 'luban') else '不可用'}，SMSBower={'启用' if _provider_is_available(db, 'smsbower') else '不可用'}，SMSPool={'启用' if _provider_is_available(db, 'smspool') else '不可用'}，Tiger SMS={'启用' if _provider_is_available(db, 'tigersms') else '不可用'}，HeroSMS={'启用' if _provider_is_available(db, 'herosms') else '不可用'}",
+            detail={"email": email, "scope": "selected", "sms_provider": "resource_check", "phone_config": {"pool_enabled": sms_cfg.get("pool_enabled"), "luban_enabled": sms_cfg.get("luban_enabled"), "smsbower_enabled": sms_cfg.get("smsbower_enabled"), "smspool_enabled": sms_cfg.get("smspool_enabled"), "herosms_enabled": sms_cfg.get("herosms_enabled"), "tigersms_enabled": sms_cfg.get("tigersms_enabled")}},
         )
         if account.openai_rt:
             require_refresh_token = True
@@ -1837,7 +1848,7 @@ def _run_one_impl(
                 detail={"email": email, "scope": "selected", "explicit_rt_acquire": True},
             )
         elif not account.openai_rt:
-            phone_skipped_reason = "无可用手机号：自建手机号池无可用号码，且 HeroSMS/SMSBower/SMSPool/LubanSMS 均未启用或未完成配置。本账号只执行 ChatGPT 注册/登录，不进行接码，也不会获取 Refresh Token。"
+            phone_skipped_reason = "无可用手机号：自建手机号池无可用号码，且 HeroSMS/SMSBower/Tiger SMS/SMSPool/LubanSMS 均未启用或未完成配置。本账号只执行 ChatGPT 注册/登录，不进行接码，也不会获取 Refresh Token。"
             db.event(f"[{email}] [接码] {phone_skipped_reason}", "warning", detail={"email": email, "scope": "selected"})
     elif stage == AGENT_IDENTITY_REVERSE_PROXY:
         db.event(

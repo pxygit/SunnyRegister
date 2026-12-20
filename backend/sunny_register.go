@@ -2528,6 +2528,12 @@ func defaultPhoneConfig() map[string]any {
 		"smspool_default_country":  "1",
 		"smspool_default_service":  "671",
 		"smspool_max_price":        0,
+		"tigersms_enabled":         false,
+		"tigersms_base_url":        tigerSMSAPIURL,
+		"tigersms_api_key":         "",
+		"tigersms_default_country": "187",
+		"tigersms_default_service": "dr",
+		"tigersms_max_price":       0,
 		"herosms_enabled":          false,
 		"herosms_base_url":         heroSMSAPIURL,
 		"herosms_api_key":          "",
@@ -2569,6 +2575,10 @@ func (s *Server) sunnyPhones(w http.ResponseWriter, r *http.Request, parts []str
 	}
 	if len(parts) == 2 && parts[0] == "smspool" && parts[1] == "check" && r.Method == http.MethodPost {
 		s.sunnyCheckSMSPool(w, r)
+		return
+	}
+	if len(parts) == 2 && parts[0] == "tigersms" && parts[1] == "check" && r.Method == http.MethodPost {
+		s.sunnyCheckSMSActivate(w, r, "tigersms", "Tiger SMS")
 		return
 	}
 	if len(parts) == 2 && parts[0] == "herosms" && parts[1] == "check" && r.Method == http.MethodPost {
@@ -2828,7 +2838,7 @@ func (s *Server) sunnySMSProviderOptions(w http.ResponseWriter, r *http.Request)
 		parent = ""
 	}
 	refresh := boolValue(firstText(body["refresh"], q.Get("refresh")), false)
-	if provider != "smsbower" && provider != "smspool" && provider != "herosms" && provider != "luban" {
+	if provider != "smsbower" && provider != "smspool" && provider != "herosms" && provider != "tigersms" && provider != "luban" {
 		writeError(w, 400, "invalid sms provider")
 		return
 	}
@@ -2941,6 +2951,8 @@ func (s *Server) sunnyFetchSMSProviderOptions(ctx context.Context, provider, kin
 	switch provider {
 	case "smsbower":
 		return fetchSMSBowerOptions(ctx, kind, parent, cfg)
+	case "tigersms":
+		return fetchSMSActivateOptions(ctx, provider, kind, parent, cfg)
 	case "smspool":
 		return fetchSMSPoolOptions(ctx, kind, parent, cfg)
 	case "herosms":
@@ -2963,6 +2975,7 @@ func (s *Server) sunnyWarmSMSProviderOptions() {
 	}{
 		{name: "smsbower", enabledKey: "smsbower_enabled", credentialKeys: []string{"smsbower_api_key"}, serviceKey: "smsbower_default_service"},
 		{name: "smspool", enabledKey: "smspool_enabled", credentialKeys: []string{"smspool_api_key"}, serviceKey: "smspool_default_service"},
+		{name: "tigersms", enabledKey: "tigersms_enabled", credentialKeys: []string{"tigersms_api_key"}, serviceKey: "tigersms_default_service"},
 		{name: "herosms", enabledKey: "herosms_enabled", credentialKeys: []string{"herosms_api_key"}, serviceKey: "herosms_default_service"},
 	}
 	for _, p := range providers {
@@ -5623,7 +5636,8 @@ func (s *Server) sunnyHasUsableSMSConfig() bool {
 	if boolValue(cfg["smspool_enabled"], false) && strings.TrimSpace(text(cfg["smspool_api_key"])) != "" {
 		return true
 	}
-	return boolValue(cfg["herosms_enabled"], false) && strings.TrimSpace(text(cfg["herosms_api_key"])) != ""
+	return (boolValue(cfg["herosms_enabled"], false) && strings.TrimSpace(text(cfg["herosms_api_key"])) != "") ||
+		(boolValue(cfg["tigersms_enabled"], false) && strings.TrimSpace(text(cfg["tigersms_api_key"])) != "")
 }
 
 func (s *Server) sunnyProxyStats() map[string]int64 {

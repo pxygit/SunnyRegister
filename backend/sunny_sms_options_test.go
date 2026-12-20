@@ -264,3 +264,121 @@ func TestSMSPoolAndSMSBowerCountriesFollowSelectedService(t *testing.T) {
 		t.Fatalf("SMSBower countries=%#v,err=%v", countries, err)
 	}
 }
+
+func TestTigerSMSCatalogAndBalanceUseConfiguredEndpoint(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/custom/handler_api.php" || r.URL.Query().Get("api_key") != "test-key" || r.URL.Query().Get("tenant") != "custom" {
+			t.Errorf("wrong Tiger endpoint or credentials: %s", r.URL)
+		}
+		switch r.URL.Query().Get("action") {
+		case "getServicesList":
+			writeJSON(w, 200, map[string]any{"status": "success", "services": []map[string]any{{"code": "dr", "name": "ChatGPT"}, {"code": "tg", "name": "Telegram"}}})
+		case "getCountries":
+			writeJSON(w, 200, []map[string]any{{"id": 187, "eng": "United States"}, {"id": 6, "eng": "Indonesia"}, {"id": 12, "eng": "United States virt"}})
+		case "getPrices":
+			if r.URL.Query().Get("service") != "dr" {
+				t.Error("missing selected service")
+			}
+			writeJSON(w, 200, map[string]any{
+				"187": map[string]any{"dr": map[string]any{"cost": "0.4", "count": 2}},
+				"6":   map[string]any{"dr": map[string]any{"cost": "0.1", "count": 0}},
+				"12":  map[string]any{"tg": map[string]any{"cost": "0.1", "count": 3}},
+			})
+		case "getBalance":
+			_, _ = w.Write([]byte("ACCESS_BALANCE:12.34"))
+		default:
+			t.Errorf("unexpected Tiger action")
+			w.WriteHeader(400)
+		}
+	}))
+	defer provider.Close()
+	s := newSunnySMSOptionsTestServer(t)
+	cfg := map[string]any{"tigersms_api_key": "test-key", "tigersms_base_url": provider.URL + "/custom/handler_api.php?tenant=custom"}
+	for _, kind := range []string{"services", "countries"} {
+		body, _ := json.Marshal(mergeConfig(cfg, map[string]any{"provider": "tigersms", "kind": kind, "service": "dr", "refresh": true}))
+		rec := httptest.NewRecorder()
+		s.sunnyPhones(rec, httptest.NewRequest(http.MethodPost, "/api/sunny/phones/provider-options", bytes.NewReader(body)), []string{"provider-options"})
+		var result struct {
+			Items []map[string]any `json:"items"`
+		}
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
+			t.Fatalf("Tiger %s response %d %s", kind, rec.Code, rec.Body.String())
+		}
+		if kind == "services" && len(result.Items) != 2 {
+			t.Fatalf("services=%#v", result.Items)
+		}
+		if kind == "countries" && (len(result.Items) != 1 || result.Items[0]["value"] != "187") {
+			t.Fatalf("countries=%#v", result.Items)
+		}
+	}
+	body, _ := json.Marshal(cfg)
+	rec := httptest.NewRecorder()
+	s.sunnyPhones(rec, httptest.NewRequest(http.MethodPost, "/api/sunny/phones/tigersms/check", bytes.NewReader(body)), []string{"tigersms", "check"})
+	if rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte("12.34")) {
+		t.Fatalf("balance %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTigerSMSDefaultsPersistenceAndReadiness(t *testing.T) {
+	s := newSunnySMSOptionsTestServer(t)
+	if err := s.db.AutoMigrate(&SunnyPhone{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultPhoneConfig()
+	if cfg["tigersms_base_url"] != tigerSMSAPIURL || cfg["tigersms_default_service"] != "dr" || cfg["tigersms_default_country"] != "187" || cfg["tigersms_max_price"] != 0 || cfg["tigersms_enabled"] != false {
+		t.Fatalf("invalid Tiger defaults %#v", cfg)
+	}
+	if s.sunnyHasUsableSMSConfig() {
+		t.Fatal("empty config considered usable")
+	}
+	for _, price := range []any{-1, 0, 0.5} {
+		body, _ := json.Marshal(map[string]any{"tigersms_enabled": true, "tigersms_api_key": "key", "tigersms_max_price": price})
+		rec := httptest.NewRecorder()
+		s.sunnyPhones(rec, httptest.NewRequest(http.MethodPut, "/api/sunny/phones/config", bytes.NewReader(body)), []string{"config"})
+		if rec.Code != 200 {
+			t.Fatalf("save config %d %s", rec.Code, rec.Body.String())
+		}
+		saved := s.sunnyGetConfig(sunnyCfgPhone, defaultPhoneConfig())
+		if text(saved["tigersms_max_price"]) != text(price) {
+			t.Fatalf("price not saved: %#v", saved)
+		}
+		if !s.sunnyHasUsableSMSConfig() {
+			t.Fatal("Tiger config not considered usable")
+		}
+	}
+	for _, price := range []any{-2, "NaN", "invalid"} {
+		cfg["tigersms_max_price"] = price
+		if validateSMSPrices(cfg) == nil {
+			t.Fatalf("accepted Tiger price %v", price)
+		}
+	}
+}
+
+func TestTigerSMSUpstreamErrorsFailOptionsAndBalance(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("BAD_KEY")) }))
+	defer provider.Close()
+	cfg := map[string]any{"tigersms_base_url": provider.URL, "tigersms_api_key": "key"}
+	if _, err := fetchSMSActivateOptions(t.Context(), "tigersms", "service", "", cfg); err == nil {
+		t.Fatal("accepted upstream catalog error")
+	}
+	s := newSunnySMSOptionsTestServer(t)
+	body, _ := json.Marshal(cfg)
+	rec := httptest.NewRecorder()
+	s.sunnyPhones(rec, httptest.NewRequest(http.MethodPost, "/api/sunny/phones/tigersms/check", bytes.NewReader(body)), []string{"tigersms", "check"})
+	if rec.Code != 400 {
+		t.Fatalf("accepted invalid balance %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTigerSMSJSONErrorDoesNotBecomeCatalogOptions(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"title": "BAD_SERVICE", "details": "invalid service"})
+	}))
+	defer provider.Close()
+	cfg := map[string]any{"tigersms_base_url": provider.URL, "tigersms_api_key": "key"}
+	for _, kind := range []string{"service", "country"} {
+		if _, err := fetchSMSActivateOptions(t.Context(), "tigersms", kind, "dr", cfg); err == nil {
+			t.Fatal("accepted Tiger JSON error")
+		}
+	}
+}

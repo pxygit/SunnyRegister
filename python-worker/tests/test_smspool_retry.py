@@ -100,6 +100,7 @@ def test_smspool_reuse_failure_then_limits_new_numbers_to_three() -> None:
 def test_combined_provider_keeps_smspool_until_its_retry_budget_is_exhausted() -> None:
     db = MagicMock()
     db.luban_available.return_value = False
+    db.tigersms_available.return_value = False
     db.herosms_available.return_value = False
     db.smsbower_available.return_value = False
     db.smspool_available.return_value = True
@@ -126,6 +127,7 @@ def test_background_combined_provider_temporarily_forces_us_country() -> None:
     db = MagicMock()
     db.smsbower_available.return_value = False
     db.smspool_available.return_value = True
+    db.tigersms_available.return_value = False
     db.herosms_available.return_value = False
     db.luban_available.return_value = False
     db.usable_phone_count.return_value = 0
@@ -143,6 +145,7 @@ def test_protocol_combined_provider_keeps_saved_provider_country() -> None:
     db = MagicMock()
     db.smsbower_available.return_value = False
     db.smspool_available.return_value = False
+    db.tigersms_available.return_value = False
     db.herosms_available.return_value = True
     db.luban_available.return_value = False
     db.usable_phone_count.return_value = 0
@@ -161,6 +164,7 @@ def test_background_combined_provider_releases_non_us_number() -> None:
     db = MagicMock()
     db.smsbower_available.return_value = False
     db.smspool_available.return_value = True
+    db.tigersms_available.return_value = False
     db.herosms_available.return_value = False
     db.luban_available.return_value = False
     db.usable_phone_count.return_value = 0

@@ -14,6 +14,7 @@ import (
 )
 
 const heroSMSAPIURL = "https://hero-sms.com/stubs/handler_api.php"
+const tigerSMSAPIURL = "https://api.tiger-sms.com/stubs/handler_api.php"
 
 func removeRetiredSMSConfig(cfg map[string]any) {
 	for key := range cfg {
@@ -24,7 +25,7 @@ func removeRetiredSMSConfig(cfg map[string]any) {
 }
 
 func validateSMSPrices(cfg map[string]any) error {
-	for _, provider := range []string{"herosms", "smsbower", "smspool"} {
+	for _, provider := range []string{"herosms", "smsbower", "tigersms", "smspool"} {
 		price, err := strconv.ParseFloat(text(cfg[provider+"_max_price"]), 64)
 		if err != nil || math.IsNaN(price) || math.IsInf(price, 0) || (price < 0 && price != -1) {
 			return fmt.Errorf("%s 最大价格必须为 -1、0 或正数", provider)
@@ -61,8 +62,8 @@ func smsProviderJSON(ctx context.Context, endpoint, authorization string) (any, 
 	if obj, ok := data.(map[string]any); ok {
 		status := strings.ToLower(text(obj["status"]))
 		success, hasSuccess := obj["success"]
-		if status == "error" || status == "false" || (hasSuccess && (text(success) == "false" || text(success) == "0")) {
-			return nil, fmt.Errorf("接码供应商请求失败：%s", firstText(obj["message"], obj["error"], obj["msg"], obj["details"]))
+		if text(obj["title"]) != "" || status == "error" || status == "false" || (hasSuccess && (text(success) == "false" || text(success) == "0")) {
+			return nil, fmt.Errorf("接码供应商请求失败：%s", firstText(obj["message"], obj["error"], obj["msg"], obj["details"], obj["title"]))
 		}
 	}
 	return data, nil
@@ -96,17 +97,21 @@ func smsActivateJSON(ctx context.Context, cfg map[string]any, provider string, p
 }
 
 func (s *Server) sunnyCheckHeroSMS(w http.ResponseWriter, r *http.Request) {
+	s.sunnyCheckSMSActivate(w, r, "herosms", "HeroSMS")
+}
+
+func (s *Server) sunnyCheckSMSActivate(w http.ResponseWriter, r *http.Request, provider, name string) {
 	body, err := parseBody(r)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
 	cfg := mergeConfig(s.sunnyGetConfig(sunnyCfgPhone, defaultPhoneConfig()), body)
-	if text(cfg["herosms_api_key"]) == "" {
-		writeError(w, 400, "HeroSMS API Key is required")
+	if text(cfg[provider+"_api_key"]) == "" {
+		writeError(w, 400, name+" API Key is required")
 		return
 	}
-	endpoint, err := smsActivateURL(cfg, "herosms", url.Values{"action": {"getBalance"}})
+	endpoint, err := smsActivateURL(cfg, provider, url.Values{"action": {"getBalance"}})
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -125,7 +130,7 @@ func (s *Server) sunnyCheckHeroSMS(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	value := strings.TrimSpace(string(raw))
 	if err != nil || resp.StatusCode != http.StatusOK || !strings.HasPrefix(value, "ACCESS_BALANCE:") {
-		writeError(w, 400, fmt.Sprintf("HeroSMS 余额查询失败（HTTP %d）：%s", resp.StatusCode, value))
+		writeError(w, 400, fmt.Sprintf("%s 余额查询失败（HTTP %d）：%s", name, resp.StatusCode, value))
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "balance": strings.TrimPrefix(value, "ACCESS_BALANCE:")})
@@ -189,17 +194,21 @@ func fetchHeroSMSOptions(ctx context.Context, kind, service string, cfg map[stri
 }
 
 func fetchSMSBowerOptions(ctx context.Context, kind, service string, cfg map[string]any) ([]map[string]any, error) {
-	if text(cfg["smsbower_api_key"]) == "" {
-		return nil, fmt.Errorf("SMSBower API Key is required")
+	return fetchSMSActivateOptions(ctx, "smsbower", kind, service, cfg)
+}
+
+func fetchSMSActivateOptions(ctx context.Context, provider, kind, service string, cfg map[string]any) ([]map[string]any, error) {
+	if text(cfg[provider+"_api_key"]) == "" {
+		return nil, fmt.Errorf("%s API Key is required", provider)
 	}
 	if kind == "service" {
-		data, err := smsActivateJSON(ctx, cfg, "smsbower", url.Values{"action": {"getServicesList"}, "lang": {"en"}})
+		data, err := smsActivateJSON(ctx, cfg, provider, url.Values{"action": {"getServicesList"}, "lang": {"en"}})
 		if err != nil {
 			return nil, err
 		}
 		return normalizeSMSProviderOptions(data, []string{"code", "id", "service"}, []string{"name", "label"}, kind), nil
 	}
-	data, err := smsActivateJSON(ctx, cfg, "smsbower", url.Values{"action": {"getCountries"}})
+	data, err := smsActivateJSON(ctx, cfg, provider, url.Values{"action": {"getCountries"}})
 	if err != nil {
 		return nil, err
 	}
@@ -207,13 +216,13 @@ func fetchSMSBowerOptions(ctx context.Context, kind, service string, cfg map[str
 	if service == "" {
 		return countries, nil
 	}
-	data, err = smsActivateJSON(ctx, cfg, "smsbower", url.Values{"action": {"getPrices"}, "service": {service}})
+	data, err = smsActivateJSON(ctx, cfg, provider, url.Values{"action": {"getPrices"}, "service": {service}})
 	if err != nil {
 		return nil, err
 	}
 	prices, ok := data.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("SMSBower 报价格式无效")
+		return nil, fmt.Errorf("%s 报价格式无效", provider)
 	}
 	available := []map[string]any{}
 	for _, country := range countries {

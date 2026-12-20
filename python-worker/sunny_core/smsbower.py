@@ -93,14 +93,16 @@ class SMSBowerClient:
         price = _as_float(offer.get("cost"), -1)
         return [price] if int(offer.get("count") or 0) > 0 and price >= 0 and math.isfinite(price) else []
 
+    def _price_parameters(self) -> dict[str, Any]:
+        if self.max_price == -1:
+            return {}
+        prices = [price for price in self._available_prices() if math.isfinite(price) and price >= 0 and (self.max_price == 0 or price <= self.max_price)]
+        if not prices:
+            raise RuntimeError(f"{self.provider_name} 所选国家和服务暂无符合价格限制的号码")
+        return {"maxPrice": min(prices), "fixedPrice": "true"}
+
     def get_number(self) -> SMSBowerActivation:
-        params: dict[str, Any] = {"service": self.service, "country": self.country}
-        if self.max_price != -1:
-            prices = [price for price in self._available_prices() if math.isfinite(price) and price >= 0 and (self.max_price == 0 or price <= self.max_price)]
-            if not prices:
-                raise RuntimeError(f"{self.provider_name} 所选国家和服务暂无符合价格限制的号码")
-            params["maxPrice"] = min(prices)
-            params["fixedPrice"] = "true"
+        params: dict[str, Any] = {"service": self.service, "country": self.country, **self._price_parameters()}
         raw = self._request("getNumber", timeout=45, **params)
         if raw.startswith("ACCESS_NUMBER:"):
             parts = raw.split(":")

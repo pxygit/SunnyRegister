@@ -1915,10 +1915,11 @@ function AutoRegisterModal({ t, busy, selectedEmails, selectedNeedPhone, concurr
   const poolPhoneReady = phoneCfg.pool_enabled !== false && usablePhones > 0;
   const smsbowerReady = phoneCfg.smsbower_enabled === true && !!String(phoneCfg.smsbower_api_key || "").trim();
   const smspoolReady = phoneCfg.smspool_enabled === true && !!String(phoneCfg.smspool_api_key || "").trim();
+  const tigersmsReady = phoneCfg.tigersms_enabled === true && !!String(phoneCfg.tigersms_api_key || "").trim();
   const herosmsReady = phoneCfg.herosms_enabled === true && !!String(phoneCfg.herosms_api_key || "").trim();
   const lubanReady = phoneCfg.luban_enabled === true && !!String(phoneCfg.luban_api_key || "").trim()
     && !!String(phoneCfg.luban_service_id || phoneCfg.luban_default_service || "").trim();
-  const phoneResourceReady = !selectedNeedPhone || poolPhoneReady || herosmsReady || smsbowerReady || smspoolReady || lubanReady;
+  const phoneResourceReady = !selectedNeedPhone || poolPhoneReady || herosmsReady || smsbowerReady || tigersmsReady || smspoolReady || lubanReady;
   const sub2apiReady = reverseCfg.enabled !== false && !!String(reverseCfg.base_url || "").trim() && !!String(reverseCfg.admin_token || "").trim() && Array.isArray(reverseCfg.group_ids) && reverseCfg.group_ids.length > 0;
   const mailboxPoolReady = mailboxCfg.pool_enabled !== false && selectedEmails.length > 0;
   const remailReady = remailCfg.enabled === true && (remailCfg.api_key_configured === true || !!String(remailCfg.api_key || "").trim()) && Number(remailCfg.project_id || 0) > 0;
@@ -1930,7 +1931,7 @@ function AutoRegisterModal({ t, busy, selectedEmails, selectedNeedPhone, concurr
   const registerOnlyDisabled = !identityValid;
   const stageValid = identityValid && (stage !== CODEX_PHONE_BIND || phoneResourceReady);
   const startDisabled = busy || !identityValid || !modeValid || !stageValid;
-  const phoneHint = t.linkedPhoneConfig + " · " + (!selectedNeedPhone ? t.existingRTReady : poolPhoneReady ? template(t.usablePhones, { count: usablePhones }) : smsbowerReady ? t.smsbowerReady : smspoolReady ? t.smspoolReady : herosmsReady ? "HeroSMS" : lubanReady ? "LubanSMS" : t.resourceMissing);
+  const phoneHint = t.linkedPhoneConfig + " · " + (!selectedNeedPhone ? t.existingRTReady : poolPhoneReady ? template(t.usablePhones, { count: usablePhones }) : smsbowerReady ? t.smsbowerReady : tigersmsReady ? "Tiger SMS" : smspoolReady ? t.smspoolReady : herosmsReady ? "HeroSMS" : lubanReady ? "LubanSMS" : t.resourceMissing);
   const reverseHint = t.linkedReverseConfig + " · " + (sub2apiReady ? t.sub2apiReady : t.sub2apiMissing);
   const codexDisabled = !identityValid || !phoneResourceReady;
   const importDisabled = !identityValid;
@@ -2794,10 +2795,11 @@ function ProviderOptionSelect({ value, onChange, options, placeholder, searchPla
   return <SelectBox searchable searchPlaceholder={searchPlaceholder} noResultsLabel={noResultsLabel} className={className} value={value || ""} placeholder={currentLabel} onChange={(v)=>onChange(String(v))} options={normalized} />;
 }
 
-type SMSProviderKey = "herosms" | "smsbower" | "smspool" | "luban";
+type SMSProviderKey = "herosms" | "smsbower" | "tigersms" | "smspool" | "luban";
 const SMS_PROVIDERS = [
   { key: "herosms", name: "HeroSMS", baseURL: "https://hero-sms.com/stubs/handler_api.php", service: "dr", country: "187" },
   { key: "smsbower", name: "SMSBower", baseURL: "https://smsbower.page/stubs/handler_api.php", service: "dr", country: "187" },
+  { key: "tigersms", name: "Tiger SMS", baseURL: "https://api.tiger-sms.com/stubs/handler_api.php", service: "dr", country: "187" },
   { key: "smspool", name: "SMSPool", baseURL: "https://api.smspool.net", service: "671", country: "1" },
   { key: "luban", name: "LubanSMS", baseURL: "https://lubansms.com/v2/api/", service: "OpenAI", country: "USA" },
 ] as const;

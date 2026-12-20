@@ -1066,6 +1066,10 @@ class SunnyDB:
         phone_cfg = self.get_config("phone")
         return bool(phone_cfg.get("smspool_enabled") and str(phone_cfg.get("smspool_api_key") or "").strip())
 
+    def tigersms_available(self) -> bool:
+        cfg = self.get_config("phone")
+        return bool(cfg.get("tigersms_enabled") and str(cfg.get("tigersms_api_key") or "").strip())
+
     def herosms_available(self) -> bool:
         cfg = self.get_config("phone")
         return bool(cfg.get("herosms_enabled") and str(cfg.get("herosms_api_key") or "").strip())
