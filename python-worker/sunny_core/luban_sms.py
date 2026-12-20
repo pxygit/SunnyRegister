@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -32,10 +33,12 @@ class LubanSMSClient:
         self.base_url = str(config.get("luban_base_url") or LUBAN_DEFAULT_BASE_URL).strip().rstrip("/")
         self.api_key = str(config.get("luban_api_key") or "").strip()
         self.service_id = str(config.get("luban_service_id") or "").strip()
+        self.service = str(config.get("luban_default_service") or "OpenAI").strip()
+        self.country = str(config.get("luban_default_country") or "USA").strip()
         self.proxies = proxies or None
         if not self.api_key:
             raise LubanSMSError("LubanSMS API Key 未配置", terminal=True)
-        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", self.service_id):
+        if self.service_id and not re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", self.service_id):
             raise LubanSMSError("LubanSMS 供应商编号无效", terminal=True)
 
     def _request(self, endpoint: str, **params: Any) -> dict[str, Any]:
@@ -69,8 +72,34 @@ class LubanSMSClient:
         except (TypeError, ValueError):
             return -1
 
+    def _lowest_service_id(self) -> str:
+        offers: dict[str, float] = {}
+        page = 1
+        while True:
+            payload = self._request("List", country=self.country, service=self.service, language="en", page=page)
+            if self._code(payload) != 0 or not isinstance(payload.get("msg"), list):
+                raise self._error(payload, "LubanSMS 获取服务报价失败")
+            rows = payload["msg"]
+            if not rows:
+                break
+            before = len(offers)
+            for row in rows:
+                try:
+                    price = float(row["cost"])
+                except (TypeError, ValueError, KeyError):
+                    continue
+                if math.isfinite(price) and price >= 0 and row.get("service_id"):
+                    offers[str(row["service_id"])] = price
+            if len(offers) == before:
+                raise LubanSMSError("LubanSMS 报价分页未前进")
+            page += 1
+        if not offers:
+            raise LubanSMSError("LubanSMS 所选国家和服务暂无可用报价")
+        return min(offers, key=offers.__getitem__)
+
     def get_number(self) -> LubanActivation:
-        payload = self._request("getNumber", service_id=self.service_id)
+        service_id = self.service_id or self._lowest_service_id()
+        payload = self._request("getNumber", service_id=service_id)
         if self._code(payload) != 0 or not payload.get("number") or not payload.get("request_id"):
             raise self._error(payload, "LubanSMS 获取手机号失败")
         number = re.sub(r"[\s()-]", "", str(payload["number"]))

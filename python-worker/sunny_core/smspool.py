@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import re
+import math
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -65,10 +66,12 @@ class SMSPoolClient:
         self.country = _clean(config.get("smspool_default_country"), "1")
         self.service = _clean(config.get("smspool_default_service"), "671")
         self.pool = _clean(config.get("smspool_pool") or config.get("smspool_default_pool"), "")
-        self.max_price = _as_float(config.get("smspool_max_price"), -1)
+        self.max_price = _as_float(config.get("smspool_max_price"), 0)
         self.proxies = proxies or None
         if not self.api_key:
             raise RuntimeError("SMSPool API Key 未配置")
+        if not math.isfinite(self.max_price) or (self.max_price < 0 and self.max_price != -1):
+            raise ValueError("SMSPool 最大价格必须为 -1、0 或正数")
 
     def _post(self, path: str, data: dict[str, Any], timeout: int = 30) -> dict[str, Any]:
         payload = {"key": self.api_key, **{k: v for k, v in data.items() if v is not None and v != ""}}
@@ -133,6 +136,32 @@ class SMSPoolClient:
             )
         return max(candidates, key=lambda item: item.id) if candidates else None
 
+    def _lowest_priced_pool(self) -> tuple[str, float]:
+        response = requests.get(
+            self.base_url + "/request/pricing",
+            params={"service": self.service, "country": self.country},
+            headers={"Accept": "application/json", "Authorization": f"Bearer {self.api_key}"},
+            timeout=30,
+            proxies=self.proxies,
+        )
+        if response.status_code >= 400:
+            raise RuntimeError(f"SMSPool 报价请求失败：HTTP {response.status_code}")
+        rows = response.json()
+        if not isinstance(rows, list):
+            raise RuntimeError("SMSPool 报价返回格式无效")
+        candidates = []
+        for row in rows:
+            price = _as_float(row.get("price"))
+            if (str(row.get("service")) == self.service
+                and str(row.get("country")) == self.country
+                and (not self.pool or str(row.get("pool")) == self.pool)
+                and math.isfinite(price) and price >= 0
+                and (self.max_price <= 0 or price <= self.max_price)):
+                candidates.append((str(row["pool"]), price))
+        if not candidates:
+            raise RuntimeError("SMSPool 所选国家和服务暂无符合价格限制的号码")
+        return min(candidates, key=lambda item: item[1])
+
     def get_number(self, preferred_number: str = "") -> SMSPoolActivation:
         data: dict[str, Any] = {
             "country": self.country,
@@ -141,10 +170,10 @@ class SMSPoolClient:
             "activation_type": "SMS",
             "create_token": "0",
         }
-        if self.pool:
-            data["pool"] = self.pool
-        if self.max_price > 0:
-            data["max_price"] = f"{self.max_price:.4f}"
+        pool, lowest_price = self._lowest_priced_pool()
+        data["pool"] = pool
+        if self.max_price != -1:
+            data["max_price"] = f"{lowest_price:.4f}"
         if preferred_number:
             data["phonenumber"] = preferred_number.lstrip("+")
         body = self._post("/purchase/sms", data, timeout=45)

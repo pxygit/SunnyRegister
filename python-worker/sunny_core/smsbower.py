@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
+import math
 import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
@@ -47,23 +50,35 @@ class SMSBowerClient:
     setStatus -> ACCESS_READY / ACCESS_CANCEL / ACCESS_ACTIVATION
     """
 
+    provider = "smsbower"
+    provider_name = "SMSBower"
+    default_base_url = SMSBOWER_DEFAULT_BASE_URL
+
     def __init__(self, config: dict[str, Any], proxies: dict[str, str] | None = None):
-        self.base_url = _clean(config.get("smsbower_base_url"), SMSBOWER_DEFAULT_BASE_URL)
-        self.api_key = _clean(config.get("smsbower_api_key"))
-        self.service = _clean(config.get("smsbower_default_service") or config.get("sms_service"), SMSBOWER_DEFAULT_SERVICE)
-        self.country = _clean(config.get("smsbower_default_country") or config.get("sms_country"), SMSBOWER_DEFAULT_COUNTRY)
-        self.max_price = _as_float(config.get("smsbower_max_price"), -1)
+        self.base_url = _clean(config.get(f"{self.provider}_base_url"), self.default_base_url)
+        parts = urlsplit(self.base_url)
+        if parts.scheme not in {"http", "https"} or not parts.netloc:
+            raise ValueError(f"{self.provider_name} 接口地址无效")
+        if parts.path in {"", "/"}:
+            self.base_url = urlunsplit((parts.scheme, parts.netloc, "/stubs/handler_api.php", parts.query, ""))
+        self.api_key = _clean(config.get(f"{self.provider}_api_key"))
+        self.service = _clean(config.get(f"{self.provider}_default_service") or config.get("sms_service"), SMSBOWER_DEFAULT_SERVICE)
+        self.country = _clean(config.get(f"{self.provider}_default_country") or config.get("sms_country"), SMSBOWER_DEFAULT_COUNTRY)
+        self.max_price = _as_float(config.get(f"{self.provider}_max_price"), 0)
         self.proxies = proxies or None
         if not self.api_key:
-            raise RuntimeError("SMSBower API Key 未配置")
+            raise RuntimeError(f"{self.provider_name} API Key 未配置")
+        if not math.isfinite(self.max_price) or (self.max_price < 0 and self.max_price != -1):
+            raise ValueError(f"{self.provider_name} 最大价格必须为 -1、0 或正数")
 
     def _request(self, action: str, timeout: int = 30, **params: Any) -> str:
         payload = {"api_key": self.api_key, "action": action, **{k: v for k, v in params.items() if v is not None and v != ""}}
         resp = requests.get(self.base_url, params=payload, timeout=timeout, proxies=self.proxies)
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise RuntimeError(f"{self.provider_name} HTTP {resp.status_code}: {resp.text[:300]}")
         text = resp.text.strip()
         if not text:
-            raise RuntimeError("SMSBower 返回为空")
+            raise RuntimeError(f"{self.provider_name} 返回为空")
         return text
 
     def balance(self) -> str:
@@ -72,10 +87,20 @@ class SMSBowerClient:
             return raw.split(":", 1)[1]
         raise RuntimeError(raw)
 
+    def _available_prices(self) -> list[float]:
+        data = json.loads(self._request("getPrices", service=self.service, country=self.country))
+        offer = data.get(self.country, {}).get(self.service, {})
+        price = _as_float(offer.get("cost"), -1)
+        return [price] if int(offer.get("count") or 0) > 0 and price >= 0 and math.isfinite(price) else []
+
     def get_number(self) -> SMSBowerActivation:
         params: dict[str, Any] = {"service": self.service, "country": self.country}
-        if self.max_price >= 0:
-            params["maxPrice"] = self.max_price
+        if self.max_price != -1:
+            prices = [price for price in self._available_prices() if math.isfinite(price) and price >= 0 and (self.max_price == 0 or price <= self.max_price)]
+            if not prices:
+                raise RuntimeError(f"{self.provider_name} 所选国家和服务暂无符合价格限制的号码")
+            params["maxPrice"] = min(prices)
+            params["fixedPrice"] = "true"
         raw = self._request("getNumber", timeout=45, **params)
         if raw.startswith("ACCESS_NUMBER:"):
             parts = raw.split(":")
@@ -84,7 +109,10 @@ class SMSBowerClient:
         raise RuntimeError(raw)
 
     def set_status(self, activation_id: str, status: int) -> str:
-        return self._request("setStatus", id=activation_id, status=status)
+        raw = self._request("setStatus", id=activation_id, status=status)
+        if not raw.startswith("ACCESS_"):
+            raise RuntimeError(raw)
+        return raw
 
     def finish(self, activation_id: str) -> None:
         if activation_id:
@@ -104,11 +132,11 @@ class SMSBowerClient:
                 code = raw.split(":", 1)[1].strip()
                 if code:
                     if log:
-                        log(f"SMSBower received a {len(code)}-digit code (redacted)")
+                        log(f"{self.provider_name} received a {len(code)}-digit code (redacted)")
                     return code
             if raw in {"STATUS_WAIT_CODE", "STATUS_WAIT_RETRY", "STATUS_WAIT_RESEND"}:
                 if log:
-                    log("SMSBower waiting for code")
+                    log(f"{self.provider_name} waiting for code")
                 time.sleep(5)
                 continue
             # Some providers append text around the code; keep a defensive extractor.
@@ -118,4 +146,4 @@ class SMSBowerClient:
             if raw in {"STATUS_CANCEL", "NO_ACTIVATION", "BAD_KEY", "ERROR_SQL"}:
                 raise RuntimeError(raw)
             time.sleep(5)
-        raise TimeoutError(f"SMSBower code timeout: {last_status or 'no status'}")
+        raise TimeoutError(f"{self.provider_name} code timeout: {last_status or 'no status'}")

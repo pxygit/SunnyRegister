@@ -367,7 +367,6 @@ func TestSunnyLubanSMSConfigValidation(t *testing.T) {
 	s := newSunnySMSOptionsTestServer(t)
 	for _, body := range []string{
 		`{"luban_api_key":"","luban_service_id":"openai"}`,
-		`{"luban_api_key":"key","luban_service_id":"invalid service"}`,
 	} {
 		recorder := httptest.NewRecorder()
 		s.sunnyCheckLubanSMS(recorder, httptest.NewRequest(http.MethodPost, "/sunny/phones/luban/check", strings.NewReader(body)))

@@ -843,7 +843,6 @@ const zh: AnyObj = new Proxy(Object.assign({
   lubanProvider: "LubanSMS 接码供应商", lubanDesc: "通过供应商编号从 LubanSMS 获取一次性手机号并自动轮询验证码。", lubanSwitch: "启用 LubanSMS", lubanApiKey: "API Key", lubanServiceId: "供应商编号", lubanBaseURL: "接口地址", lubanCheck: "检测连接", lubanChecked: "LubanSMS 连接正常", lubanSaved: "LubanSMS 配置已保存",
   smsbowerProvider: "SMSBower 接码供应商", smsbowerDesc: "当自建手机号池不可用或无可用号码时，注册机会使用 SMSBower API 自动获取一次性手机号。", smsbowerSwitch: "启用 SMSBower", smsbowerReady: "SMSBower 已配置", smsbowerApiKey: "API Key", smsbowerCountry: "默认国家", smsbowerService: "默认服务", smsbowerMaxPrice: "最大价格", smsbowerBaseURL: "接口地址", smsbowerCheck: "检测余额", smsbowerBalance: "余额：{balance}", smsbowerSaved: "SMSBower 配置已保存",
   smspoolProvider: "SMSPool 接码供应商", smspoolDesc: "SMSPool 临时号码平台，可在自建手机号池和 SMSBower 不可用时自动购买一次性接码号码。", smspoolSwitch: "启用 SMSPool", smspoolReady: "SMSPool 已配置", smspoolApiKey: "API Key", smspoolCountry: "默认国家", smspoolService: "默认服务", refreshProviderOptions: "获取列表", providerOptionSearch: "搜索 ID、代码或名称...", providerOptionNoResults: "没有匹配的选项", smspoolMaxPrice: "最大价格", smspoolBaseURL: "接口地址", smspoolCheck: "检测余额", smspoolBalance: "余额：{balance}", smspoolSaved: "SMSPool 配置已保存",
-  firefoxProvider: "FireFox 接码供应商", firefoxDesc: "FireFox 临时号码平台。使用 API 密钥 Token 直接取号，每 5 秒轮询验证码，不可用号码将在 35 秒后自动释放。", firefoxSwitch: "启用 FireFox", firefoxReady: "FireFox 已配置", firefoxApiToken: "API 密钥 Token", firefoxCountry: "默认国家", firefoxService: "默认服务", firefoxMaxPrice: "单号最高价格", firefoxBaseURL: "接口地址", firefoxCheck: "检测余额", firefoxBalance: "余额：{balance}", firefoxSaved: "FireFox 配置已保存", firefoxMaxPriceRequired: "FireFox 单号最高价格必须大于 0",
   proxyTip: "管理出站代理用途。注册任务使用注册/登录代理；试用、Checkout 和支付方式检测使用账户检测代理。", proxyPool: "代理池", proxyEnabled: "启用", proxyDisabled: "停用", proxyAvailable: "失效", proxySearch: "搜索代理地址...", proxyCountry: "国家", proxyAllCountry: "全部国家", proxyAddress: "代理地址", proxyPurpose: "用途", proxyPurposeRegister: "注册/登录", proxyPurposeCommerce: "账户检测", proxyPurposeAll: "全部用途", proxyPurposeKeep: "留空保持原用途", proxyBatchCheck: "批量检测", proxyBatchDelete: "批量删除", proxyBatchEdit: "批量修改", proxyAdd: "新增代理", proxyEdit: "编辑代理", proxyCheckDone: "代理检测完成", proxyNoData: "暂无代理", proxyNoDataDesc: "请先新增代理地址，再对启用代理进行批量检测。", proxyStatusEnabled: "启用", proxyStatusDisabled: "停用", proxyStatusInvalid: "失效", proxyLastChecked: "上次检测", proxyLatency: "延迟", proxyCountryPlaceholder: "例如 US / HK / JP / Brazil", proxyCountryKeep: "留空保持各代理原国家不变", proxyAddressPlaceholder: "每行一个代理，例如 http://user:pass@host:port 或 socks5://host:port", proxyConfirmDelete: "确认删除该代理？此操作不可撤销。", proxyConfirmBatchDelete: "确认删除选中的代理？此操作不可撤销。", proxyTrafficSwitch: "注册流量代理", proxyTrafficOn: "代理开启", proxyTrafficOff: "代理关闭", proxyTrafficOnHint: "注册/登录请求走代理池", proxyTrafficOffHint: "使用服务器系统网络出口", proxySwitchSaved: "代理出口设置已更新", allTrafficProxyPool: "全流程使用代理池", allTrafficProxyPoolTip: "默认关闭：只有 ChatGPT 官方注册/登录使用代理池；邮箱读取、接码、试用和其他外部 API 由服务器直接访问。勾选后，整个注册任务统一使用代理池出口。",
   selected: "已选", selectedItems: "已选 {count} 项", selectAll: "全选", selectAllDone: "已选中当前筛选结果中的 {count} 条记录", clearSelection: "清除选择", globalLogs: "全局日志", selectedLogs: "当前邮箱日志", registrationTaskProgress: "注册任务进度", accountRegistrationProgress: "账户注册进度", clearLogs: "清除", logAll: "全部模块", logErrorsOnly: "只看异常", latest: "查询最近邮件", done: "操作完成", failed: "操作失败", batchProgress: "进度", batchSuccess: "成功", batchFailed: "失败", batchTrialProgress: "试用检测进度", batchCheckoutProgress: "Checkout进度", batchPaymentProgress: "支付探测进度", batchAddLSProgress: "添加LS进度", batchATRenewalProgress: "AT续期进度", batchATCheckProgress: "AT检测进度", batchHealthProgress: "测活进度", batchSubscriptionProgress: "订阅检测进度", batchRebindProgress: "换绑进度", batchReverseProxyProgress: "反代进度", file: "选择文件", status: "状态", prev: "上一页", next: "下一页", pageSize: "每页", pageInfo: "第 {page} / {pages} 页", pageRange: "显示 {from} 至 {to} 共 {total} 条结果", noLogs: "暂无日志", noRegistrationTask: "暂无注册任务", noAccountProgress: "暂无正在处理的邮箱账户", taskTotal: "任务总数", taskCompleted: "当前完成", completedAccounts: "已完成注册", pendingAccounts: "未完成注册", abnormalAccounts: "注册状态异常", currentStep: "当前步骤", total: "总计", yes: "是", no: "否", step: "步骤",
   progressSteps: { queued: "等待任务调度", initializing: "初始化邮箱任务", proxy_ready: "代理与出口准备完成", browser_started: "启动隔离浏览器", protocol_started: "建立纯协议注册会话", email_submitted: "提交注册邮箱", email_verified: "完成邮箱验证码验证", auth_completed: "完成注册或登录认证", registered: "保存 ChatGPT Session", phone_started: "分配手机号并开始接码", phone_code_received: "收到并提交手机验证码", phone_bound: "完成 Codex 接码绑定", reverse_importing: "正在导入反代平台", reverse_imported: "完成反代平台导入", agent_identity_importing: "正在创建 Agent Identity 并导入反代平台", agent_identity_imported: "完成 Agent Identity 反代导入", stage_incomplete: "目标阶段未完成", cancelled: "任务已由用户中断", failed: "注册流程异常" },
@@ -871,7 +870,7 @@ const en = Object.assign({
   domainMailboxTitle: "Self-hosted Domain Mailbox Pool", domainMailboxDesc: "Generate mailboxes across multiple domains through the CloudMail/CF Worker API and receive verification codes.", domainMailboxRegistration: "Use for account registration", domainMailboxRebinding: "Use for mailbox rebinding", domainMailboxApiURL: "CloudMail API URL", domainMailboxPickupURL: "Public Pickup API URL", domainMailboxToken: "PUBLIC_API_TOKEN", domainMailboxSitePassword: "CloudMail Site Password (PASSWORDS)", domainMailboxDomain: "Mailbox domains (one per line)", domainMailboxLength: "Local-part length", domainMailboxAutoAdd: "Create mailbox users automatically", domainMailboxSave: "Save Domain Mailbox Config", domainMailboxCheck: "Test Connection", domainMailboxGenerate: "Generate Test Mailbox", domainMailboxConfigured: "Domain mailbox is configured", domainMailboxNotConfigured: "Configure and enable the domain mailbox first", domainMailboxIdentity: "Domain Mailbox", domainMailboxIdentityDesc: "Generate mailboxes from the self-hosted domain pool and receive OTPs through its API",
   phoneTip: "Format: +phone----SMS URL. Cooldown 5 hours after success, max 3 successes.",
   lubanProvider: "LubanSMS Provider", lubanDesc: "Rent one-time phone numbers by LubanSMS service ID and poll verification codes automatically.", lubanSwitch: "Enable LubanSMS", lubanApiKey: "API Key", lubanServiceId: "Service ID", lubanBaseURL: "API URL", lubanCheck: "Check Connection", lubanChecked: "LubanSMS connection succeeded", lubanSaved: "LubanSMS config saved",
-  phonePool: "Self-managed Phone Pool", phonePoolGlobalSwitch: "Use Self-managed Phone Pool", importPhones: "Import Phones", phonePoolSwitchTip: "When disabled, SunnyRegister will not allocate numbers from this phone pool. You can switch to external SMS providers later.", phonePoolOn: "Usable for SMS", phonePoolOff: "Not used for SMS", phoneImportHelp: "One long-lived SMS record per line. The first character must be +, and the phone number and SMS URL must be separated with exactly four hyphens: ----.", phoneImportPlaceholder: "+12025550123----https://sms.example.com/messages?token=example", phoneImportInvalid: "Invalid phone import format", phoneSearch: "Search phone number...", phoneNumber: "Phone Number", smsLink: "SMS Link", usedCount: "Used Count", countFilter: "Count", allCount: "All Counts", lastUsedAt: "Last Used", phoneEdit: "Edit Phone", phoneStatusEnabled: "Enabled", phoneStatusDisabled: "Disabled", phoneConfirmDelete: "Delete this phone number? This cannot be undone.", phoneConfirmBatchDelete: "Delete selected phone numbers? This cannot be undone.", smsbowerProvider: "SMSBower Provider", smsbowerDesc: "When the self-managed phone pool is unavailable or empty, SunnyRegister can use SMSBower API to rent a one-time number automatically.", smsbowerSwitch: "Enable SMSBower", smsbowerReady: "SMSBower configured", smsbowerApiKey: "API Key", smsbowerCountry: "Default Country", smsbowerService: "Default Service", smsbowerMaxPrice: "Max Price", smsbowerBaseURL: "API URL", smsbowerCheck: "Check Balance", smsbowerBalance: "Balance: {balance}", smsbowerSaved: "SMSBower config saved", smspoolProvider: "SMSPool Provider", smspoolDesc: "SMSPool is a temporary-number provider used when the self-managed phone pool and SMSBower are unavailable.", smspoolSwitch: "Enable SMSPool", smspoolReady: "SMSPool configured", smspoolApiKey: "API Key", smspoolCountry: "Default Country", smspoolService: "Default Service", refreshProviderOptions: "Fetch options", providerOptionSearch: "Search by ID, code, or name...", providerOptionNoResults: "No matching options", smspoolMaxPrice: "Max Price", smspoolBaseURL: "API URL", smspoolCheck: "Check Balance", smspoolBalance: "Balance: {balance}", smspoolSaved: "SMSPool config saved", firefoxProvider: "FireFox Provider", firefoxDesc: "FireFox temporary-number provider using a direct API Token. It polls every 5 seconds and releases rejected numbers after 35 seconds.", firefoxSwitch: "Enable FireFox", firefoxReady: "FireFox configured", firefoxApiToken: "API Token", firefoxCountry: "Default Country", firefoxService: "Default Service", firefoxMaxPrice: "Maximum Unit Price", firefoxBaseURL: "API URL", firefoxCheck: "Check Balance", firefoxBalance: "Balance: {balance}", firefoxSaved: "FireFox config saved", firefoxMaxPriceRequired: "FireFox maximum unit price must be greater than 0",
+  phonePool: "Self-managed Phone Pool", phonePoolGlobalSwitch: "Use Self-managed Phone Pool", importPhones: "Import Phones", phonePoolSwitchTip: "When disabled, SunnyRegister will not allocate numbers from this phone pool. You can switch to external SMS providers later.", phonePoolOn: "Usable for SMS", phonePoolOff: "Not used for SMS", phoneImportHelp: "One long-lived SMS record per line. The first character must be +, and the phone number and SMS URL must be separated with exactly four hyphens: ----.", phoneImportPlaceholder: "+12025550123----https://sms.example.com/messages?token=example", phoneImportInvalid: "Invalid phone import format", phoneSearch: "Search phone number...", phoneNumber: "Phone Number", smsLink: "SMS Link", usedCount: "Used Count", countFilter: "Count", allCount: "All Counts", lastUsedAt: "Last Used", phoneEdit: "Edit Phone", phoneStatusEnabled: "Enabled", phoneStatusDisabled: "Disabled", phoneConfirmDelete: "Delete this phone number? This cannot be undone.", phoneConfirmBatchDelete: "Delete selected phone numbers? This cannot be undone.", smsbowerProvider: "SMSBower Provider", smsbowerDesc: "When the self-managed phone pool is unavailable or empty, SunnyRegister can use SMSBower API to rent a one-time number automatically.", smsbowerSwitch: "Enable SMSBower", smsbowerReady: "SMSBower configured", smsbowerApiKey: "API Key", smsbowerCountry: "Default Country", smsbowerService: "Default Service", smsbowerMaxPrice: "Max Price", smsbowerBaseURL: "API URL", smsbowerCheck: "Check Balance", smsbowerBalance: "Balance: {balance}", smsbowerSaved: "SMSBower config saved", smspoolProvider: "SMSPool Provider", smspoolDesc: "SMSPool is a temporary-number provider used when the self-managed phone pool and SMSBower are unavailable.", smspoolSwitch: "Enable SMSPool", smspoolReady: "SMSPool configured", smspoolApiKey: "API Key", smspoolCountry: "Default Country", smspoolService: "Default Service", refreshProviderOptions: "Fetch options", providerOptionSearch: "Search by ID, code, or name...", providerOptionNoResults: "No matching options", smspoolMaxPrice: "Max Price", smspoolBaseURL: "API URL", smspoolCheck: "Check Balance", smspoolBalance: "Balance: {balance}", smspoolSaved: "SMSPool config saved",
   proxyTip: "Manage outbound proxies by purpose. Registration uses register/login proxies; trial, Checkout and payment checks use account-check proxies.",
   proxyPool: "Proxy Pool", proxyEnabled: "Enabled", proxyAvailable: "Invalid", proxySearch: "Search proxy address...", proxyCountry: "Country", proxyAllCountry: "All Countries", proxyAddress: "Proxy Address", proxyPurpose: "Purpose", proxyPurposeRegister: "Register/Login", proxyPurposeCommerce: "Account Checks", proxyPurposeAll: "All Purposes", proxyPurposeKeep: "Leave blank to keep current purposes", proxyBatchCheck: "Batch Check", proxyBatchDelete: "Batch Delete", proxyBatchEdit: "Batch Edit", proxyAdd: "Add Proxy", proxyEdit: "Edit Proxy", proxyCheckDone: "Proxy check completed", proxyNoData: "No Proxies", proxyNoDataDesc: "Add proxy addresses first, then batch-check enabled proxies.", proxyStatusEnabled: "Enabled", proxyStatusDisabled: "Disabled", proxyStatusInvalid: "Invalid", proxyLastChecked: "Last Checked", proxyLatency: "Latency", proxyCountryPlaceholder: "e.g. US / HK / JP / Brazil", proxyCountryKeep: "Leave blank to keep each proxy's current country", proxyAddressPlaceholder: "One proxy per line, e.g. http://user:pass@host:port or socks5://host:port", proxyConfirmDelete: "Delete this proxy? This cannot be undone.", proxyConfirmBatchDelete: "Delete selected proxies? This cannot be undone.", proxyTrafficSwitch: "Register Traffic Proxy", proxyTrafficOn: "Proxy On", proxyTrafficOff: "Proxy Off", proxyTrafficOnHint: "Register/login requests use proxy pool", proxyTrafficOffHint: "Use server/system network", proxySwitchSaved: "Proxy outlet setting updated", allTrafficProxyPool: "Use proxy pool for all traffic", allTrafficProxyPoolTip: "Off by default: only ChatGPT registration/login uses the proxy pool; mail, SMS, trial checks and other external APIs use direct server egress. Turn this on to route the entire registration task through the proxy pool.",
   selected: "Selected", selectedItems: "{count} selected", selectAll: "Select All", selectAllDone: "Selected {count} records from the current filters", clearSelection: "Clear Selection", globalLogs: "Global Logs", selectedLogs: "Current Mailbox Logs", registrationTaskProgress: "Registration Progress", accountRegistrationProgress: "Account Progress", clearLogs: "Clear", logAll: "All Modules", logErrorsOnly: "Errors Only", latest: "Latest Mail", done: "Done", failed: "Failed", batchProgress: "Progress", batchSuccess: "Success", batchFailed: "Failed", batchTrialProgress: "Trial check progress", batchCheckoutProgress: "Checkout progress", batchPaymentProgress: "Payment probe progress", batchAddLSProgress: "Add LS progress", batchATRenewalProgress: "AT renewal progress", batchATCheckProgress: "AT check progress", batchHealthProgress: "Health check progress", batchSubscriptionProgress: "Subscription check progress", batchRebindProgress: "Rebind progress", batchReverseProxyProgress: "Reverse proxy progress", file: "Choose File", status: "Status", prev: "Prev", next: "Next", pageSize: "Per page", pageInfo: "Page {page} / {pages}", pageRange: "Showing {from} to {to} of {total} results", noLogs: "No logs", noRegistrationTask: "No registration task yet", noAccountProgress: "No mailbox account is being processed", taskTotal: "Task Total", taskCompleted: "Completed", completedAccounts: "Completed Accounts", pendingAccounts: "Pending Accounts", abnormalAccounts: "Abnormal Accounts", currentStep: "Current Step", total: "Total", yes: "Yes", no: "No", step: "STEP",
@@ -1916,12 +1915,10 @@ function AutoRegisterModal({ t, busy, selectedEmails, selectedNeedPhone, concurr
   const poolPhoneReady = phoneCfg.pool_enabled !== false && usablePhones > 0;
   const smsbowerReady = phoneCfg.smsbower_enabled === true && !!String(phoneCfg.smsbower_api_key || "").trim();
   const smspoolReady = phoneCfg.smspool_enabled === true && !!String(phoneCfg.smspool_api_key || "").trim();
-  const firefoxReady = phoneCfg.firefox_enabled === true
-    && !!String(phoneCfg.firefox_api_token || phoneCfg.firefox_password || "").trim()
-    && !!String(phoneCfg.firefox_default_country || "").trim()
-    && !!String(phoneCfg.firefox_default_service || "").trim()
-    && Number(phoneCfg.firefox_max_price || 0) > 0;
-  const phoneResourceReady = !selectedNeedPhone || poolPhoneReady || smsbowerReady || smspoolReady || firefoxReady;
+  const herosmsReady = phoneCfg.herosms_enabled === true && !!String(phoneCfg.herosms_api_key || "").trim();
+  const lubanReady = phoneCfg.luban_enabled === true && !!String(phoneCfg.luban_api_key || "").trim()
+    && !!String(phoneCfg.luban_service_id || phoneCfg.luban_default_service || "").trim();
+  const phoneResourceReady = !selectedNeedPhone || poolPhoneReady || herosmsReady || smsbowerReady || smspoolReady || lubanReady;
   const sub2apiReady = reverseCfg.enabled !== false && !!String(reverseCfg.base_url || "").trim() && !!String(reverseCfg.admin_token || "").trim() && Array.isArray(reverseCfg.group_ids) && reverseCfg.group_ids.length > 0;
   const mailboxPoolReady = mailboxCfg.pool_enabled !== false && selectedEmails.length > 0;
   const remailReady = remailCfg.enabled === true && (remailCfg.api_key_configured === true || !!String(remailCfg.api_key || "").trim()) && Number(remailCfg.project_id || 0) > 0;
@@ -1933,7 +1930,7 @@ function AutoRegisterModal({ t, busy, selectedEmails, selectedNeedPhone, concurr
   const registerOnlyDisabled = !identityValid;
   const stageValid = identityValid && (stage !== CODEX_PHONE_BIND || phoneResourceReady);
   const startDisabled = busy || !identityValid || !modeValid || !stageValid;
-  const phoneHint = t.linkedPhoneConfig + " · " + (!selectedNeedPhone ? t.existingRTReady : poolPhoneReady ? template(t.usablePhones, { count: usablePhones }) : smsbowerReady ? t.smsbowerReady : smspoolReady ? t.smspoolReady : firefoxReady ? t.firefoxReady : t.resourceMissing);
+  const phoneHint = t.linkedPhoneConfig + " · " + (!selectedNeedPhone ? t.existingRTReady : poolPhoneReady ? template(t.usablePhones, { count: usablePhones }) : smsbowerReady ? t.smsbowerReady : smspoolReady ? t.smspoolReady : herosmsReady ? "HeroSMS" : lubanReady ? "LubanSMS" : t.resourceMissing);
   const reverseHint = t.linkedReverseConfig + " · " + (sub2apiReady ? t.sub2apiReady : t.sub2apiMissing);
   const codexDisabled = !identityValid || !phoneResourceReady;
   const importDisabled = !identityValid;
@@ -2793,9 +2790,20 @@ function ProviderOptionSelect({ value, onChange, options, placeholder, searchPla
     const optionLabel = providerOptionLabel(opt);
     return { value: optionValue, label: optionLabel, searchText: `${optionValue} ${String(opt.label ?? "")} ${optionLabel}` };
   }).filter((x)=>x.value);
-  const hasValue = normalized.some((x)=>x.value === String(value));
-  const merged = hasValue || !value ? normalized : [{ value, label: value, searchText: value }, ...normalized];
-  return <SelectBox searchable searchPlaceholder={searchPlaceholder} noResultsLabel={noResultsLabel} className={className} value={value || ""} onChange={(v)=>onChange(String(v))} options={merged.length ? merged : [{ value: value || "", label: value || placeholder, searchText: value || placeholder }]} />;
+  const currentLabel = value && !placeholder.startsWith(`${value} ·`) ? value : placeholder;
+  return <SelectBox searchable searchPlaceholder={searchPlaceholder} noResultsLabel={noResultsLabel} className={className} value={value || ""} placeholder={currentLabel} onChange={(v)=>onChange(String(v))} options={normalized} />;
+}
+
+type SMSProviderKey = "herosms" | "smsbower" | "smspool" | "luban";
+const SMS_PROVIDERS = [
+  { key: "herosms", name: "HeroSMS", baseURL: "https://hero-sms.com/stubs/handler_api.php", service: "dr", country: "187" },
+  { key: "smsbower", name: "SMSBower", baseURL: "https://smsbower.page/stubs/handler_api.php", service: "dr", country: "187" },
+  { key: "smspool", name: "SMSPool", baseURL: "https://api.smspool.net", service: "671", country: "1" },
+  { key: "luban", name: "LubanSMS", baseURL: "https://lubansms.com/v2/api/", service: "OpenAI", country: "USA" },
+] as const;
+
+function smsOptionsKey(provider: SMSProviderKey, kind: "countries" | "services", config: AnyObj) {
+  return JSON.stringify([provider, kind, config[`${provider}_base_url`], config[`${provider}_api_key`], kind === "countries" ? config[`${provider}_default_service`] : ""]);
 }
 
 function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", text: string) => void }) {
@@ -2810,14 +2818,16 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
   const [selectingAll,setSelectingAll]=useState(false);
   const [page,setPage]=useCachedState("phone.page",1);
   const [pageSize,setPageSize]=useCachedState("phone.pageSize",10);
-  const [phoneCfg,setPhoneCfg]=useCachedState<AnyObj>("phone.config",{pool_enabled:true, smsbower_enabled:false, smsbower_base_url:"https://smsbower.page/stubs/handler_api.php", smsbower_default_country:"187", smsbower_default_service:"dr", smsbower_max_price:-1, smspool_enabled:false, smspool_base_url:"https://api.smspool.net", smspool_default_country:"1", smspool_default_service:"671", smspool_max_price:-1, firefox_enabled:false, firefox_base_url:"https://www.firefox.fun/yhapi.ashx", firefox_api_token:"", firefox_default_country:"usa", firefox_default_service:"1096", firefox_max_price:0});
+  const [phoneCfg,setPhoneCfg]=useCachedState<AnyObj>("phone.config",{pool_enabled:true, ...Object.fromEntries(SMS_PROVIDERS.flatMap(({key,baseURL,service,country})=>[
+    [`${key}_enabled`,false], [`${key}_base_url`,baseURL], [`${key}_api_key`,""], [`${key}_default_service`,service], [`${key}_default_country`,country], [`${key}_max_price`,0],
+  ]))});
   const [savedPhoneCfg,setSavedPhoneCfg]=useState<AnyObj|null>(null);
-  const [smsCheck,setSmsCheck]=useState("");
-  const [lubanCheck,setLubanCheck]=useState("");
-  const [smsPoolCheck,setSmsPoolCheck]=useState("");
-  const [firefoxCheck,setFireFoxCheck]=useState("");
-  const [firefoxOptionsLoading,setFireFoxOptionsLoading]=useState(false);
-  const [smsOptions,setSmsOptions]=useCachedState<AnyObj>("phone.providerOptions",{});
+  const [providerChecks,setProviderChecks]=useState<Record<string,string>>({});
+  const [phoneSaveBusy,setPhoneSaveBusy]=useState(false);
+  const [smsOptions,setSmsOptions]=useState<Record<string,AnyObj[]>>({});
+  const [optionErrors,setOptionErrors]=useState<Record<string,string>>({});
+  const [optionsLoading,setOptionsLoading]=useState<Record<string,boolean>>({});
+  const requestedOptions=useRef(new Set<string>());
   const [editing,setEditing]=useState<AnyObj|null>(null);
   const [importOpen,setImportOpen]=useState(false);
   const { loading: listLoading, track: trackListLoad } = useLoadingTracker();
@@ -2847,41 +2857,58 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
     finally { setSelectingAll(false); }
   };
   useEffect(()=>{void load()},[page, debouncedQuery, statusFilter, countFilter, timeSort, pageSize]);
-  useEffect(()=>{apiFetch("/sunny/phones/config").then((cfg)=>{ const raw = cfg || {pool_enabled:true}; const next = {...raw, firefox_api_token: raw.firefox_api_token || raw.firefox_password || ""}; setPhoneCfg(next); setSavedPhoneCfg(next); }).catch(()=>{})},[]);
+  useEffect(()=>{apiFetch("/sunny/phones/config").then((cfg)=>{ setPhoneCfg(cfg); setSavedPhoneCfg(cfg); }).catch(()=>{})},[]);
   useEffect(()=>{setPage(1)},[query, statusFilter, countFilter, timeSort, pageSize]);
   useEffect(()=>{const pages=pageCount(total,pageSize); if(page>pages) setPage(pages);},[total,pageSize,page]);
-  async function loadProviderOptions(provider: "smsbower"|"smspool"|"firefox", kind: "countries"|"services", refresh=false, country="", announceRefresh=true) {
-    const key = `${provider}_${kind}_${country || "all"}`;
+  const optionsConfig = useDebouncedValue(JSON.stringify(Object.fromEntries(SMS_PROVIDERS.flatMap(({key})=>[
+    [`${key}_enabled`,phoneCfg[`${key}_enabled`]], [`${key}_base_url`,phoneCfg[`${key}_base_url`]],
+    [`${key}_api_key`,phoneCfg[`${key}_api_key`]], [`${key}_default_service`,phoneCfg[`${key}_default_service`]],
+  ]))));
+  async function loadProviderOptions(provider: SMSProviderKey, kind: "countries"|"services", cfg: AnyObj) {
+    const key = smsOptionsKey(provider, kind, cfg);
+    setOptionsLoading((old)=>({...old,[key]:true}));
+    setOptionErrors((old)=>({...old,[key]:""}));
     try {
-      const params = new URLSearchParams({ provider, kind });
-      if (country) params.set("country", country);
-      const res = refresh
-        ? await apiFetch("/sunny/phones/provider-options", { method:"POST", body: JSON.stringify({ provider, kind, country, refresh:true }) })
-        : await apiFetch(`/sunny/phones/provider-options?${params.toString()}`);
-      const items = Array.isArray(res.items) ? res.items : [];
-      setSmsOptions((old: AnyObj)=>({ ...old, [key]: items }));
-      if (kind === "services") {
-        const field = provider === "smspool" ? "smspool_default_service" : provider === "firefox" ? "firefox_default_service" : "smsbower_default_service";
-        const current = String(phoneCfg[field] || "").trim();
-        const exact = items.some((item: AnyObj)=>String(item.value ?? "") === current);
-        if (current && !exact) {
-          const normalized = current.toLocaleLowerCase();
-          const match = items.find((item: AnyObj)=>String(item.label ?? "").toLocaleLowerCase() === normalized)
-            || items.find((item: AnyObj)=>String(item.label ?? "").toLocaleLowerCase().includes(normalized));
-          if (match?.value != null) setPhoneCfg((old: AnyObj)=>({ ...old, [field]: String(match.value) }));
-        }
+      const result = await apiFetch("/sunny/phones/provider-options", {method:"POST", body:JSON.stringify({
+        ...cfg, provider, kind, service: cfg[`${provider}_default_service`], refresh:true,
+      })});
+      const items: AnyObj[] = Array.isArray(result.items) ? result.items : [];
+      setSmsOptions((old)=>({...old,[key]:items}));
+      const defaults = SMS_PROVIDERS.find(({key})=>key === provider)!;
+      const field = `${provider}_default_${kind === "services" ? "service" : "country"}`;
+      const defaultValue = kind === "services" ? defaults.service : defaults.country;
+      if (String(cfg[field] ?? defaultValue) === defaultValue && !items.some((item)=>String(item.value) === defaultValue)) {
+        const match = items.find((item)=>kind === "services"
+          ? /openai|chatgpt/i.test(String(item.label))
+          : /^(?:usa|us|united states(?: of america)?|美国)(?:$|[\s（(])/i.test(`${item.value} ${item.label}`) && !/virtual|虚拟/i.test(String(item.label)));
+        if (match) setPhoneCfg((current:AnyObj)=>String(current[field]) === defaultValue
+          && current[`${provider}_base_url`] === cfg[`${provider}_base_url`]
+          && current[`${provider}_api_key`] === cfg[`${provider}_api_key`]
+          ? {...current,[field]:String(match.value)} : current);
       }
-      if (refresh && announceRefresh) notify("ok", t.refreshDone);
-      return true;
-    } catch(e:any) {
-      if (refresh && announceRefresh) notify("fail", e.message || String(e));
-      return false;
+    } catch(error:any) {
+      setSmsOptions((old)=>({...old,[key]:[]}));
+      setOptionErrors((old)=>({...old,[key]:error.message || String(error)}));
+    } finally {
+      setOptionsLoading((old)=>({...old,[key]:false}));
     }
   }
-  const optionsFor = (provider: "smsbower"|"smspool"|"firefox", kind: "countries"|"services", country="") => smsOptions[`${provider}_${kind}_${country || "all"}`] || [];
-  useEffect(()=>{ if (phoneCfg.smsbower_enabled === true) { void loadProviderOptions("smsbower","countries"); void loadProviderOptions("smsbower","services", false, String(phoneCfg.smsbower_default_country || "")); } },[phoneCfg.smsbower_enabled, phoneCfg.smsbower_default_country]);
-  useEffect(()=>{ if (phoneCfg.smspool_enabled === true) { void loadProviderOptions("smspool","countries"); void loadProviderOptions("smspool","services", false, String(phoneCfg.smspool_default_country || "")); } },[phoneCfg.smspool_enabled, phoneCfg.smspool_default_country]);
-  useEffect(()=>{ if (phoneCfg.firefox_enabled === true) { void loadProviderOptions("firefox","countries"); void loadProviderOptions("firefox","services", false, String(phoneCfg.firefox_default_country || "")); } },[phoneCfg.firefox_enabled, phoneCfg.firefox_default_country]);
+  const configLoaded=savedPhoneCfg !== null;
+  useEffect(()=>{
+    if (!configLoaded) return;
+    const cfg = JSON.parse(optionsConfig);
+    for (const {key} of SMS_PROVIDERS) {
+      if (cfg[`${key}_enabled`] && String(cfg[`${key}_api_key`] || "").trim()) {
+        for (const kind of ["services","countries"] as const) {
+          const requestKey=smsOptionsKey(key,kind,cfg);
+          if (!requestedOptions.current.has(requestKey)) {
+            requestedOptions.current.add(requestKey);
+            void loadProviderOptions(key,kind,cfg);
+          }
+        }
+      }
+    }
+  },[optionsConfig,configLoaded]);
   async function run(label:string, fn:()=>Promise<any>){
     try{await fn(); notify("ok",label); void load();}
     catch(e:any){notify("fail",e.message||String(e));}
@@ -2903,282 +2930,101 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
     if (!selected.length) return;
     await run(t.done, async()=>{ await Promise.all(selected.map((id)=>apiFetch(`/sunny/phones/${id}`,{method:"DELETE"}))); setSelected([]); });
   }
-  const LUBAN_CONFIG_KEYS = ["luban_base_url", "luban_api_key", "luban_service_id"];
-  const SMSBOWER_CONFIG_KEYS = ["smsbower_base_url", "smsbower_api_key", "smsbower_default_country", "smsbower_default_service", "smsbower_max_price"];
-  const SMSPOOL_CONFIG_KEYS = ["smspool_base_url", "smspool_api_key", "smspool_default_country", "smspool_default_service", "smspool_max_price"];
-  const FIREFOX_CONFIG_KEYS = ["firefox_base_url", "firefox_api_token", "firefox_default_country", "firefox_default_service", "firefox_max_price"];
-  const pickConfig = (cfg: AnyObj | null | undefined, keys: string[]) => {
-    const out: AnyObj = {};
-    keys.forEach((key)=>{ out[key] = cfg?.[key] ?? ""; });
-    return out;
-  };
-  const configChanged = (keys: string[]) => {
-    if (!savedPhoneCfg) return false;
-    return JSON.stringify(pickConfig(phoneCfg, keys)) !== JSON.stringify(pickConfig(savedPhoneCfg, keys));
-  };
-  const lubanDirty = configChanged(LUBAN_CONFIG_KEYS);
-  const smsbowerDirty = configChanged(SMSBOWER_CONFIG_KEYS);
-  const smspoolDirty = configChanged(SMSPOOL_CONFIG_KEYS);
-  const firefoxDirty = configChanged(FIREFOX_CONFIG_KEYS);
-  const mergeSavedProviderFields = (saved: AnyObj, keys: string[]) => {
-    const patch = pickConfig(saved, keys);
-    setSavedPhoneCfg(saved);
-    setPhoneCfg((current: AnyObj)=>({
-      ...current,
-      ...patch,
-      pool_enabled: saved.pool_enabled,
-      luban_enabled: saved.luban_enabled,
-      smsbower_enabled: saved.smsbower_enabled,
-      smspool_enabled: saved.smspool_enabled,
-      firefox_enabled: saved.firefox_enabled,
-      usable_count: saved.usable_count ?? current.usable_count,
-      total_count: saved.total_count ?? current.total_count,
-    }));
-  };
-  async function savePhoneSwitch(key: "pool_enabled" | "luban_enabled" | "smsbower_enabled" | "smspool_enabled" | "firefox_enabled", next: boolean) {
-    const before = phoneCfg;
-    setPhoneCfg((current: AnyObj)=>({ ...current, [key]: next }));
+  const providerKeys = (provider: string) => provider === "luban"
+    ? ["luban_base_url","luban_api_key","luban_default_service","luban_default_country"]
+    : ["base_url","api_key","default_service","default_country","max_price"].map((field)=>`${provider}_${field}`);
+  const pickConfig = (cfg: AnyObj, keys: string[]) => Object.fromEntries(keys.map((key)=>[key,cfg[key] ?? ""]));
+  const configChanged = (provider: string) => !!savedPhoneCfg && (JSON.stringify(pickConfig(phoneCfg,providerKeys(provider))) !== JSON.stringify(pickConfig(savedPhoneCfg,providerKeys(provider))) || (provider === "luban" && !!savedPhoneCfg.luban_service_id));
+  async function savePhoneSwitch(key: string, next: boolean) {
+    if (!savedPhoneCfg || phoneSaveBusy) return;
+    setPhoneSaveBusy(true);
+    const before = phoneCfg[key];
+    setPhoneCfg((current:AnyObj)=>({...current,[key]:next}));
     try {
-      const persistedBase = savedPhoneCfg || before;
-      const saved = await apiFetch("/sunny/phones/config", { method:"PUT", body: JSON.stringify({ ...persistedBase, [key]: next }) });
-      setSavedPhoneCfg(saved || { ...persistedBase, [key]: next });
-      setPhoneCfg((current: AnyObj)=>({ ...current, [key]: next, usable_count: saved?.usable_count ?? current.usable_count, total_count: saved?.total_count ?? current.total_count }));
-      notify("ok", t.done);
-    } catch(e:any) {
-      setPhoneCfg(before);
-      notify("fail", e.message || String(e));
-    }
+      const saved=await apiFetch("/sunny/phones/config",{method:"PUT",body:JSON.stringify({...savedPhoneCfg,[key]:next})});
+      setSavedPhoneCfg(saved);
+      notify("ok",t.done);
+    } catch(error:any) {
+      setPhoneCfg((current:AnyObj)=>({...current,[key]:before}));
+      notify("fail",error.message || String(error));
+    } finally { setPhoneSaveBusy(false); }
   }
   async function togglePoolEnabled() {
-    const next = !(phoneCfg.pool_enabled !== false);
-    await savePhoneSwitch("pool_enabled", next);
+    await savePhoneSwitch("pool_enabled",phoneCfg.pool_enabled === false);
   }
-  async function toggleSMSBowerEnabled() {
-    await savePhoneSwitch("smsbower_enabled", !(phoneCfg.smsbower_enabled === true));
-  }
-  async function toggleLubanEnabled() {
-    await savePhoneSwitch("luban_enabled", !(phoneCfg.luban_enabled === true));
-  }
-  async function saveLubanConfig() {
-    if (!lubanDirty) return;
+  async function saveProvider(provider: string) {
+    if (!savedPhoneCfg || phoneSaveBusy) return;
+    setPhoneSaveBusy(true);
     try {
-      const body = { ...(savedPhoneCfg || phoneCfg), ...pickConfig(phoneCfg, LUBAN_CONFIG_KEYS), luban_enabled: phoneCfg.luban_enabled === true };
-      const saved = await apiFetch("/sunny/phones/config", { method:"PUT", body: JSON.stringify(body) });
-      mergeSavedProviderFields(saved || body, LUBAN_CONFIG_KEYS);
-      notify("ok", t.lubanSaved);
-    } catch(e:any) { notify("fail", e.message || String(e)); }
+      const keys=providerKeys(provider);
+      const saved=await apiFetch("/sunny/phones/config",{method:"PUT",body:JSON.stringify({
+        ...savedPhoneCfg,...pickConfig(phoneCfg,keys),[`${provider}_enabled`]:phoneCfg[`${provider}_enabled`] === true,
+        ...(provider === "luban" ? {luban_service_id:""} : {}),
+      })});
+      setSavedPhoneCfg(saved);
+      setPhoneCfg((old:AnyObj)=>({...old,...pickConfig(saved,keys),...(provider === "luban" ? {luban_service_id:""} : {})}));
+      notify("ok",t.done);
+    } catch(error:any) { notify("fail",error.message || String(error)); }
+    finally { setPhoneSaveBusy(false); }
   }
-  async function checkLuban() {
-    setLubanCheck(t.checking);
+  async function checkProvider(provider: string) {
+    setProviderChecks((old)=>({...old,[provider]:t.checking}));
     try {
-      await apiFetch("/sunny/phones/luban/check", { method:"POST", body: JSON.stringify(phoneCfg) });
-      setLubanCheck(t.lubanChecked);
-      notify("ok", t.lubanChecked);
-    } catch(e:any) {
-      const msg=e.message||String(e); setLubanCheck(msg); notify("fail",msg);
-    }
-  }
-  async function toggleSMSPoolEnabled() {
-    await savePhoneSwitch("smspool_enabled", !(phoneCfg.smspool_enabled === true));
-  }
-  async function toggleFireFoxEnabled() {
-    await savePhoneSwitch("firefox_enabled", !(phoneCfg.firefox_enabled === true));
-  }
-  async function saveSMSBowerConfig() {
-    if (!smsbowerDirty) return;
-    try {
-      const body = { ...(savedPhoneCfg || phoneCfg), ...pickConfig(phoneCfg, SMSBOWER_CONFIG_KEYS), smsbower_enabled: phoneCfg.smsbower_enabled === true };
-      const saved = await apiFetch("/sunny/phones/config", { method:"PUT", body: JSON.stringify(body) });
-      mergeSavedProviderFields(saved || body, SMSBOWER_CONFIG_KEYS);
-      notify("ok", t.smsbowerSaved);
-    } catch(e:any) { notify("fail", e.message || String(e)); }
-  }
-  async function checkSMSBower() {
-    setSmsCheck(t.checking);
-    try {
-      const res = await apiFetch("/sunny/phones/smsbower/check", { method:"POST", body: JSON.stringify(phoneCfg) });
-      const text = template(t.smsbowerBalance, { balance: res.balance || res.raw || "-" });
-      setSmsCheck(text);
-      notify("ok", text);
-    } catch(e:any) {
-      const msg = e.message || String(e);
-      setSmsCheck(msg);
-      notify("fail", msg);
-    }
-  }
-  async function saveSMSPoolConfig() {
-    if (!smspoolDirty) return;
-    try {
-      const body = { ...(savedPhoneCfg || phoneCfg), ...pickConfig(phoneCfg, SMSPOOL_CONFIG_KEYS), smspool_enabled: phoneCfg.smspool_enabled === true };
-      const saved = await apiFetch("/sunny/phones/config", { method:"PUT", body: JSON.stringify(body) });
-      mergeSavedProviderFields(saved || body, SMSPOOL_CONFIG_KEYS);
-      notify("ok", t.smspoolSaved);
-    } catch(e:any) { notify("fail", e.message || String(e)); }
-  }
-  async function checkSMSPool() {
-    setSmsPoolCheck(t.checking);
-    try {
-      const res = await apiFetch("/sunny/phones/smspool/check", { method:"POST", body: JSON.stringify(phoneCfg) });
-      const text = template(t.smspoolBalance, { balance: res.balance || res.raw || "-" });
-      setSmsPoolCheck(text);
-      notify("ok", text);
-    } catch(e:any) {
-      const msg = e.message || String(e);
-      setSmsPoolCheck(msg);
-      notify("fail", msg);
-    }
-  }
-  async function saveFireFoxConfig() {
-    if (!firefoxDirty) return;
-    if (Number(phoneCfg.firefox_max_price || 0) <= 0) {
-      notify("fail", t.firefoxMaxPriceRequired);
-      return;
-    }
-    try {
-      const body = { ...(savedPhoneCfg || phoneCfg), ...pickConfig(phoneCfg, FIREFOX_CONFIG_KEYS), firefox_enabled: phoneCfg.firefox_enabled === true };
-      const saved = await apiFetch("/sunny/phones/config", { method:"PUT", body: JSON.stringify(body) });
-      mergeSavedProviderFields(saved || body, FIREFOX_CONFIG_KEYS);
-      notify("ok", t.firefoxSaved);
-    } catch(e:any) { notify("fail", e.message || String(e)); }
-  }
-  async function checkFireFox() {
-    setFireFoxCheck(t.checking);
-    try {
-      const res = await apiFetch("/sunny/phones/firefox/check", { method:"POST", body: JSON.stringify(phoneCfg) });
-      const text = template(t.firefoxBalance, { balance: res.balance || res.raw || "-" });
-      setFireFoxCheck(text);
-      notify("ok", text);
-    } catch(e:any) {
-      const msg = e.message || String(e);
-      setFireFoxCheck(msg);
-      notify("fail", msg);
-    }
-  }
-  async function refreshFireFoxOptions() {
-    if (firefoxOptionsLoading) return;
-    setFireFoxOptionsLoading(true);
-    try {
-      const country = String(phoneCfg.firefox_default_country || "");
-      const results = await Promise.all([
-        loadProviderOptions("firefox", "countries", true, "", false),
-        loadProviderOptions("firefox", "services", true, country, false),
-      ]);
-      notify(results.every(Boolean) ? "ok" : "fail", results.every(Boolean) ? t.refreshDone : t.providerOptionNoResults);
-    } finally {
-      setFireFoxOptionsLoading(false);
+      const result=await apiFetch(`/sunny/phones/${provider}/check`,{method:"POST",body:JSON.stringify(phoneCfg)});
+      const message=template(t.smsbowerBalance,{balance:result.balance ?? "-"});
+      setProviderChecks((old)=>({...old,[provider]:message}));
+      notify("ok",message);
+    } catch(error:any) {
+      const message=error.message || String(error);
+      setProviderChecks((old)=>({...old,[provider]:message}));
+      notify("fail",message);
     }
   }
   const allChecked = items.length > 0 && items.every((p)=>selected.includes(p.id));
   const countOptions = [{value:"all",label:t.allCount}, ...[0,1,2,3].map((n)=>({value:String(n),label:`${n} ${t.usedCount}`}))];
   const poolEnabled = phoneCfg.pool_enabled !== false;
-  const lubanEnabled = phoneCfg.luban_enabled === true;
-  const smsbowerEnabled = phoneCfg.smsbower_enabled === true;
-  const smspoolEnabled = phoneCfg.smspool_enabled === true;
-  const firefoxEnabled = phoneCfg.firefox_enabled === true;
   return <div className="space-y-6">
-    <Card className="rounded-[24px] p-5 sr-sms-provider-card">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2"><h2 className="text-lg font-bold">{t.lubanProvider}</h2><Tip text={t.lubanDesc}/></div>
-        <button type="button" aria-label={t.lubanSwitch} title={t.lubanSwitch} className={cn("sr-switch-only", lubanEnabled && "on")} onClick={toggleLubanEnabled}><span /></button>
-      </div>
-      {lubanEnabled && <div className="sr-sms-provider-form mt-4 space-y-3">
-        <div className="sr-sms-provider-top-row">
-          <div className="sr-sms-provider-api"><Label>{t.lubanApiKey}</Label><Input type="password" value={phoneCfg.luban_api_key||""} onChange={(e)=>setPhoneCfg({...phoneCfg,luban_api_key:e.target.value})}/></div>
-          <div><Label>{t.lubanServiceId}</Label><Input value={phoneCfg.luban_service_id||""} onChange={(e)=>setPhoneCfg({...phoneCfg,luban_service_id:e.target.value})} placeholder="121949"/></div>
+    {SMS_PROVIDERS.map(({key,name,baseURL,service,country})=>{
+      const enabled=phoneCfg[`${key}_enabled`] === true;
+      const serviceKey=smsOptionsKey(key,"services",phoneCfg);
+      const countryKey=smsOptionsKey(key,"countries",phoneCfg);
+      const serviceOptions=smsOptions[serviceKey] || [];
+      const countryOptions=smsOptions[countryKey] || [];
+      const busy=phoneSaveBusy || !savedPhoneCfg;
+      const update=(field:string,value:any)=>setPhoneCfg((old:AnyObj)=>({...old,[`${key}_${field}`]:value}));
+      return <Card key={key} className="rounded-[24px] p-5 sr-sms-provider-card">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold">{name} {t === zh ? "接码供应商" : "Provider"}</h2>
+          <button type="button" aria-label={`${t === zh ? "启用" : "Enable"} ${name}`} disabled={busy} className={cn("sr-switch-only",enabled && "on")} onClick={()=>void savePhoneSwitch(`${key}_enabled`,!enabled)}><span/></button>
         </div>
-        <div className="sr-sms-provider-bottom-row">
-          <div><Label>{t.lubanBaseURL}</Label><Input value={phoneCfg.luban_base_url||"https://lubansms.com/v2/api/"} onChange={(e)=>setPhoneCfg({...phoneCfg,luban_base_url:e.target.value})}/></div>
-          <div className="sr-sms-provider-actions">{lubanCheck?<span className="sr-inline-result">{lubanCheck}</span>:null}<Button variant="outline" className="rounded-xl" onClick={checkLuban}><RefreshCw className="mr-2 h-4 w-4"/>{t.lubanCheck}</Button><Button disabled={!lubanDirty} className="rounded-xl bg-emerald-600 px-5 text-white hover:bg-emerald-700 disabled:opacity-50" onClick={saveLubanConfig}><Save className="mr-2 h-4 w-4"/>{t.save}</Button></div>
-        </div>
-      </div>}
-    </Card>
-    <Card className="rounded-[24px] p-5 sr-sms-provider-card">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2"><h2 className="text-lg font-bold">{t.smsbowerProvider}</h2><Tip text={t.smsbowerDesc}/></div>
-        </div>
-        <button type="button" aria-label={t.smsbowerSwitch} title={t.smsbowerSwitch} className={cn("sr-switch-only", smsbowerEnabled && "on")} onClick={toggleSMSBowerEnabled}>
-          <span />
-        </button>
-      </div>
-      {smsbowerEnabled && <div className="sr-sms-provider-form mt-4 space-y-3">
-        <div className="sr-sms-provider-top-row">
-          <div className="sr-sms-provider-api"><Label>{t.smsbowerApiKey}</Label><Input type="password" value={phoneCfg.smsbower_api_key||""} onChange={(e)=>setPhoneCfg({...phoneCfg,smsbower_api_key:e.target.value})} placeholder="xxxxxxxxxxxxxxxx"/></div>
-          <div><Label>{t.smsbowerCountry}</Label><ProviderOptionSelect className="sr-provider-option-select" value={String(phoneCfg.smsbower_default_country||"187")} onChange={(v)=>setPhoneCfg({...phoneCfg,smsbower_default_country:v})} options={optionsFor("smsbower","countries")} placeholder="187" searchPlaceholder={t.providerOptionSearch} noResultsLabel={t.providerOptionNoResults}/></div>
-          <div><Label>{t.smsbowerService}</Label><ProviderOptionSelect className="sr-provider-option-select" value={String(phoneCfg.smsbower_default_service||"dr")} onChange={(v)=>setPhoneCfg({...phoneCfg,smsbower_default_service:v})} options={optionsFor("smsbower","services",String(phoneCfg.smsbower_default_country||""))} placeholder="dr" searchPlaceholder={t.providerOptionSearch} noResultsLabel={t.providerOptionNoResults}/></div>
-          <div className="sr-sms-provider-price"><Label>{t.smsbowerMaxPrice}</Label><Input type="number" value={phoneCfg.smsbower_max_price ?? -1} onChange={(e)=>setPhoneCfg({...phoneCfg,smsbower_max_price:Number(e.target.value)})} placeholder="-1"/></div>
-        </div>
-        <div className="sr-sms-provider-bottom-row">
-        <div><Label>{t.smsbowerBaseURL}</Label><Input value={phoneCfg.smsbower_base_url||"https://smsbower.page/stubs/handler_api.php"} onChange={(e)=>setPhoneCfg({...phoneCfg,smsbower_base_url:e.target.value})}/></div>
-        <div className="sr-sms-provider-actions">
-          {smsCheck ? <span className="sr-inline-result">{smsCheck}</span> : null}
-          <Button variant="outline" className="rounded-xl" onClick={checkSMSBower}><RefreshCw className="mr-2 h-4 w-4"/>{t.smsbowerCheck}</Button>
-          <span title={!smsbowerDirty ? t.configUnchanged : ""}>
-            <Button disabled={!smsbowerDirty} className="rounded-xl bg-emerald-600 px-5 text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50" onClick={saveSMSBowerConfig}><Save className="mr-2 h-4 w-4"/>{t.save}</Button>
-          </span>
-        </div>
-        </div>
-      </div>}
-    </Card>
-    <Card className="rounded-[24px] p-5 sr-sms-provider-card">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2"><h2 className="text-lg font-bold">{t.smspoolProvider}</h2><Tip text={t.smspoolDesc}/></div>
-        </div>
-        <button type="button" aria-label={t.smspoolSwitch} title={t.smspoolSwitch} className={cn("sr-switch-only", smspoolEnabled && "on")} onClick={toggleSMSPoolEnabled}>
-          <span />
-        </button>
-      </div>
-      {smspoolEnabled && <div className="sr-sms-provider-form mt-4 space-y-3">
-        <div className="sr-sms-provider-top-row">
-          <div className="sr-sms-provider-api"><Label>{t.smspoolApiKey}</Label><Input type="password" value={phoneCfg.smspool_api_key||""} onChange={(e)=>setPhoneCfg({...phoneCfg,smspool_api_key:e.target.value})} placeholder="xxxxxxxxxxxxxxxx"/></div>
-          <div><Label>{t.smspoolCountry}</Label><ProviderOptionSelect className="sr-provider-option-select" value={String(phoneCfg.smspool_default_country||"1")} onChange={(v)=>setPhoneCfg({...phoneCfg,smspool_default_country:v})} options={optionsFor("smspool","countries")} placeholder="1" searchPlaceholder={t.providerOptionSearch} noResultsLabel={t.providerOptionNoResults}/></div>
-          <div><Label>{t.smspoolService}</Label><ProviderOptionSelect className="sr-provider-option-select" value={String(phoneCfg.smspool_default_service||"671")} onChange={(v)=>setPhoneCfg({...phoneCfg,smspool_default_service:v})} options={optionsFor("smspool","services",String(phoneCfg.smspool_default_country||""))} placeholder="OpenAI / ChatGPT" searchPlaceholder={t.providerOptionSearch} noResultsLabel={t.providerOptionNoResults}/></div>
-          <div className="sr-sms-provider-price"><Label>{t.smspoolMaxPrice}</Label><Input type="number" value={phoneCfg.smspool_max_price ?? -1} onChange={(e)=>setPhoneCfg({...phoneCfg,smspool_max_price:Number(e.target.value)})} placeholder="-1"/></div>
-        </div>
-        <div className="sr-sms-provider-bottom-row">
-        <div><Label>{t.smspoolBaseURL}</Label><Input value={phoneCfg.smspool_base_url||"https://api.smspool.net"} onChange={(e)=>setPhoneCfg({...phoneCfg,smspool_base_url:e.target.value})}/></div>
-        <div className="sr-sms-provider-actions">
-          {smsPoolCheck ? <span className="sr-inline-result">{smsPoolCheck}</span> : null}
-          <Button variant="outline" className="rounded-xl" onClick={checkSMSPool}><RefreshCw className="mr-2 h-4 w-4"/>{t.smspoolCheck}</Button>
-          <span title={!smspoolDirty ? t.configUnchanged : ""}>
-            <Button disabled={!smspoolDirty} className="rounded-xl bg-emerald-600 px-5 text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50" onClick={saveSMSPoolConfig}><Save className="mr-2 h-4 w-4"/>{t.save}</Button>
-          </span>
-        </div>
-        </div>
-      </div>}
-    </Card>
-    <Card className="rounded-[24px] p-5 sr-sms-provider-card">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2"><h2 className="text-lg font-bold">{t.firefoxProvider}</h2><Tip text={t.firefoxDesc}/></div>
-        <button type="button" aria-label={t.firefoxSwitch} title={t.firefoxSwitch} className={cn("sr-switch-only", firefoxEnabled && "on")} onClick={toggleFireFoxEnabled}>
-          <span />
-        </button>
-      </div>
-      {firefoxEnabled && <div className="sr-sms-provider-form mt-4 space-y-3">
-        <div className="sr-firefox-provider-top-row">
-          <div><Label>{t.firefoxApiToken}</Label><Input type="password" value={phoneCfg.firefox_api_token||""} onChange={(e)=>setPhoneCfg({...phoneCfg,firefox_api_token:e.target.value})} autoComplete="off"/></div>
-          <div><Label>{t.firefoxCountry}</Label><ProviderOptionSelect className="sr-provider-option-select" value={String(phoneCfg.firefox_default_country||"usa")} onChange={(v)=>setPhoneCfg({...phoneCfg,firefox_default_country:v})} options={optionsFor("firefox","countries")} placeholder="usa" searchPlaceholder={t.providerOptionSearch} noResultsLabel={t.providerOptionNoResults}/></div>
-          <div><Label>{t.firefoxService}</Label><ProviderOptionSelect className="sr-provider-option-select" value={String(phoneCfg.firefox_default_service||"1096")} onChange={(v)=>setPhoneCfg({...phoneCfg,firefox_default_service:v})} options={optionsFor("firefox","services",String(phoneCfg.firefox_default_country||""))} placeholder="1096 · OpenAI / ChatGPT" searchPlaceholder={t.providerOptionSearch} noResultsLabel={t.providerOptionNoResults}/></div>
-          <div className="sr-sms-provider-price"><Label>{t.firefoxMaxPrice}</Label><Input type="number" min="0.01" step="0.01" value={phoneCfg.firefox_max_price ?? 0} onChange={(e)=>setPhoneCfg({...phoneCfg,firefox_max_price:Number(e.target.value)})} placeholder="0.65"/></div>
-        </div>
-        <div className="sr-sms-provider-bottom-row">
-          <div><Label>{t.firefoxBaseURL}</Label><Input value={phoneCfg.firefox_base_url||"https://www.firefox.fun/yhapi.ashx"} onChange={(e)=>setPhoneCfg({...phoneCfg,firefox_base_url:e.target.value})}/></div>
-          <div className="sr-sms-provider-actions">
-            {firefoxCheck ? <span className="sr-inline-result">{firefoxCheck}</span> : null}
-            <Button variant="outline" className="rounded-xl" disabled={firefoxOptionsLoading} onClick={refreshFireFoxOptions}><RefreshCw className={cn("mr-2 h-4 w-4", firefoxOptionsLoading && "animate-spin")}/>{t.refreshProviderOptions}</Button>
-            <Button variant="outline" className="rounded-xl" onClick={checkFireFox}><RefreshCw className="mr-2 h-4 w-4"/>{t.firefoxCheck}</Button>
-            <span title={!firefoxDirty ? t.configUnchanged : ""}>
-              <Button disabled={!firefoxDirty} className="rounded-xl bg-emerald-600 px-5 text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50" onClick={saveFireFoxConfig}><Save className="mr-2 h-4 w-4"/>{t.save}</Button>
-            </span>
+        {enabled && <div className="sr-sms-provider-form mt-4 space-y-3">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div><Label>{t.smsbowerBaseURL}</Label><Input value={phoneCfg[`${key}_base_url`] ?? baseURL} onChange={(event)=>update("base_url",event.target.value)} placeholder={baseURL}/></div>
+            <div><Label>API Key</Label><Input type="password" autoComplete="new-password" value={phoneCfg[`${key}_api_key`] || ""} onChange={(event)=>update("api_key",event.target.value)}/></div>
+            <div><Label>{t.smsbowerService}</Label><ProviderOptionSelect value={String(phoneCfg[`${key}_default_service`] ?? service)}
+              onChange={(value)=>update("default_service",value)} options={serviceOptions} placeholder={`${service} · OpenAI / ChatGPT`}
+              searchPlaceholder={t.providerOptionSearch} noResultsLabel={optionsLoading[serviceKey] ? t.loadingData : t.providerOptionNoResults}/></div>
+            <div><Label>{t.smsbowerCountry}</Label><ProviderOptionSelect value={String(phoneCfg[`${key}_default_country`] ?? country)}
+              onChange={(value)=>update("default_country",value)} options={countryOptions} placeholder={`${country} · ${t === zh ? "美国" : "United States"}`}
+              searchPlaceholder={t.providerOptionSearch} noResultsLabel={optionsLoading[countryKey] ? t.loadingData : t.providerOptionNoResults}/></div>
+            {key !== "luban" && <div><Label tip={t === zh ? "0 自动选择最低可用价格；-1 不限制最大价格；正数为价格上限。" : "0 selects the lowest available price, -1 removes the price cap, a positive value sets the cap."}>{t.smsbowerMaxPrice}</Label>
+              <Input type="number" min={-1} step="any" value={phoneCfg[`${key}_max_price`] ?? 0} onChange={(event)=>update("max_price",event.target.value === "" ? "" : Number(event.target.value))}/></div>}
           </div>
-        </div>
-      </div>}
-    </Card>
+          {key === "luban" && phoneCfg.luban_service_id && <p className="text-sm text-slate-500">{t === zh ? `当前使用供应商编号 ${phoneCfg.luban_service_id}。保存服务和国家后，将按最低报价自动选择供应商。` : `Currently using supplier ${phoneCfg.luban_service_id}. Save the service and country to select the lowest-priced supplier automatically.`}</p>}
+          {(optionErrors[serviceKey] || optionErrors[countryKey]) && <p className="text-sm text-red-600" role="alert">{optionErrors[serviceKey] || optionErrors[countryKey]}</p>}
+          <div className="sr-sms-provider-actions">
+            {providerChecks[key] && <span className="sr-inline-result">{providerChecks[key]}</span>}
+            <Button variant="outline" disabled={optionsLoading[serviceKey] || optionsLoading[countryKey]} onClick={()=>{void loadProviderOptions(key,"services",phoneCfg);void loadProviderOptions(key,"countries",phoneCfg);}}><RefreshCw className="mr-2 h-4 w-4"/>{t.refreshProviderOptions}</Button>
+            <Button variant="outline" onClick={()=>void checkProvider(key)}><RefreshCw className="mr-2 h-4 w-4"/>{t.smsbowerCheck}</Button>
+            <Button disabled={busy || !configChanged(key)} onClick={()=>void saveProvider(key)}><Save className="mr-2 h-4 w-4"/>{t.save}</Button>
+          </div>
+        </div>}
+      </Card>;
+    })}
     <Card className="sr-sms-provider-card sr-phone-pool-card rounded-[24px] p-5">
       <div className="flex flex-nowrap items-center justify-between gap-3">
         <div className="flex items-center gap-2"><h2 className="text-lg font-bold">{t.phonePool}</h2><Tip text={t.phonePoolSwitchTip}/></div>
-        <button type="button" aria-label={t.phonePoolGlobalSwitch} className={cn("sr-switch-only", poolEnabled && "on")} onClick={togglePoolEnabled} title={t.phonePoolSwitchTip}>
+        <button type="button" aria-label={t.phonePoolGlobalSwitch} disabled={!savedPhoneCfg || phoneSaveBusy} className={cn("sr-switch-only", poolEnabled && "on")} onClick={togglePoolEnabled} title={t.phonePoolSwitchTip}>
           <span />
         </button>
       </div>

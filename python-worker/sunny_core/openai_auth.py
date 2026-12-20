@@ -70,7 +70,7 @@ _ACCOUNT_DEACTIVATED_MARKERS = (
 )
 
 # Phone binding must follow the number itself. Provider country identifiers are
-# not consistent (for example FireFox uses "mys"), while the E.164 prefix is.
+# not consistent between providers, while the E.164 prefix is.
 PHONE_COUNTRIES_BY_DIAL = {
     "1": {"iso": "US", "name": "United States", "aliases": ("us", "usa", "united states", "america")},
     "60": {"iso": "MY", "name": "Malaysia", "aliases": ("my", "mys", "malaysia")},

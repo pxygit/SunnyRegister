@@ -38,7 +38,6 @@ const (
 	sunnyCfgPhone    = "phone"
 	sunnyCfgMailbox  = "mailbox"
 	defaultGroupName = "默认分组"
-	fireFoxAPIURL    = "https://www.firefox.fun/yhapi.ashx"
 )
 
 var sunnyMailboxStatuses = []string{"未注册", "已注册", "已接码", "已反代", "已封禁", "需二验", "登录刷新", "失败"}
@@ -2515,26 +2514,26 @@ func defaultPhoneConfig() map[string]any {
 		"luban_base_url":           "https://lubansms.com/v2/api/",
 		"luban_api_key":            "",
 		"luban_service_id":         "",
+		"luban_default_service":    "OpenAI",
+		"luban_default_country":    "USA",
 		"smsbower_enabled":         false,
 		"smsbower_base_url":        "https://smsbower.page/stubs/handler_api.php",
 		"smsbower_api_key":         "",
 		"smsbower_default_country": "187",
 		"smsbower_default_service": "dr",
-		"smsbower_max_price":       -1,
+		"smsbower_max_price":       0,
 		"smspool_enabled":          false,
 		"smspool_base_url":         "https://api.smspool.net",
 		"smspool_api_key":          "",
 		"smspool_default_country":  "1",
 		"smspool_default_service":  "671",
-		"smspool_max_price":        -1,
-		"firefox_enabled":          false,
-		"firefox_base_url":         fireFoxAPIURL,
-		"firefox_api_token":        "",
-		"firefox_api_name":         "",
-		"firefox_password":         "",
-		"firefox_default_country":  "usa",
-		"firefox_default_service":  "1096",
-		"firefox_max_price":        0,
+		"smspool_max_price":        0,
+		"herosms_enabled":          false,
+		"herosms_base_url":         heroSMSAPIURL,
+		"herosms_api_key":          "",
+		"herosms_default_country":  "187",
+		"herosms_default_service":  "dr",
+		"herosms_max_price":        0,
 	}
 }
 func defaultMailboxConfig() map[string]any { return map[string]any{"pool_enabled": true} }
@@ -2542,9 +2541,7 @@ func defaultMailboxConfig() map[string]any { return map[string]any{"pool_enabled
 func (s *Server) sunnyPhones(w http.ResponseWriter, r *http.Request, parts []string) {
 	if len(parts) == 1 && parts[0] == "config" && r.Method == http.MethodGet {
 		cfg := s.sunnyGetConfig(sunnyCfgPhone, defaultPhoneConfig())
-		cfg["firefox_api_token"] = fireFoxAPIToken(cfg)
-		cfg["firefox_api_name"] = ""
-		cfg["firefox_password"] = ""
+		removeRetiredSMSConfig(cfg)
 		cfg["usable_count"] = s.sunnyUsablePhoneCount()
 		cfg["total_count"] = s.sunnyPhoneTotalCount()
 		writeJSON(w, 200, cfg)
@@ -2553,11 +2550,13 @@ func (s *Server) sunnyPhones(w http.ResponseWriter, r *http.Request, parts []str
 	if len(parts) == 1 && parts[0] == "config" && r.Method == http.MethodPut {
 		body, _ := parseBody(r)
 		cfg := mergeConfig(defaultPhoneConfig(), body)
-		cfg["firefox_api_token"] = fireFoxAPIToken(cfg)
-		cfg["firefox_api_name"] = ""
-		cfg["firefox_password"] = ""
+		removeRetiredSMSConfig(cfg)
+		if err := validateSMSPrices(cfg); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		s.sunnySaveConfig(sunnyCfgPhone, cfg)
-		writeJSON(w, 200, s.sunnyGetConfig(sunnyCfgPhone, defaultPhoneConfig()))
+		writeJSON(w, 200, cfg)
 		return
 	}
 	if len(parts) == 2 && parts[0] == "smsbower" && parts[1] == "check" && r.Method == http.MethodPost {
@@ -2572,8 +2571,8 @@ func (s *Server) sunnyPhones(w http.ResponseWriter, r *http.Request, parts []str
 		s.sunnyCheckSMSPool(w, r)
 		return
 	}
-	if len(parts) == 2 && parts[0] == "firefox" && parts[1] == "check" && r.Method == http.MethodPost {
-		s.sunnyCheckFireFox(w, r)
+	if len(parts) == 2 && parts[0] == "herosms" && parts[1] == "check" && r.Method == http.MethodPost {
+		s.sunnyCheckHeroSMS(w, r)
 		return
 	}
 	if len(parts) == 1 && parts[0] == "provider-options" && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
@@ -2736,42 +2735,22 @@ func (s *Server) sunnyCheckSMSBower(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sunnyCheckLubanSMS(w http.ResponseWriter, r *http.Request) {
-	body, _ := parseBody(r)
+	body, err := parseBody(r)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
 	cfg := mergeConfig(s.sunnyGetConfig(sunnyCfgPhone, defaultPhoneConfig()), body)
-	apiKey := strings.TrimSpace(text(cfg["luban_api_key"]))
-	serviceID := strings.TrimSpace(text(cfg["luban_service_id"]))
-	if apiKey == "" || serviceID == "" {
-		writeError(w, 400, "LubanSMS API Key and service ID are required")
-		return
-	}
-	if !regexp.MustCompile(`^[A-Za-z0-9._:-]{1,80}$`).MatchString(serviceID) {
-		writeError(w, 400, "LubanSMS service ID is invalid")
-		return
-	}
-	baseURL := strings.TrimRight(strings.TrimSpace(text(cfg["luban_base_url"])), "/")
-	if baseURL == "" {
-		baseURL = "https://lubansms.com/v2/api"
-	}
-	params := url.Values{"apikey": {apiKey}, "request_id": {"sunnyregister-connectivity-check"}}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, baseURL+"/getSms?"+params.Encode(), nil)
+	data, err := lubanSMSRequest(r.Context(), cfg, "getBalance", nil)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
-	if err != nil {
-		writeError(w, 400, err.Error())
+	if text(data["balance"]) == "" {
+		writeError(w, 400, "LubanSMS 未返回余额")
 		return
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	data := jsonMap(string(raw))
-	providerCode := intValue(data["code"], 0)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || len(data) == 0 || providerCode == 400 || providerCode == 401 {
-		writeError(w, 400, fmt.Sprintf("LubanSMS check failed: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(raw))))
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "message": "LubanSMS API is reachable", "service_id": serviceID})
+	writeJSON(w, 200, map[string]any{"ok": true, "balance": data["balance"]})
 }
 
 func (s *Server) sunnyCheckSMSPool(w http.ResponseWriter, r *http.Request) {
@@ -2805,164 +2784,6 @@ func (s *Server) sunnyCheckSMSPool(w http.ResponseWriter, r *http.Request) {
 		balance = raw
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "balance": balance, "raw": raw})
-}
-
-func (s *Server) sunnyCheckFireFox(w http.ResponseWriter, r *http.Request) {
-	body, _ := parseBody(r)
-	cfg := mergeConfig(s.sunnyGetConfig(sunnyCfgPhone, defaultPhoneConfig()), body)
-	token := fireFoxAPIToken(cfg)
-	if token == "" {
-		writeError(w, http.StatusBadRequest, "FireFox API Token is required")
-		return
-	}
-	baseURL := strings.TrimSpace(text(cfg["firefox_base_url"]))
-	infoRaw, err := getFireFoxAPI(r.Context(), baseURL, url.Values{
-		"act":   {"myInfo"},
-		"token": {token},
-	})
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	infoParts := strings.Split(infoRaw, "|")
-	if len(infoParts) < 2 || strings.TrimSpace(infoParts[0]) != "1" {
-		writeError(w, http.StatusBadRequest, fireFoxFailureMessage("myInfo", infoRaw))
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "balance": strings.TrimSpace(infoParts[1]), "raw": infoRaw})
-}
-
-func getFireFoxAPI(ctx context.Context, baseURL string, params url.Values) (string, error) {
-	normalized, err := normalizeFireFoxAPIURL(baseURL)
-	if err != nil {
-		return "", err
-	}
-	target, err := url.Parse(normalized)
-	if err != nil {
-		return "", err
-	}
-	query := target.Query()
-	for key, values := range params {
-		for _, value := range values {
-			query.Set(key, value)
-		}
-	}
-	target.RawQuery = query.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	raw := strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff"))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("FireFox HTTP %d: %s", resp.StatusCode, raw[:min(len(raw), 500)])
-	}
-	if raw == "" {
-		return "", fmt.Errorf("FireFox returned an empty response")
-	}
-	return raw, nil
-}
-
-func normalizeFireFoxAPIURL(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		raw = fireFoxAPIURL
-	}
-	target, err := url.Parse(raw)
-	if err != nil || target.Scheme == "" || target.Host == "" {
-		return "", fmt.Errorf("FireFox API URL is invalid")
-	}
-	if target.Scheme != "http" && target.Scheme != "https" {
-		return "", fmt.Errorf("FireFox API URL must use HTTP or HTTPS")
-	}
-	hostname := strings.ToLower(target.Hostname())
-	if hostname == "www.firefox.fun" || hostname == "web.firefox.fun" {
-		target.Scheme = "https"
-	}
-	path := strings.TrimRight(target.Path, "/")
-	if path == "" {
-		path = "/yhapi.ashx"
-	} else if !strings.HasSuffix(strings.ToLower(path), "/yhapi.ashx") {
-		path += "/yhapi.ashx"
-	}
-	target.Path = path
-	target.RawPath = ""
-	target.RawQuery = ""
-	target.Fragment = ""
-	return target.String(), nil
-}
-
-func fireFoxAPIToken(cfg map[string]any) string {
-	if token := strings.TrimSpace(text(cfg["firefox_api_token"])); token != "" {
-		return token
-	}
-	// Versions before API Token authentication stored this value in the
-	// misleading firefox_password field.
-	return strings.TrimSpace(text(cfg["firefox_password"]))
-}
-
-func fireFoxFailureMessage(action, raw string) string {
-	parts := strings.Split(strings.TrimSpace(raw), "|")
-	code := strings.TrimSpace(raw)
-	if len(parts) >= 2 && strings.TrimSpace(parts[0]) == "0" {
-		code = strings.TrimSpace(parts[1])
-	}
-	messages := map[string]map[string]string{
-		"myInfo": {
-			"-1": "token is missing",
-			"-2": "token is invalid; update the API Token in FireFox settings",
-			"-3": "balance can only be checked once every 60 seconds",
-		},
-	}
-	label := map[string]string{"myInfo": "account check"}[action]
-	if label == "" {
-		label = action
-	}
-	message := messages[action][code]
-	if message == "" {
-		message = strings.TrimSpace(raw)
-	}
-	return fmt.Sprintf("FireFox %s failed (%s): %s", label, code, message)
-}
-
-func postFireFoxForm(ctx context.Context, baseURL, endpoint string, form url.Values) (string, error) {
-	normalized, err := normalizeFireFoxAPIURL(baseURL)
-	if err != nil {
-		return "", err
-	}
-	target, err := url.Parse(normalized)
-	if err != nil {
-		return "", err
-	}
-	target.Path = endpoint
-	target.RawPath = ""
-	target.RawQuery = ""
-	body := strings.NewReader(form.Encode())
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), body)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	raw := strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff"))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("FireFox HTTP %d: %s", resp.StatusCode, raw[:min(len(raw), 500)])
-	}
-	if raw == "" {
-		return "", fmt.Errorf("FireFox returned an empty response")
-	}
-	return raw, nil
 }
 
 func postSunnyMultipart(ctx context.Context, targetURL string, apiKey string, fields map[string]string) (string, int, error) {
@@ -3002,9 +2823,12 @@ func (s *Server) sunnySMSProviderOptions(w http.ResponseWriter, r *http.Request)
 	q := r.URL.Query()
 	provider := strings.ToLower(strings.TrimSpace(fallback(text(body["provider"]), q.Get("provider"))))
 	kind := strings.ToLower(strings.TrimSpace(fallback(text(body["kind"]), q.Get("kind"))))
-	parent := strings.TrimSpace(fallback(text(body["country"]), q.Get("country")))
+	parent := strings.TrimSpace(fallback(text(body["service"]), q.Get("service")))
+	if kind == "services" {
+		parent = ""
+	}
 	refresh := boolValue(firstText(body["refresh"], q.Get("refresh")), false)
-	if provider != "smsbower" && provider != "smspool" && provider != "firefox" {
+	if provider != "smsbower" && provider != "smspool" && provider != "herosms" && provider != "luban" {
 		writeError(w, 400, "invalid sms provider")
 		return
 	}
@@ -3034,7 +2858,7 @@ type sunnySMSOptionsFlight struct {
 }
 
 func (s *Server) sunnyLoadSMSProviderOptions(ctx context.Context, provider, kind, parent string, cfg map[string]any, refresh bool) ([]map[string]any, bool, error) {
-	key := strings.Join([]string{provider, kind, parent}, "\x00")
+	key := strings.Join([]string{provider, kind, parent, text(cfg[provider+"_base_url"]), text(cfg[provider+"_api_key"])}, "\x00")
 	s.smsOptionsMu.Lock()
 	if s.smsOptionsRun == nil {
 		s.smsOptionsRun = map[string]*sunnySMSOptionsFlight{}
@@ -3063,16 +2887,14 @@ func (s *Server) sunnyLoadSMSProviderOptions(ctx context.Context, provider, kind
 }
 
 func (s *Server) sunnyLoadSMSProviderOptionsOnce(ctx context.Context, provider, kind, parent string, cfg map[string]any, refresh bool) ([]map[string]any, bool, error) {
-	// FireFox countries come from a lightweight provider metadata endpoint.
-	// Always refresh them so old getItem-derived subsets cannot remain cached.
-	if !refresh && !(provider == "firefox" && kind == "country") {
+	if !refresh && !(kind == "country" && parent != "") {
 		if items := s.sunnyCachedSMSProviderOptions(provider, kind, parent); len(items) > 0 {
 			return items, true, nil
 		}
 	}
 	items, err := s.sunnyFetchSMSProviderOptions(ctx, provider, kind, parent, cfg)
 	if err != nil {
-		if cached := s.sunnyCachedSMSProviderOptions(provider, kind, parent); len(cached) > 0 {
+		if cached := s.sunnyCachedSMSProviderOptions(provider, kind, parent); len(cached) > 0 && kind != "country" && !refresh {
 			return cached, true, err
 		}
 		return nil, false, err
@@ -3084,9 +2906,7 @@ func (s *Server) sunnyLoadSMSProviderOptionsOnce(ctx context.Context, provider, 
 func (s *Server) sunnyCachedSMSProviderOptions(provider, kind, parent string) []map[string]any {
 	var rows []SunnySMSProviderOption
 	q := s.db.Where("provider = ? AND kind = ?", provider, kind)
-	if kind == "service" && parent != "" {
-		q = q.Where("parent_value = ?", parent)
-	}
+	q = q.Where("parent_value = ?", parent)
 	q.Order("label asc").Find(&rows)
 	items := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
@@ -3123,8 +2943,10 @@ func (s *Server) sunnyFetchSMSProviderOptions(ctx context.Context, provider, kin
 		return fetchSMSBowerOptions(ctx, kind, parent, cfg)
 	case "smspool":
 		return fetchSMSPoolOptions(ctx, kind, parent, cfg)
-	case "firefox":
-		return fetchFireFoxOptions(ctx, kind, parent, cfg)
+	case "herosms":
+		return fetchHeroSMSOptions(ctx, kind, parent, cfg)
+	case "luban":
+		return fetchLubanSMSOptions(ctx, kind, parent, cfg)
 	default:
 		return nil, fmt.Errorf("invalid sms provider")
 	}
@@ -3137,241 +2959,28 @@ func (s *Server) sunnyWarmSMSProviderOptions() {
 		name           string
 		enabledKey     string
 		credentialKeys []string
-		countryKey     string
+		serviceKey     string
 	}{
-		{name: "smsbower", enabledKey: "smsbower_enabled", credentialKeys: []string{"smsbower_api_key"}, countryKey: "smsbower_default_country"},
-		{name: "smspool", enabledKey: "smspool_enabled", credentialKeys: []string{"smspool_api_key"}, countryKey: "smspool_default_country"},
-		{name: "firefox", enabledKey: "firefox_enabled", countryKey: "firefox_default_country"},
+		{name: "smsbower", enabledKey: "smsbower_enabled", credentialKeys: []string{"smsbower_api_key"}, serviceKey: "smsbower_default_service"},
+		{name: "smspool", enabledKey: "smspool_enabled", credentialKeys: []string{"smspool_api_key"}, serviceKey: "smspool_default_service"},
+		{name: "herosms", enabledKey: "herosms_enabled", credentialKeys: []string{"herosms_api_key"}, serviceKey: "herosms_default_service"},
 	}
 	for _, p := range providers {
 		ready := boolValue(cfg[p.enabledKey], false)
-		if p.name == "firefox" {
-			ready = ready && fireFoxAPIToken(cfg) != ""
-		} else {
-			for _, key := range p.credentialKeys {
-				ready = ready && strings.TrimSpace(text(cfg[key])) != ""
-			}
+		for _, key := range p.credentialKeys {
+			ready = ready && strings.TrimSpace(text(cfg[key])) != ""
 		}
 		if !ready {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		_, _, _ = s.sunnyLoadSMSProviderOptions(ctx, p.name, "country", "", cfg, false)
-		parent := strings.TrimSpace(text(cfg[p.countryKey]))
+		_, _, _ = s.sunnyLoadSMSProviderOptions(ctx, p.name, "service", "", cfg, false)
+		parent := strings.TrimSpace(text(cfg[p.serviceKey]))
 		if parent != "" {
-			_, _, _ = s.sunnyLoadSMSProviderOptions(ctx, p.name, "service", parent, cfg, false)
+			_, _, _ = s.sunnyLoadSMSProviderOptions(ctx, p.name, "country", parent, cfg, false)
 		}
 		cancel()
 	}
-}
-
-func fetchSMSBowerOptions(ctx context.Context, kind, parent string, cfg map[string]any) ([]map[string]any, error) {
-	apiKey := strings.TrimSpace(text(cfg["smsbower_api_key"]))
-	if apiKey == "" {
-		return nil, fmt.Errorf("SMSBower API Key is required")
-	}
-	baseURL := strings.TrimSpace(text(cfg["smsbower_base_url"]))
-	if baseURL == "" {
-		baseURL = "https://smsbower.page/stubs/handler_api.php"
-	}
-	params := url.Values{}
-	params.Set("api_key", apiKey)
-	if kind == "country" {
-		params.Set("action", "getCountries")
-	} else {
-		params.Set("action", "getServicesList")
-		params.Set("lang", "en")
-		if parent != "" {
-			params.Set("country", parent)
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"?"+params.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("SMSBower HTTP %d: %s", resp.StatusCode, string(b)[:min(len(b), 500)])
-	}
-	var data any
-	if err := json.Unmarshal(b, &data); err != nil {
-		return nil, err
-	}
-	if kind == "country" {
-		return normalizeSMSProviderOptions(data, []string{"id", "country", "ID", "code"}, []string{"chn", "eng", "name", "label"}, "country"), nil
-	}
-	return normalizeSMSProviderOptions(data, []string{"code", "id", "service", "ID"}, []string{"name", "label", "title"}, "service"), nil
-}
-
-func fetchSMSPoolOptions(ctx context.Context, kind, parent string, cfg map[string]any) ([]map[string]any, error) {
-	apiKey := strings.TrimSpace(text(cfg["smspool_api_key"]))
-	baseURL := strings.TrimRight(strings.TrimSpace(text(cfg["smspool_base_url"])), "/")
-	if baseURL == "" {
-		baseURL = "https://api.smspool.net"
-	}
-	path := "/country/retrieve_all"
-	if kind == "service" {
-		path = "/service/retrieve_all"
-		if parent != "" {
-			path += "?country=" + url.QueryEscape(parent)
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("SMSPool HTTP %d: %s", resp.StatusCode, string(b)[:min(len(b), 500)])
-	}
-	var data any
-	if err := json.Unmarshal(b, &data); err != nil {
-		return nil, err
-	}
-	if kind == "country" {
-		return normalizeSMSProviderOptions(data, []string{"ID", "id", "country_id", "short_name"}, []string{"name", "short_name", "region"}, "country"), nil
-	}
-	return normalizeSMSProviderOptions(data, []string{"ID", "id", "code", "name"}, []string{"name", "code"}, "service"), nil
-}
-
-func fetchFireFoxOptions(ctx context.Context, kind, parent string, cfg map[string]any) ([]map[string]any, error) {
-	baseURL := strings.TrimSpace(text(cfg["firefox_base_url"]))
-	if kind == "country" {
-		items, err := fetchFireFoxCountries(ctx, baseURL)
-		if err == nil && len(items) > 0 {
-			return items, nil
-		}
-		fallbackItems, fallbackErr := fetchFireFoxCountriesFromItems(ctx, baseURL)
-		if fallbackErr != nil {
-			return nil, fmt.Errorf("FireFox country list failed: metadata=%v; getItem=%v", err, fallbackErr)
-		}
-		return fallbackItems, nil
-	}
-	raw, err := getFireFoxAPI(ctx, baseURL, url.Values{"act": {"getItem"}, "key": {""}})
-	if err != nil {
-		return nil, err
-	}
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
-		return nil, fmt.Errorf("FireFox getItem returned invalid JSON: %w", err)
-	}
-	seen := map[string]bool{}
-	items := make([]map[string]any, 0)
-	for _, row := range rows {
-		countryID := strings.TrimSpace(text(row["Country_ID"]))
-		if parent != "" && countryID != parent {
-			continue
-		}
-		serviceID := strings.TrimSpace(text(row["Item_ID"]))
-		if serviceID == "" || seen[serviceID] {
-			continue
-		}
-		seen[serviceID] = true
-		name := strings.TrimSpace(fallback(text(row["Item_Name"]), serviceID))
-		price := strings.TrimSpace(text(row["Item_UPrice"]))
-		label := name
-		if price != "" {
-			label += " · " + price
-		}
-		items = append(items, map[string]any{
-			"value": serviceID,
-			"label": label,
-			"kind":  "service",
-			"extra": row,
-		})
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		return strings.ToLower(text(items[i]["label"])) < strings.ToLower(text(items[j]["label"]))
-	})
-	return items, nil
-}
-
-func fetchFireFoxCountries(ctx context.Context, baseURL string) ([]map[string]any, error) {
-	raw, err := postFireFoxForm(ctx, baseURL, "/api/init.ashx", url.Values{"act": {"PagCountry"}})
-	if err != nil {
-		return nil, err
-	}
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
-		return nil, fmt.Errorf("FireFox PagCountry returned invalid JSON: %w", err)
-	}
-	items := make([]map[string]any, 0, len(rows))
-	for _, row := range rows {
-		countryID := strings.TrimSpace(text(row["Country_ID"]))
-		if countryID == "" {
-			continue
-		}
-		items = append(items, map[string]any{
-			"value": countryID,
-			"label": fireFoxCountryLabel(text(row["Country_Title"]), text(row["Country_Area"]), countryID),
-			"kind":  "country",
-			"extra": row,
-		})
-	}
-	sort.SliceStable(items, func(i, j int) bool { return text(items[i]["value"]) < text(items[j]["value"]) })
-	return items, nil
-}
-
-func fetchFireFoxCountriesFromItems(ctx context.Context, baseURL string) ([]map[string]any, error) {
-	raw, err := getFireFoxAPI(ctx, baseURL, url.Values{"act": {"getItem"}, "key": {""}})
-	if err != nil {
-		return nil, err
-	}
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
-		return nil, fmt.Errorf("FireFox getItem returned invalid JSON: %w", err)
-	}
-	seen := map[string]bool{}
-	items := make([]map[string]any, 0)
-	for _, row := range rows {
-		countryID := strings.TrimSpace(text(row["Country_ID"]))
-		if countryID == "" || seen[countryID] {
-			continue
-		}
-		seen[countryID] = true
-		items = append(items, map[string]any{
-			"value": countryID,
-			"label": fireFoxCountryLabel(text(row["Country_Title"]), "", countryID),
-			"kind":  "country",
-			"extra": row,
-		})
-	}
-	sort.SliceStable(items, func(i, j int) bool { return text(items[i]["value"]) < text(items[j]["value"]) })
-	return items, nil
-}
-
-func fireFoxCountryLabel(title, area, fallbackValue string) string {
-	parts := strings.Split(strings.TrimSpace(title), "/")
-	if area == "" && len(parts) > 0 {
-		area = strings.TrimPrefix(strings.TrimSpace(parts[0]), "+")
-	}
-	name := ""
-	if len(parts) >= 3 {
-		name = strings.TrimSpace(parts[1]) + " / " + strings.TrimSpace(parts[2])
-	} else if len(parts) >= 2 {
-		name = strings.TrimSpace(parts[1])
-	} else {
-		name = strings.TrimSpace(title)
-	}
-	name = fallback(name, fallbackValue)
-	if strings.TrimSpace(area) != "" {
-		return name + " (+" + strings.TrimPrefix(strings.TrimSpace(area), "+") + ")"
-	}
-	return name
 }
 
 func normalizeSMSProviderOptions(data any, valueKeys []string, labelKeys []string, kind string) []map[string]any {
@@ -3379,6 +2988,10 @@ func normalizeSMSProviderOptions(data any, valueKeys []string, labelKeys []strin
 	switch v := data.(type) {
 	case []any:
 		arr = v
+	case []map[string]any:
+		for _, item := range v {
+			arr = append(arr, item)
+		}
 	case map[string]any:
 		for _, key := range []string{"countries", "services", "data", "items", "result"} {
 			if x, ok := v[key].([]any); ok {
@@ -6001,7 +5614,7 @@ func (s *Server) sunnyHasUsableSMSConfig() bool {
 		return true
 	}
 	cfg := s.sunnyGetConfig(sunnyCfgPhone, defaultPhoneConfig())
-	if boolValue(cfg["luban_enabled"], false) && strings.TrimSpace(text(cfg["luban_api_key"])) != "" && strings.TrimSpace(text(cfg["luban_service_id"])) != "" {
+	if boolValue(cfg["luban_enabled"], false) && strings.TrimSpace(text(cfg["luban_api_key"])) != "" && (strings.TrimSpace(text(cfg["luban_service_id"])) != "" || strings.TrimSpace(text(cfg["luban_default_service"])) != "") {
 		return true
 	}
 	if boolValue(cfg["smsbower_enabled"], false) && strings.TrimSpace(text(cfg["smsbower_api_key"])) != "" {
@@ -6010,12 +5623,7 @@ func (s *Server) sunnyHasUsableSMSConfig() bool {
 	if boolValue(cfg["smspool_enabled"], false) && strings.TrimSpace(text(cfg["smspool_api_key"])) != "" {
 		return true
 	}
-	maxPrice, _ := strconv.ParseFloat(strings.TrimSpace(text(cfg["firefox_max_price"])), 64)
-	return boolValue(cfg["firefox_enabled"], false) &&
-		fireFoxAPIToken(cfg) != "" &&
-		strings.TrimSpace(text(cfg["firefox_default_country"])) != "" &&
-		strings.TrimSpace(text(cfg["firefox_default_service"])) != "" &&
-		maxPrice > 0
+	return boolValue(cfg["herosms_enabled"], false) && strings.TrimSpace(text(cfg["herosms_api_key"])) != ""
 }
 
 func (s *Server) sunnyProxyStats() map[string]int64 {

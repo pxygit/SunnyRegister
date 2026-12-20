@@ -99,6 +99,8 @@ def test_smspool_reuse_failure_then_limits_new_numbers_to_three() -> None:
 
 def test_combined_provider_keeps_smspool_until_its_retry_budget_is_exhausted() -> None:
     db = MagicMock()
+    db.luban_available.return_value = False
+    db.herosms_available.return_value = False
     db.smsbower_available.return_value = False
     db.smspool_available.return_value = True
     db.usable_phone_count.return_value = 0
@@ -124,7 +126,7 @@ def test_background_combined_provider_temporarily_forces_us_country() -> None:
     db = MagicMock()
     db.smsbower_available.return_value = False
     db.smspool_available.return_value = True
-    db.firefox_available.return_value = False
+    db.herosms_available.return_value = False
     db.luban_available.return_value = False
     db.usable_phone_count.return_value = 0
     smspool_provider = MagicMock(return_value={"provider": "smspool", "number": "+12025550101", "country_code": "1"})
@@ -141,16 +143,16 @@ def test_protocol_combined_provider_keeps_saved_provider_country() -> None:
     db = MagicMock()
     db.smsbower_available.return_value = False
     db.smspool_available.return_value = False
-    db.firefox_available.return_value = True
+    db.herosms_available.return_value = True
     db.luban_available.return_value = False
     db.usable_phone_count.return_value = 0
-    firefox_provider = MagicMock(return_value={"provider": "firefox", "number": "+601137984883", "country": "mys", "country_code": "60"})
+    herosms_provider = MagicMock(return_value={"provider": "herosms", "number": "+601137984883", "country": "6", "country_code": "60"})
 
-    with patch.object(worker, "_firefox_provider", return_value=firefox_provider) as factory:
+    with patch.object(worker, "_herosms_provider", return_value=herosms_provider) as factory:
         provider = worker._combined_phone_provider(db, "user@example.com", execution_mode="protocol")
         phone = provider("next", "user@example.com")
 
-    assert phone["country"] == "mys"
+    assert phone["country"] == "6"
     assert phone["country_code"] == "60"
     factory.assert_called_once_with(db, "user@example.com", "", "")
 
@@ -159,7 +161,7 @@ def test_background_combined_provider_releases_non_us_number() -> None:
     db = MagicMock()
     db.smsbower_available.return_value = False
     db.smspool_available.return_value = True
-    db.firefox_available.return_value = False
+    db.herosms_available.return_value = False
     db.luban_available.return_value = False
     db.usable_phone_count.return_value = 0
     smspool_provider = MagicMock()

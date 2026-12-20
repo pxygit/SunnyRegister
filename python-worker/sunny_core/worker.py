@@ -20,7 +20,7 @@ from .auth_resilience import classify_auth_failure, retry_allowed
 from .browser_traffic import ProxyTrafficMeter, use_traffic_meter
 from .db import SunnyDB, SunnyTaskCancelled, now_sql
 from .domain_mail_cleanup import cleanup_failed_mailbox
-from .firefox_sms import FIREFOX_RELEASE_DELAY_SECONDS, FireFoxSMSClient
+from .herosms import HeroSMSClient
 from .luban_sms import LubanSMSClient
 from .mailbox import MailboxAccessError, account_from_row, parse_account_line
 from .openai_auth import TaskCancelledError, login_or_register, refresh_openai_access_token
@@ -719,30 +719,37 @@ def _sms_country_metadata(db: SunnyDB, option: dict[str, Any] | None, country: s
     }
 
 
-def _smsbower_provider(db: SunnyDB, email: str, proxy_url: str = "", country_override: str = ""):
+def _smsbower_provider(db: SunnyDB, email: str, proxy_url: str = "", country_override: str = "", provider_key: str = "smsbower"):
     active: dict[str, Any] = {}
+    provider_name = "HeroSMS" if provider_key == "herosms" else "SMSBower"
     proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
     phone_cfg = db.get_config("phone")
-    country_value = str(country_override or phone_cfg.get("smsbower_default_country") or "187").strip()
-    country_option = db.resolve_sms_provider_option("smsbower", "country", country_value)
+    country_value = str(country_override or phone_cfg.get(f"{provider_key}_default_country") or "187").strip()
+    country_option = db.resolve_sms_provider_option(provider_key, "country", country_value)
     resolved_country = str((country_option or {}).get("value") or country_value)
-    phone_cfg = {**phone_cfg, "smsbower_default_country": resolved_country}
+    service_value = str(phone_cfg.get(f"{provider_key}_default_service") or "dr").strip()
+    service_option = db.resolve_sms_provider_option(provider_key, "service", service_value)
+    phone_cfg = {
+        **phone_cfg,
+        f"{provider_key}_default_country": resolved_country,
+        f"{provider_key}_default_service": str((service_option or {}).get("value") or service_value),
+    }
     country_metadata = _sms_country_metadata(db, country_option, resolved_country)
-    client = SMSBowerClient(phone_cfg, proxies=proxies)
+    client = (HeroSMSClient if provider_key == "herosms" else SMSBowerClient)(phone_cfg, proxies=proxies)
 
     def provider(action: str, _email: str, payload: Any = None):
         nonlocal active
         if action == "next":
             activation = client.get_number()
             active = {
-                "provider": "smsbower",
+                "provider": provider_key,
                 "activation_id": activation.activation_id,
                 "number": activation.number,
                 **country_metadata,
             }
             db.event(
-                f"[{email}] [接码] 已从 SMSBower 获取手机号 {activation.number}，激活 ID {activation.activation_id}",
-                detail={"email": email, "scope": "selected", "sms_provider": "smsbower"},
+                f"[{email}] [接码] 已从 {provider_name} 获取手机号 {activation.number}，激活 ID {activation.activation_id}",
+                detail={"email": email, "scope": "selected", "sms_provider": provider_key},
             )
             return active
         if action == "code":
@@ -751,21 +758,19 @@ def _smsbower_provider(db: SunnyDB, email: str, proxy_url: str = "", country_ove
             return client.wait_code(
                 activation_id,
                 timeout=180,
-                log=lambda m: db.event(f"[{email}] [接码] {m}", detail={"email": email, "scope": "selected", "sms_provider": "smsbower"}),
+                log=lambda m: db.event(f"[{email}] [接码] {m}", detail={"email": email, "scope": "selected", "sms_provider": provider_key}),
             )
         if action == "success":
             phone = payload or active
             activation_id = str(phone.get("activation_id") or "")
             client.finish(activation_id)
-            db.event(f"[{email}] [接码] SMSBower 激活已完成", detail={"email": email, "scope": "selected", "sms_provider": "smsbower"})
+            db.event(f"[{email}] [接码] {provider_name} 激活已完成", detail={"email": email, "scope": "selected", "sms_provider": provider_key})
             return True
         if action == "bad":
             phone = payload or active
             activation_id = str(phone.get("activation_id") or "")
-            try:
-                client.cancel(activation_id)
-            finally:
-                db.event(f"[{email}] [接码] SMSBower 激活已取消", "warning", detail={"email": email, "scope": "selected", "sms_provider": "smsbower"})
+            client.cancel(activation_id)
+            db.event(f"[{email}] [接码] {provider_name} 激活已取消", "warning", detail={"email": email, "scope": "selected", "sms_provider": provider_key})
             return True
         return None
 
@@ -818,8 +823,8 @@ def _smspool_provider(db: SunnyDB, email: str, proxy_url: str = "", country_over
     country_value = str(country_override or phone_cfg.get("smspool_default_country") or "1").strip()
     country_option = db.resolve_sms_provider_option("smspool", "country", country_value)
     resolved_country = str((country_option or {}).get("value") or country_value or "1")
-    service_value = str(phone_cfg.get("smspool_default_service") or "OpenAI").strip()
-    service_option = db.resolve_sms_provider_option("smspool", "service", service_value, resolved_country)
+    service_value = str(phone_cfg.get("smspool_default_service") or "671").strip()
+    service_option = db.resolve_sms_provider_option("smspool", "service", service_value)
     resolved_service = str((service_option or {}).get("value") or service_value)
     if resolved_country != country_value or resolved_service != service_value:
         phone_cfg = {
@@ -960,94 +965,8 @@ def _smspool_provider(db: SunnyDB, email: str, proxy_url: str = "", country_over
     return provider
 
 
-def _firefox_provider(db: SunnyDB, email: str, proxy_url: str = "", country_override: str = ""):
-    active: dict[str, Any] = {}
-    number_attempts = 0
-    max_number_attempts = 3
-    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
-    phone_cfg = db.get_config("phone")
-    country_value = str(country_override or phone_cfg.get("firefox_default_country") or "").strip()
-    country_option = db.resolve_sms_provider_option("firefox", "country", country_value)
-    resolved_country = str((country_option or {}).get("value") or country_value)
-    country_metadata = _sms_country_metadata(db, country_option, resolved_country)
-    service_value = str(phone_cfg.get("firefox_default_service") or "1096").strip()
-    service_option = db.resolve_sms_provider_option("firefox", "service", service_value, resolved_country)
-    resolved_service = str((service_option or {}).get("value") or service_value)
-    phone_cfg = {
-        **phone_cfg,
-        "firefox_default_country": resolved_country,
-        "firefox_default_service": resolved_service,
-    }
-    client = FireFoxSMSClient(phone_cfg, proxies=proxies)
-
-    def provider(action: str, _email: str, payload: Any = None):
-        nonlocal active, number_attempts
-        if action == "next":
-            if number_attempts >= max_number_attempts:
-                return None
-            number_attempts += 1
-            db.event(
-                f"[{email}] [接码] 准备向 FireFox 申请手机号：country={client.country}，service={client.service}，max_price={client.max_price}，quantity=1",
-                detail={"email": email, "scope": "selected", "sms_provider": "firefox", "country": client.country, "service": client.service, "max_price": client.max_price, "quantity": 1},
-            )
-            activation = client.get_number()
-            active = {
-                "provider": "firefox",
-                "pkey": activation.pkey,
-                "activation_id": activation.pkey,
-                "number": activation.number,
-                **{
-                    **country_metadata,
-                    "country": activation.country or country_metadata["country"] or client.country,
-                    "country_code": activation.country_code or country_metadata["country_code"],
-                },
-                "new_number_attempt": number_attempts,
-            }
-            db.record_sms_provider_number(
-                "firefox",
-                activation.number,
-                country=activation.country or client.country,
-                service=client.service,
-                order_id=activation.pkey,
-            )
-            db.event(
-                f"[{email}] [接码] 已从 FireFox 获取手机号 {activation.number}，pkey {activation.pkey}（{number_attempts}/{max_number_attempts}）",
-                detail={"email": email, "scope": "selected", "sms_provider": "firefox", "pkey": activation.pkey, "number_attempt": number_attempts},
-            )
-            return active
-        if action == "code":
-            phone = payload or active
-            pkey = str(phone.get("pkey") or phone.get("activation_id") or "")
-            return client.wait_code(
-                pkey,
-                timeout=180,
-                log=lambda message: db.event(
-                    f"[{email}] [接码] {message}",
-                    detail={"email": email, "scope": "selected", "sms_provider": "firefox"},
-                ),
-            )
-        if action == "success":
-            phone = payload or active
-            db.mark_sms_provider_number_success("firefox", str(phone.get("number") or ""), str(phone.get("code") or ""))
-            db.event(f"[{email}] [接码] FireFox 手机号接码完成", detail={"email": email, "scope": "selected", "sms_provider": "firefox"})
-            return True
-        if action == "bad":
-            phone = payload or active
-            pkey = str(phone.get("pkey") or phone.get("activation_id") or "")
-            client.release_later(pkey, FIREFOX_RELEASE_DELAY_SECONDS)
-            db.mark_sms_provider_number_error("firefox", str(phone.get("number") or ""), str(phone.get("error") or "FireFox phone verification failed"))
-            active = {}
-            retry_same_provider = number_attempts < max_number_attempts
-            db.event(
-                f"[{email}] [接码] FireFox 当前号码不可用，已安排 {FIREFOX_RELEASE_DELAY_SECONDS} 秒后异步释放，"
-                + ("立即申请下一个号码" if retry_same_provider else "三次号码均未完成接码，放弃该供应商"),
-                "warning",
-                detail={"email": email, "scope": "selected", "sms_provider": "firefox", "pkey": pkey, "retry_same_provider": retry_same_provider},
-            )
-            return {"retry_same_provider": retry_same_provider}
-        return None
-
-    return provider
+def _herosms_provider(db: SunnyDB, email: str, proxy_url: str = "", country_override: str = ""):
+    return _smsbower_provider(db, email, proxy_url, country_override, provider_key="herosms")
 
 
 def _combined_phone_provider(db: SunnyDB, email: str, proxy_url: str = "", execution_mode: str = "protocol"):
@@ -1059,8 +978,8 @@ def _combined_phone_provider(db: SunnyDB, email: str, proxy_url: str = "", execu
         candidates.append(("SMSBower", lambda: _smsbower_provider(db, email, proxy_url, "187" if background_us_only else "")))
     if _provider_is_available(db, "smspool"):
         candidates.append(("SMSPool", lambda: _smspool_provider(db, email, proxy_url, "1" if background_us_only else "")))
-    if _provider_is_available(db, "firefox"):
-        candidates.append(("FireFox", lambda: _firefox_provider(db, email, proxy_url, "usa" if background_us_only else "")))
+    if _provider_is_available(db, "herosms"):
+        candidates.append(("HeroSMS", lambda: _herosms_provider(db, email, proxy_url, "187" if background_us_only else "")))
     random.shuffle(candidates)
     if db.usable_phone_count() > 0:
         candidates.append(("自建手机号池", lambda: _phone_provider(db, email)))
@@ -1900,8 +1819,8 @@ def _run_one_impl(
     if wants_rt:
         sms_cfg = db.get_config("phone")
         db.event(
-            f"[{email}] [接码] 接码资源检查：自建号池可用 {db.usable_phone_count()} 个，LubanSMS={'启用' if _provider_is_available(db, 'luban') else '不可用'}，SMSBower={'启用' if _provider_is_available(db, 'smsbower') else '不可用'}，SMSPool={'启用' if _provider_is_available(db, 'smspool') else '不可用'}，FireFox={'启用' if _provider_is_available(db, 'firefox') else '不可用'}",
-            detail={"email": email, "scope": "selected", "sms_provider": "resource_check", "phone_config": {"pool_enabled": sms_cfg.get("pool_enabled"), "luban_enabled": sms_cfg.get("luban_enabled"), "smsbower_enabled": sms_cfg.get("smsbower_enabled"), "smspool_enabled": sms_cfg.get("smspool_enabled"), "firefox_enabled": sms_cfg.get("firefox_enabled")}},
+            f"[{email}] [接码] 接码资源检查：自建号池可用 {db.usable_phone_count()} 个，LubanSMS={'启用' if _provider_is_available(db, 'luban') else '不可用'}，SMSBower={'启用' if _provider_is_available(db, 'smsbower') else '不可用'}，SMSPool={'启用' if _provider_is_available(db, 'smspool') else '不可用'}，HeroSMS={'启用' if _provider_is_available(db, 'herosms') else '不可用'}",
+            detail={"email": email, "scope": "selected", "sms_provider": "resource_check", "phone_config": {"pool_enabled": sms_cfg.get("pool_enabled"), "luban_enabled": sms_cfg.get("luban_enabled"), "smsbower_enabled": sms_cfg.get("smsbower_enabled"), "smspool_enabled": sms_cfg.get("smspool_enabled"), "herosms_enabled": sms_cfg.get("herosms_enabled")}},
         )
         if account.openai_rt:
             require_refresh_token = True
@@ -1918,7 +1837,7 @@ def _run_one_impl(
                 detail={"email": email, "scope": "selected", "explicit_rt_acquire": True},
             )
         elif not account.openai_rt:
-            phone_skipped_reason = "无可用手机号：自建手机号池无可用号码，且 LubanSMS/SMSBower/SMSPool/FireFox 均未启用或未完成配置。本账号只执行 ChatGPT 注册/登录，不进行接码，也不会获取 Refresh Token。"
+            phone_skipped_reason = "无可用手机号：自建手机号池无可用号码，且 HeroSMS/SMSBower/SMSPool/LubanSMS 均未启用或未完成配置。本账号只执行 ChatGPT 注册/登录，不进行接码，也不会获取 Refresh Token。"
             db.event(f"[{email}] [接码] {phone_skipped_reason}", "warning", detail={"email": email, "scope": "selected"})
     elif stage == AGENT_IDENTITY_REVERSE_PROXY:
         db.event(

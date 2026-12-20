@@ -378,7 +378,7 @@ def test_protocol_execution_rejects_number_that_conflicts_with_provider_country(
     with pytest.raises(RuntimeError, match=r"国际区号 \+1 与接码配置 \+60 不一致"):
         flow._prepare_phone_submission(
             Mock(),
-            {"provider": "firefox", "country": "mys", "country_code": "60"},
+            {"provider": "herosms", "country": "mys", "country_code": "60"},
             "+12025550123",
         )
 
@@ -444,7 +444,7 @@ def test_non_us_country_fails_instead_of_submitting_under_us() -> None:
         flow._select_phone_country(page, {"country": "mys", "country_code": "60"}, "+601159137308")
 
 
-def test_firefox_country_metadata_uses_configured_country_details() -> None:
+def test_provider_country_metadata_uses_configured_country_details() -> None:
     db = Mock()
     db.sms_provider_option_extra.return_value = {
         "Country_ID": "mys",

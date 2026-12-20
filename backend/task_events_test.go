@@ -47,7 +47,7 @@ func TestAppendTaskEventInfersStructuredAccountContext(t *testing.T) {
 		"[User.Example@Example.COM] [接码] received OTP 123456 using Bearer abcdefghijklmnopqrstuvwxyz",
 		"log",
 		"warning",
-		map[string]any{"sms_provider": "firefox"},
+		map[string]any{"sms_provider": "herosms"},
 	)
 	if ev.Email != "User.Example@Example.COM" || ev.SubjectKey != "user.example@example.com" {
 		t.Fatalf("unexpected email context: %#v", ev)

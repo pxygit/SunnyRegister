@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -88,204 +87,180 @@ func TestSunnySMSProviderOptionsFetchesOnceAndThenUsesDatabaseCache(t *testing.T
 	}
 }
 
-func TestFetchFireFoxOptionsBuildsCountryAndPricedServiceLists(t *testing.T) {
+func TestHeroSMSCatalogFiltersAvailableCountriesByService(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/init.ashx" {
-			if r.Method != http.MethodPost {
-				t.Fatalf("unexpected country method: %s", r.Method)
+		switch r.URL.Path {
+		case "/stubs/handler_api.php":
+			if r.URL.Query().Get("api_key") != "key" {
+				t.Errorf("missing API key")
 			}
-			_ = r.ParseForm()
-			if r.Form.Get("act") != "PagCountry" {
-				t.Fatalf("unexpected country action: %s", r.Form.Get("act"))
+			switch r.URL.Query().Get("action") {
+			case "getCountries":
+				writeJSON(w, 200, map[string]any{"187": map[string]any{"id": 187, "eng": "USA"}, "6": map[string]any{"id": 6, "eng": "Indonesia"}})
+			case "getServicesList":
+				writeJSON(w, 200, map[string]any{"status": "success", "services": []map[string]any{{"code": "dr", "name": "OpenAI"}, {"code": "tg", "name": "Telegram"}}})
+			default:
+				t.Errorf("unexpected catalog action")
+				w.WriteHeader(400)
 			}
-			writeJSON(w, http.StatusOK, []map[string]any{
-				{"Country_ID": "usa", "Country_Area": 1, "Country_Title": "+1/美国/usa", "Country_PhoneLenth": "10"},
-				{"Country_ID": "idn", "Country_Area": 62, "Country_Title": "+62/印度尼西亚/indonesia", "Country_PhoneLenth": "8,9,10,11,12"},
-			})
-			return
+		case "/api/v1/activations/offers/sms":
+			if r.Header.Get("Authorization") != "ApiKey key" || r.URL.Query().Get("services") != "dr" {
+				t.Errorf("wrong offer request")
+			}
+			writeJSON(w, 200, map[string]any{"data": map[string]any{"dr": map[string]any{
+				"187": map[string]any{"counts": map[string]any{"total": 2}, "map": map[string]any{"0.5": 2}},
+				"6":   map[string]any{"counts": map[string]any{"total": 0}},
+			}}})
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(404)
 		}
-		if r.URL.Path != "/yhapi.ashx" {
-			t.Fatalf("unexpected FireFox path: %s", r.URL.Path)
-		}
-		if r.URL.Query().Get("act") != "getItem" {
-			t.Fatalf("unexpected action: %s", r.URL.Query().Get("act"))
-		}
-		writeJSON(w, http.StatusOK, []map[string]any{
-			{"Item_ID": "1096", "Item_Name": "OpenAI / ChatGpt", "Item_UPrice": "0.6500", "Country_ID": "usa", "Country_Title": "+1/美国/usa"},
-			{"Item_ID": "1008", "Item_Name": "WhatsApp", "Item_UPrice": "2.0000", "Country_ID": "usa", "Country_Title": "+1/美国/usa"},
-			{"Item_ID": "1096", "Item_Name": "OpenAI / ChatGpt", "Item_UPrice": "0.4500", "Country_ID": "idn", "Country_Title": "+62/印度尼西亚/indonesia"},
-		})
 	}))
-	t.Cleanup(provider.Close)
-	cfg := mergeConfig(defaultPhoneConfig(), map[string]any{"firefox_base_url": provider.URL})
-
-	countries, err := fetchFireFoxOptions(context.Background(), "country", "", cfg)
-	if err != nil || len(countries) != 2 {
-		t.Fatalf("countries = %#v, err = %v", countries, err)
-	}
-	if countries[1]["value"] != "usa" || countries[1]["label"] != "美国 / usa (+1)" {
-		t.Fatalf("unexpected FireFox country: %#v", countries[1])
-	}
-	services, err := fetchFireFoxOptions(context.Background(), "service", "usa", cfg)
+	defer provider.Close()
+	cfg := mergeConfig(defaultPhoneConfig(), map[string]any{"herosms_api_key": "key", "herosms_base_url": provider.URL})
+	services, err := fetchHeroSMSOptions(t.Context(), "service", "", cfg)
 	if err != nil || len(services) != 2 {
-		t.Fatalf("services = %#v, err = %v", services, err)
+		t.Fatalf("services=%#v, err=%v", services, err)
 	}
-	if services[0]["label"] != "OpenAI / ChatGpt · 0.6500" {
-		t.Fatalf("unexpected FireFox service label: %#v", services[0])
+	countries, err := fetchHeroSMSOptions(t.Context(), "country", "dr", cfg)
+	if err != nil || len(countries) != 1 || countries[0]["value"] != "187" {
+		t.Fatalf("countries=%#v,err=%v", countries, err)
 	}
 }
 
-func TestSunnyFireFoxCountriesEndpointUsesCountryMetadata(t *testing.T) {
+func TestHeroSMSBalanceUsesConfiguredEndpointAndKey(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/init.ashx" || r.Method != http.MethodPost {
-			t.Fatalf("country request used %s %s", r.Method, r.URL.Path)
+		if r.URL.Query().Get("action") != "getBalance" || r.URL.Query().Get("api_key") != "key" {
+			t.Errorf("wrong balance request")
 		}
-		_ = r.ParseForm()
-		if r.Form.Get("act") != "PagCountry" {
-			t.Fatalf("unexpected country action: %s", r.Form.Get("act"))
-		}
-		writeJSON(w, http.StatusOK, []map[string]any{
-			{"Country_ID": "usa", "Country_Area": 1, "Country_Title": "+1/美国/usa"},
-			{"Country_ID": "jpn", "Country_Area": 81, "Country_Title": "+81/日本/japan"},
-		})
+		_, _ = w.Write([]byte("ACCESS_BALANCE:12.34"))
 	}))
-	t.Cleanup(provider.Close)
+	defer provider.Close()
 	s := newSunnySMSOptionsTestServer(t)
-	s.sunnySaveConfig(sunnyCfgPhone, mergeConfig(defaultPhoneConfig(), map[string]any{"firefox_base_url": provider.URL}))
-	req := httptest.NewRequest(http.MethodGet, "/api/sunny/phones/provider-options?provider=firefox&kind=countries", nil)
+	body, _ := json.Marshal(map[string]any{"herosms_base_url": provider.URL, "herosms_api_key": "key"})
 	rec := httptest.NewRecorder()
-
-	s.sunnySMSProviderOptions(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	var response struct {
-		Items []map[string]any `json:"items"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if len(response.Items) != 2 || response.Items[0]["kind"] != "country" {
-		t.Fatalf("unexpected country endpoint response: %#v", response.Items)
-	}
-	var wrongKindRows int64
-	if err := s.db.Model(&SunnySMSProviderOption{}).Where("provider = ? AND kind = ?", "firefox", "countrie").Count(&wrongKindRows).Error; err != nil || wrongKindRows != 0 {
-		t.Fatalf("legacy typo cache rows = %d, err = %v", wrongKindRows, err)
+	s.sunnyPhones(rec, httptest.NewRequest(http.MethodPost, "/api/sunny/phones/herosms/check", bytes.NewReader(body)), []string{"herosms", "check"})
+	if rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte("12.34")) {
+		t.Fatalf("balance response %d %s", rec.Code, rec.Body.String())
 	}
 }
 
-func TestSunnyCheckFireFoxUsesAPITokenDirectly(t *testing.T) {
-	var calls atomic.Int32
+func TestPhoneConfigRemovesRetiredProviderAndValidatesPrices(t *testing.T) {
+	cfg := mergeConfig(defaultPhoneConfig(), map[string]any{"firefox_enabled": true, "firefox_api_token": "old-key"})
+	removeRetiredSMSConfig(cfg)
+	if _, ok := cfg["firefox_enabled"]; ok {
+		t.Fatal("retired configuration remains")
+	}
+	if _, ok := cfg["firefox_api_token"]; ok {
+		t.Fatal("retired credential remains")
+	}
+	for _, price := range []any{-1, 0, 0.5} {
+		cfg["herosms_max_price"] = price
+		if err := validateSMSPrices(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, price := range []any{-2, -0.5, "invalid", "NaN"} {
+		cfg["herosms_max_price"] = price
+		if err := validateSMSPrices(cfg); err == nil {
+			t.Fatalf("accepted invalid price %v", price)
+		}
+	}
+}
+
+func TestServiceCountryCacheIsSeparated(t *testing.T) {
+	s := newSunnySMSOptionsTestServer(t)
+	s.sunnySaveSMSProviderOptions("herosms", "country", "dr", []map[string]any{{"value": "187", "label": "USA"}})
+	s.sunnySaveSMSProviderOptions("herosms", "country", "tg", []map[string]any{{"value": "6", "label": "Indonesia"}})
+	countries := s.sunnyCachedSMSProviderOptions("herosms", "country", "dr")
+	if len(countries) != 1 || countries[0]["value"] != "187" {
+		t.Fatalf("mixed service countries: %#v", countries)
+	}
+}
+
+func TestLubanCatalogPaginatesAndUsesServiceCountries(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if r.URL.Query().Get("act") != "myInfo" {
-			t.Fatalf("unexpected action: %s", r.URL.Query().Get("act"))
+		if r.URL.Query().Get("apikey") != "key" {
+			t.Errorf("missing Luban API key")
 		}
-		if r.URL.Query().Get("token") != "stable-token_3" {
-			t.Fatalf("unexpected token: %s", r.URL.Query().Get("token"))
+		switch r.URL.Path {
+		case "/List":
+			if r.URL.Query().Get("service") == "" {
+				switch r.URL.Query().Get("page") {
+				case "1":
+					writeJSON(w, 200, map[string]any{"code": 0, "msg": []map[string]any{{"service_id": "1", "service_name": "OpenAI", "country_name_en": "USA"}}})
+				case "2":
+					writeJSON(w, 200, map[string]any{"code": 0, "msg": []map[string]any{{"service_id": "2", "service_name": "Telegram", "country_name_en": "Indonesia"}}})
+				default:
+					writeJSON(w, 200, map[string]any{"code": 0, "msg": []any{}})
+				}
+			} else if r.URL.Query().Get("page") == "1" {
+				if r.URL.Query().Get("service") != "OpenAI" {
+					t.Errorf("country list did not filter service")
+				}
+				writeJSON(w, 200, map[string]any{"code": 0, "msg": []map[string]any{{"service_id": "1", "service_name": "OpenAI", "country_name_en": "USA"}}})
+			} else {
+				writeJSON(w, 200, map[string]any{"code": 0, "msg": []any{}})
+			}
+		case "/countries":
+			writeJSON(w, 200, map[string]any{"code": 0, "msg": []map[string]any{{"id": "1", "name_en": "USA", "name_cn": "美国"}, {"id": "6", "name_en": "Indonesia", "name_cn": "印尼"}}})
+		case "/getBalance":
+			writeJSON(w, 200, map[string]any{"code": 0, "balance": "9.99"})
+		default:
+			t.Errorf("unexpected Luban path %s", r.URL.Path)
+			w.WriteHeader(404)
 		}
-		if r.URL.Query().Has("ApiName") || r.URL.Query().Has("PassWord") {
-			t.Fatalf("login credentials must not be sent: %s", r.URL.RawQuery)
-		}
-		_, _ = w.Write([]byte("1|12.34|1|0"))
 	}))
-	t.Cleanup(provider.Close)
+	defer provider.Close()
+	cfg := mergeConfig(defaultPhoneConfig(), map[string]any{"luban_base_url": provider.URL, "luban_api_key": "key"})
+	services, err := fetchLubanSMSOptions(t.Context(), "service", "", cfg)
+	if err != nil || len(services) != 2 {
+		t.Fatalf("Luban services=%#v,err=%v", services, err)
+	}
+	countries, err := fetchLubanSMSOptions(t.Context(), "country", "OpenAI", cfg)
+	if err != nil || len(countries) != 1 || countries[0]["value"] != "USA" {
+		t.Fatalf("Luban countries=%#v,err=%v", countries, err)
+	}
 	s := newSunnySMSOptionsTestServer(t)
-	body, _ := json.Marshal(map[string]any{
-		"firefox_base_url":  provider.URL,
-		"firefox_api_token": "stable-token_3",
-	})
-	req := httptest.NewRequest(http.MethodPost, "/api/sunny/phones/firefox/check", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
+	body, _ := json.Marshal(cfg)
 	rec := httptest.NewRecorder()
-
-	s.sunnyCheckFireFox(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	var response map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response["balance"] != "12.34" {
-		t.Fatalf("unexpected response: %s, err = %v", rec.Body.String(), err)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("calls = %d, want 1", calls.Load())
+	s.sunnyCheckLubanSMS(rec, httptest.NewRequest(http.MethodPost, "/api/sunny/phones/luban/check", bytes.NewReader(body)))
+	if rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte("9.99")) {
+		t.Fatalf("Luban balance response %d %s", rec.Code, rec.Body.String())
 	}
 }
 
-func TestSunnyCheckFireFoxAcceptsLegacyPasswordFieldAsToken(t *testing.T) {
-	var calls atomic.Int32
+func TestSMSPoolAndSMSBowerCountriesFollowSelectedService(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if r.URL.Query().Get("act") != "myInfo" || r.URL.Query().Get("token") != "legacy-token_3" {
-			t.Fatalf("unexpected legacy token request: %s", r.URL.RawQuery)
+		switch r.URL.Path {
+		case "/country/retrieve_all":
+			writeJSON(w, 200, []map[string]any{{"ID": 1, "name": "USA"}, {"ID": 6, "name": "Indonesia"}})
+		case "/request/pricing":
+			if r.URL.Query().Get("service") != "671" {
+				t.Errorf("missing service filter")
+			}
+			writeJSON(w, 200, []map[string]any{{"service": 671, "country": 6, "pool": 1, "price": "0.2"}})
+		case "/stubs/handler_api.php":
+			if r.URL.Query().Get("action") == "getCountries" {
+				writeJSON(w, 200, map[string]any{"187": map[string]any{"id": 187, "eng": "USA"}, "6": map[string]any{"id": 6, "eng": "Indonesia"}})
+			} else {
+				if r.URL.Query().Get("service") != "dr" {
+					t.Errorf("missing SMSBower service filter")
+				}
+				writeJSON(w, 200, map[string]any{"6": map[string]any{"dr": map[string]any{"cost": 0.2, "count": 2}}, "187": map[string]any{"dr": map[string]any{"cost": 0.5, "count": 0}}})
+			}
+		default:
+			w.WriteHeader(404)
 		}
-		_, _ = w.Write([]byte("1|5.67|1|0"))
 	}))
-	t.Cleanup(provider.Close)
-	s := newSunnySMSOptionsTestServer(t)
-	body, _ := json.Marshal(map[string]any{
-		"firefox_base_url": provider.URL,
-		"firefox_password": "legacy-token_3",
-	})
-	req := httptest.NewRequest(http.MethodPost, "/api/sunny/phones/firefox/check", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-
-	s.sunnyCheckFireFox(rec, req)
-
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("5.67")) {
-		t.Fatalf("unexpected legacy token response: status=%d body=%s", rec.Code, rec.Body.String())
+	defer provider.Close()
+	cfg := mergeConfig(defaultPhoneConfig(), map[string]any{"smspool_base_url": provider.URL, "smsbower_base_url": provider.URL, "smsbower_api_key": "key"})
+	countries, err := fetchSMSPoolOptions(t.Context(), "country", "671", cfg)
+	if err != nil || len(countries) != 1 || countries[0]["value"] != "6" {
+		t.Fatalf("SMSPool countries=%#v,err=%v", countries, err)
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("legacy token called FireFox API %d times", calls.Load())
-	}
-}
-
-func TestSunnyCheckFireFoxExplainsInvalidToken(t *testing.T) {
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("0|-2"))
-	}))
-	t.Cleanup(provider.Close)
-	s := newSunnySMSOptionsTestServer(t)
-	body, _ := json.Marshal(map[string]any{
-		"firefox_base_url":  provider.URL + "/yhapi.ashx",
-		"firefox_api_token": "invalid-token_3",
-	})
-	req := httptest.NewRequest(http.MethodPost, "/api/sunny/phones/firefox/check", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-
-	s.sunnyCheckFireFox(rec, req)
-
-	if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte("update the API Token")) {
-		t.Fatalf("unexpected FireFox error response: status=%d body=%s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestSunnyPhoneConfigMigratesLegacyFireFoxToken(t *testing.T) {
-	s := newSunnySMSOptionsTestServer(t)
-	s.sunnySaveConfig(sunnyCfgPhone, mergeConfig(defaultPhoneConfig(), map[string]any{
-		"firefox_api_name": "legacy-account",
-		"firefox_password": "legacy-token_3",
-	}))
-
-	req := httptest.NewRequest(http.MethodGet, "/api/sunny/phones/config", nil)
-	rec := httptest.NewRecorder()
-	s.sunnyPhones(rec, req, []string{"config"})
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	var response map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if response["firefox_api_token"] != "legacy-token_3" {
-		t.Fatalf("legacy token was not migrated: %#v", response)
-	}
-	if response["firefox_api_name"] != "" || response["firefox_password"] != "" {
-		t.Fatalf("legacy login fields must not be returned: %#v", response)
+	countries, err = fetchSMSBowerOptions(t.Context(), "country", "dr", cfg)
+	if err != nil || len(countries) != 1 || countries[0]["value"] != "6" {
+		t.Fatalf("SMSBower countries=%#v,err=%v", countries, err)
 	}
 }
