@@ -3000,26 +3000,28 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
           <button type="button" aria-label={`${t === zh ? "启用" : "Enable"} ${name}`} disabled={busy} className={cn("sr-switch-only",enabled && "on")} onClick={()=>void savePhoneSwitch(`${key}_enabled`,!enabled)}><span/></button>
         </div>
         {enabled && <div className="sr-sms-provider-form mt-4 space-y-3">
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="sr-sms-provider-top-row">
             <div><Label>{t.smsbowerBaseURL}</Label><Input value={phoneCfg[`${key}_base_url`] ?? baseURL} onChange={(event)=>update("base_url",event.target.value)} placeholder={baseURL}/></div>
             <div><Label>API Key</Label><Input type="password" autoComplete="new-password" value={phoneCfg[`${key}_api_key`] || ""} onChange={(event)=>update("api_key",event.target.value)}/></div>
             <div><Label>{t.smsbowerService}</Label><ProviderOptionSelect value={String(phoneCfg[`${key}_default_service`] ?? service)}
               onChange={(value)=>update("default_service",value)} options={serviceOptions} placeholder={`${service} · OpenAI / ChatGPT`}
               searchPlaceholder={t.providerOptionSearch} noResultsLabel={optionsLoading[serviceKey] ? t.loadingData : t.providerOptionNoResults}/></div>
-            <div><Label>{t.smsbowerCountry}</Label><ProviderOptionSelect value={String(phoneCfg[`${key}_default_country`] ?? country)}
+          </div>
+          <div className="sr-sms-provider-bottom-row">
+            <div className="sr-sms-provider-country"><Label>{t.smsbowerCountry}</Label><ProviderOptionSelect value={String(phoneCfg[`${key}_default_country`] ?? country)}
               onChange={(value)=>update("default_country",value)} options={countryOptions} placeholder={`${country} · ${t === zh ? "美国" : "United States"}`}
               searchPlaceholder={t.providerOptionSearch} noResultsLabel={optionsLoading[countryKey] ? t.loadingData : t.providerOptionNoResults}/></div>
-            {key !== "luban" && <div><Label tip={t === zh ? "0 自动选择最低可用价格；-1 不限制最大价格；正数为价格上限。" : "0 selects the lowest available price, -1 removes the price cap, a positive value sets the cap."}>{t.smsbowerMaxPrice}</Label>
+            {key !== "luban" && <div className="sr-sms-provider-price"><Label tip={t === zh ? "0 自动选择最低可用价格；-1 不限制最大价格；正数为价格上限。" : "0 selects the lowest available price, -1 removes the price cap, a positive value sets the cap."}>{t.smsbowerMaxPrice}</Label>
               <Input type="number" min={-1} step="any" value={phoneCfg[`${key}_max_price`] ?? 0} onChange={(event)=>update("max_price",event.target.value === "" ? "" : Number(event.target.value))}/></div>}
+            <div className="sr-sms-provider-actions">
+              {providerChecks[key] && <span className="sr-inline-result" title={providerChecks[key]}>{providerChecks[key]}</span>}
+              <Button variant="outline" disabled={optionsLoading[serviceKey] || optionsLoading[countryKey]} onClick={()=>{void loadProviderOptions(key,"services",phoneCfg);void loadProviderOptions(key,"countries",phoneCfg);}}><RefreshCw className="mr-2 h-4 w-4"/>{t.refreshProviderOptions}</Button>
+              <Button variant="outline" onClick={()=>void checkProvider(key)}><RefreshCw className="mr-2 h-4 w-4"/>{t.smsbowerCheck}</Button>
+              <Button disabled={busy || !configChanged(key)} onClick={()=>void saveProvider(key)}><Save className="mr-2 h-4 w-4"/>{t.save}</Button>
+            </div>
           </div>
           {key === "luban" && phoneCfg.luban_service_id && <p className="text-sm text-slate-500">{t === zh ? `当前使用供应商编号 ${phoneCfg.luban_service_id}。保存服务和国家后，将按最低报价自动选择供应商。` : `Currently using supplier ${phoneCfg.luban_service_id}. Save the service and country to select the lowest-priced supplier automatically.`}</p>}
           {(optionErrors[serviceKey] || optionErrors[countryKey]) && <p className="text-sm text-red-600" role="alert">{optionErrors[serviceKey] || optionErrors[countryKey]}</p>}
-          <div className="sr-sms-provider-actions">
-            {providerChecks[key] && <span className="sr-inline-result">{providerChecks[key]}</span>}
-            <Button variant="outline" disabled={optionsLoading[serviceKey] || optionsLoading[countryKey]} onClick={()=>{void loadProviderOptions(key,"services",phoneCfg);void loadProviderOptions(key,"countries",phoneCfg);}}><RefreshCw className="mr-2 h-4 w-4"/>{t.refreshProviderOptions}</Button>
-            <Button variant="outline" onClick={()=>void checkProvider(key)}><RefreshCw className="mr-2 h-4 w-4"/>{t.smsbowerCheck}</Button>
-            <Button disabled={busy || !configChanged(key)} onClick={()=>void saveProvider(key)}><Save className="mr-2 h-4 w-4"/>{t.save}</Button>
-          </div>
         </div>}
       </Card>;
     })}

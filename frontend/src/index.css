@@ -2401,27 +2401,30 @@ button:not(:disabled):active { transform: translateY(0) scale(.985); }
 }
 .sr-sms-provider-top-row {
   display: grid;
-  grid-template-columns: minmax(300px, .9fr) minmax(180px, 1fr) minmax(180px, 1fr) 132px;
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
   align-items: end;
 }
-
-.sr-sms-provider-bottom-row {
-  display: grid;
-  grid-template-columns: minmax(320px, 1fr) auto;
-  gap: 12px;
-  align-items: end;
-}
+.sr-sms-provider-top-row > div,
+.sr-sms-provider-country,
 .sr-sms-provider-api {
   min-width: 0;
+}
+.sr-sms-provider-bottom-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+}
+.sr-sms-provider-country {
+  flex: 0 0 calc((100% - 32px) / 3);
 }
 .sr-provider-option-select {
   width: 100%;
   min-width: 0;
 }
 .sr-sms-provider-price {
-  width: 132px;
-  justify-self: end;
+  flex: 1 1 104px;
+  min-width: 104px;
 }
 .sr-sms-provider-actions {
   display: flex;
@@ -2430,25 +2433,36 @@ button:not(:disabled):active { transform: translateY(0) scale(.985); }
   gap: 8px;
   min-width: max-content;
 }
-@media (max-width: 1100px) {
-  .sr-sms-provider-top-row {
-    grid-template-columns: minmax(260px, 1fr) minmax(160px, 1fr);
-  }
-
-  .sr-sms-provider-price {
-    width: 100%;
-    justify-self: stretch;
-  }
+.sr-sms-provider-bottom-row .sr-sms-provider-actions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.sr-sms-provider-bottom-row .sr-inline-result {
+  min-width: 0;
+  max-width: none;
+}
+@media (max-width: 900px) {
+  .sr-sms-provider-top-row,
   .sr-sms-provider-bottom-row {
-    grid-template-columns: 1fr;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sr-sms-provider-top-row > :last-child,
+  .sr-sms-provider-bottom-row .sr-sms-provider-actions {
+    grid-column: 1 / -1;
   }
 }
 @media (max-width: 720px) {
-  .sr-sms-provider-top-row {
-    grid-template-columns: 1fr;
+  .sr-sms-provider-top-row,
+  .sr-sms-provider-bottom-row {
+    grid-template-columns: minmax(0, 1fr);
   }
-
-  .sr-sms-provider-actions {
+  .sr-sms-provider-actions,
+  .sr-sms-provider-bottom-row .sr-sms-provider-actions {
     min-width: 0;
     flex-wrap: wrap;
   }
