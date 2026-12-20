@@ -348,6 +348,8 @@ def test_protocol_registration_completes_without_browser() -> None:
     passwordless_request = next(item for item in session.requests if item[1].endswith("/api/accounts/passwordless/send-otp"))
     register_request = next(item for item in session.requests if item[1].endswith("/api/accounts/user/register"))
     assert passwordless_request[2]["headers"]["openai-auth-page"] == "initial-page"
+    assert passwordless_request[2]["headers"]["content-type"] == "application/json"
+    assert passwordless_request[2]["data"] == "{}"
     assert register_request[2]["headers"]["openai-auth-page"] == "password-page"
     assert "https://chatgpt.com/api/auth/session" in urls
     assert all("playwright" not in url and "camoufox" not in url for url in urls)

@@ -810,12 +810,14 @@ class ProtocolRegistrationFlow:
             step="Prime password-first registration state",
             headers={
                 "accept": "application/json",
+                "content-type": "application/json",
                 "origin": AUTH_BASE_URL,
                 "referer": f"{AUTH_BASE_URL}/",
                 "oai-device-id": self.device_id,
                 **self._auth_page_headers(verification_url),
                 **generate_datadog_trace_headers(),
             },
+            data="{}",
         )
         if response.status_code != 200:
             raise _response_error(response, "Prime password-first registration state")
