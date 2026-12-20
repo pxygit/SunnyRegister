@@ -287,13 +287,17 @@ def test_protocol_registration_completes_without_browser() -> None:
         FakeResponse(payload={"csrfToken": "csrf-token"}),
         FakeResponse(payload={"url": "https://auth.openai.com/authorize"}),
         FakeResponse(text="auth page"),
-        FakeResponse(text="password page"),
         sentinel_response(),
-        FakeResponse(payload={"page": {"type": "email_otp_verification"}, "continue_url": "https://auth.openai.com/email-verification"}),
+        FakeResponse(payload={"page": {"type": "email_otp_verification"}, "continue_url": "https://auth.openai.com/email-verification?auth_page=initial-page"}),
         FakeResponse(text="verification page"),
         FakeResponse(payload={}),
-        FakeResponse(payload={"continue_url": "https://auth.openai.com/email-verification"}),
-        FakeResponse(payload={"page": {"type": "about_you"}, "continue_url": "https://auth.openai.com/about-you"}),
+        FakeResponse(payload={"page": {"type": "email_otp_verification"}, "continue_url": "https://auth.openai.com/email-verification?auth_page=password-page"}),
+        FakeResponse(text="password page"),
+        sentinel_response(),
+        FakeResponse(payload={"page": {"type": "email_otp_send"}, "continue_url": "https://auth.openai.com/api/accounts/email-otp/send"}),
+        FakeResponse(text="verification page", url="https://auth.openai.com/email-verification?auth_page=otp-page"),
+        FakeResponse(payload={}),
+        FakeResponse(payload={"page": {"type": "about_you"}, "continue_url": "https://auth.openai.com/about-you?auth_page=about-page"}),
         FakeResponse(payload={}),
         sentinel_response(),
         FakeResponse(payload={"continue_url": "https://chatgpt.com/api/auth/callback/openai?code=test"}),
@@ -325,13 +329,14 @@ def test_protocol_registration_completes_without_browser() -> None:
     assert result["execution_mode"] == "protocol"
     assert result["protocol_challenge_strategy"] == "native_headless"
     assert result["sentinel_runtime_used"] is False
-    assert result["protocol_traffic"]["requests"] == 16
+    assert result["protocol_traffic"]["requests"] == 20
     assert result["protocol_traffic"]["total_bytes"] > 0
-    assert traffic_meter.snapshot()["requests"] == 16
+    assert traffic_meter.snapshot()["requests"] == 20
     assert traffic_meter.snapshot()["total_bytes"] > 0
     assert set(traffic_meter.snapshot()["by_kind"]) == {"protocol_http"}
     assert checkpoints == [
         "protocol_started",
+        "email_submitted",
         "password_created",
         "email_verified",
         "auth_completed",
@@ -340,6 +345,10 @@ def test_protocol_registration_completes_without_browser() -> None:
     assert session.closed is True
     assert not session.responses
     urls = [url for _method, url, _kwargs in session.requests]
+    passwordless_request = next(item for item in session.requests if item[1].endswith("/api/accounts/passwordless/send-otp"))
+    register_request = next(item for item in session.requests if item[1].endswith("/api/accounts/user/register"))
+    assert passwordless_request[2]["headers"]["openai-auth-page"] == "initial-page"
+    assert register_request[2]["headers"]["openai-auth-page"] == "password-page"
     assert "https://chatgpt.com/api/auth/session" in urls
     assert all("playwright" not in url and "camoufox" not in url for url in urls)
     assert FakeReader.instances[-1].proxy_url == "http://proxy.example:8080"
@@ -351,6 +360,17 @@ def test_registration_password_first_then_email_verification() -> None:
     flow = ProtocolRegistrationFlow(account, session=FakeSession([]))
     flow.auth_page_url = "https://auth.openai.com/create-account"
     flow._start_next_auth = lambda: None
+    flow._authorize_email = Mock(return_value={
+        "page": {"type": "email_otp_verification"},
+        "continue_url": "https://auth.openai.com/email-verification?auth_page=initial-page",
+    })
+    flow._prepare_password_first_registration = Mock(return_value=(
+        {
+            "page": {"type": "email_otp_verification"},
+            "continue_url": "https://auth.openai.com/email-verification?auth_page=password-page",
+        },
+        "https://auth.openai.com/email-verification?auth_page=password-page",
+    ))
     flow._submit_password = Mock(side_effect=[
         {
             "page": {"type": "email_otp_verification"},
@@ -382,6 +402,8 @@ def test_registration_password_first_then_email_verification() -> None:
         result = flow.run()
 
     assert result["access_token"] == "access"
+    flow._authorize_email.assert_called_once()
+    flow._prepare_password_first_registration.assert_called_once()
     flow._verify_email.assert_called_once()
     assert flow._submit_password.call_count == 2
     flow._create_account.assert_called_once()
@@ -450,7 +472,7 @@ def test_protocol_challenge_exports_browser_handoff_checkpoint() -> None:
     flow._start_next_auth = Mock()
     challenge = ProtocolChallengeRequired("Sentinel oauth_create_account requires a browser challenge")
     challenge.challenge_flow = "oauth_create_account"
-    flow._submit_password = Mock(side_effect=challenge)
+    flow._authorize_email = Mock(side_effect=challenge)
 
     with patch("sunny_core.protocol_auth.create_mailbox_reader", FakeReader):
         with pytest.raises(ProtocolChallengeRequired) as raised:
