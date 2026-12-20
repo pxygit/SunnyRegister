@@ -17,6 +17,7 @@ from .auth_challenges import generate_totp
 from .browser_traffic import ProxyTrafficMeter, _response_body_bytes, suspend_http_traffic_hook
 from .mailbox import MailAccount, create_mailbox_reader
 from .proxy import normalize_proxy_url
+from .task_wait import wait_for_result
 from .sentinel import (
     SENTINEL_FRAME_URL,
     SENTINEL_REQ_URL,
@@ -968,14 +969,12 @@ class ProtocolRegistrationFlow:
                 raise ProtocolRegistrationError("Email OTP is required, but no url_api mail endpoint is configured")
             self.reader = create_mailbox_reader(self.account, self.log, self.mailbox_proxy_url)
             self.reader.connect()
-        deadline = time.monotonic() + max(1, int(timeout))
-        while time.monotonic() < deadline:
-            self._check_cancelled()
-            try:
-                return self.reader.wait_for_code(min_timestamp, timeout=10)
-            except TimeoutError:
-                continue
-        raise TimeoutError(f"Timed out waiting for OpenAI email OTP after {int(timeout)} seconds")
+        return wait_for_result(
+            lambda budget: self.reader.wait_for_code(min_timestamp, timeout=budget),
+            timeout=timeout,
+            check_cancelled=self._check_cancelled,
+            timeout_message=f"Timed out waiting for OpenAI email OTP after {timeout} seconds",
+        )
 
     def _send_email_otp(self, verification_url: str, *, resend: bool = False) -> tuple[float, str]:
         requested_at = time.time() - 2
@@ -1358,7 +1357,9 @@ class ProtocolRegistrationFlow:
                 try:
                     callback_result = self.post_registration_callback(_ProtocolCallbackSession(self), dict(result)) or {}
                 except Exception as exc:
-                    if self.should_cancel():
+                    from .openai_auth import TaskCancelledError
+
+                    if isinstance(exc, TaskCancelledError) or self.should_cancel():
                         raise
                     callback_result = {"complete": False, "errors": [str(exc)]}
                     self.log(f"[认证] 协议登录密钥附加步骤失败，保留当前协议登录态：{str(exc)[:300]}")
@@ -1378,8 +1379,11 @@ class ProtocolRegistrationFlow:
                     for key in ("access_token", "session_json", "storage_state_json"):
                         if key in refreshed:
                             result[key] = refreshed[key]
+            # Include requests made by the optional password/2FA callback.
+            result["protocol_traffic"] = self.traffic.snapshot()
             if self.generated_password:
                 result["generated_chatgpt_password"] = self.generated_password
+            self._check_cancelled()
             self.log("[认证] 纯协议注册/登录完成，已读取 ChatGPT Session")
             traffic = result["protocol_traffic"]
             suffix = "；不含 Sentinel 窄浏览器运行时资源" if self._sentinel_runtime is not None else ""

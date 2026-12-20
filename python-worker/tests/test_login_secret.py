@@ -880,9 +880,10 @@ class LoginSecretTests(unittest.TestCase):
                 return 200, {}, ""
 
         flow = Flow(self._account())
+        flow._wait_for_reauth_code = Mock(side_effect=[TimeoutError("mailbox timeout"), "654321"])
         result = flow._reauthenticate("https://chatgpt.com/?action=add_password")
         self.assertEqual(result["accessToken"], "access-token")
-        self.assertEqual([timeout for _timestamp, timeout in flow.reader.calls], [30, 60])
+        self.assertEqual([item.args[3] for item in flow._wait_for_reauth_code.call_args_list], [30, 60])
         send_requests = [item for item in flow.requests if item[1].endswith("/api/accounts/email-otp/send")]
         self.assertEqual(len(send_requests), 1)
         self.assertEqual(send_requests[0][2]["headers"]["referer"], "https://auth.openai.com/authorize")
@@ -924,9 +925,10 @@ class LoginSecretTests(unittest.TestCase):
                 raise AssertionError(f"unexpected request: {method} {url}")
 
         flow = Flow(self._account())
+        flow._wait_for_reauth_code = Mock(side_effect=TimeoutError("mailbox timeout"))
         with self.assertRaisesRegex(TimeoutError, "主动请求协议重认证验证码后等待 60 秒"):
             flow._reauthenticate("https://chatgpt.com/?action=add_password")
-        self.assertEqual(flow.reader.calls, [30, 60])
+        self.assertEqual([item.args[3] for item in flow._wait_for_reauth_code.call_args_list], [30, 60])
         self.assertEqual(flow.send_count, 1)
 
     def test_protocol_password_reauthentication_tries_recent_code_then_distinct_code(self):
@@ -1049,7 +1051,7 @@ class LoginSecretTests(unittest.TestCase):
         )
         self.assertEqual(result["accessToken"], "access-token")
         self.assertEqual(flow.codes, ["654321"])
-        self.assertEqual(flow.reader.calls, [30])
+        self.assertEqual(flow.reader.calls, [10])
         self.assertTrue(any("已超过复用窗口" in item for item in flow.logs))
         self.assertTrue(any("已使用邮箱渠道最新验证码完成重认证" in item for item in flow.logs))
 
@@ -1155,7 +1157,7 @@ class LoginSecretTests(unittest.TestCase):
         flow._reauthenticate("https://chatgpt.com/?action=add_password", prefer_recent_email_code=True)
 
         self.assertEqual(flow.codes, ["123456", "654321"])
-        self.assertEqual(flow.reader.calls, [30])
+        self.assertEqual(flow.reader.calls, [10])
 
     def test_protocol_challenge_is_exposed_for_native_browser_takeover(self):
         account = self._account()
@@ -1972,9 +1974,7 @@ class LoginSecretTests(unittest.TestCase):
         account = self._account()
         account.totp_secret = ""
         flow = Flow(account)
-        with patch("sunny_core.login_secret.generate_totp", return_value="123456"), patch(
-            "sunny_core.login_secret.time.sleep"
-        ):
+        with patch("sunny_core.login_secret.generate_totp", return_value="123456"), patch.object(flow, "_sleep"):
             flow._setup_2fa("access-token")
 
         enroll = next(item for item in flow.mfa_calls if item[1].endswith("/accounts/mfa/enroll"))

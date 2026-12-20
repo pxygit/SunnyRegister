@@ -12,8 +12,9 @@ from .auth_challenges import generate_totp
 from .browser_backend import open_registration_browser
 from .browser_traffic import BrowserTrafficOptimizer, ProxyTrafficMeter
 from .mailbox import MailAccount, create_mailbox_reader
-from .openai_auth import CHATGPT_BASE_URL, generate_register_fingerprint
+from .openai_auth import CHATGPT_BASE_URL, TaskCancelledError, generate_register_fingerprint
 from .sentinel import generate_datadog_trace_headers
+from .task_wait import sleep_with_cancel, wait_for_result
 
 AUTH_BASE_URL = "https://auth.openai.com"
 PASSWORD_ADD_URL = f"{AUTH_BASE_URL}/api/accounts/password/add"
@@ -47,6 +48,10 @@ def _is_account_deactivated_text(value: Any) -> bool:
 
 class MFAReauthenticationRequired(RuntimeError):
     pass
+
+
+class _ProtocolAuthSessionExpired(RuntimeError):
+    """The server explicitly requires a new sign-in transaction."""
 
 
 class LoginSecretRateLimitError(RuntimeError):
@@ -1531,8 +1536,6 @@ class ProtocolLoginSecretSetupFlow:
 
     def _check_cancelled(self) -> None:
         if self.should_cancel():
-            from .openai_auth import TaskCancelledError
-
             raise TaskCancelledError("Task cancelled by user")
 
     def _reader_instance(self):
@@ -1543,14 +1546,25 @@ class ProtocolLoginSecretSetupFlow:
 
     _recent_email_code_usable = staticmethod(LoginSecretSetupFlow._recent_email_code_usable)
 
+    def _sleep(self, seconds: float) -> None:
+        sleep_with_cancel(seconds, self._check_cancelled)
+
     @staticmethod
-    def _wait_for_code(reader, min_timestamp: float, timeout: int) -> str:
+    def _read_code(reader, min_timestamp: float, timeout: float) -> str:
         try:
             return reader.wait_for_code(min_timestamp, timeout)
         except TypeError as exc:
             if "positional" not in str(exc) and "argument" not in str(exc):
                 raise
             return reader.wait_for_code(min_timestamp)
+
+    def _wait_for_code(self, reader, min_timestamp: float, timeout: float) -> str:
+        return wait_for_result(
+            lambda budget: self._read_code(reader, min_timestamp, budget),
+            timeout=timeout,
+            check_cancelled=self._check_cancelled,
+            timeout_message=f"Timed out waiting for OpenAI email OTP after {timeout} seconds",
+        )
 
     def _wait_for_distinct_code(
         self,
@@ -1559,20 +1573,20 @@ class ProtocolLoginSecretSetupFlow:
         excluded_codes: set[str],
         timeout: int,
     ) -> str:
-        deadline = time.monotonic() + max(1, int(timeout))
-        cursor = min_timestamp
-        while time.monotonic() < deadline:
-            remaining = max(1, min(10, int(deadline - time.monotonic())))
-            try:
-                code = str(self._wait_for_code(reader, cursor, remaining) or "").strip()
-            except TimeoutError:
-                continue
+        def poll(budget: float) -> str:
+            code = str(self._read_code(reader, min_timestamp, budget) or "").strip()
             if re.fullmatch(r"\d{6}", code) and code not in excluded_codes:
                 return code
             if code:
                 self.log("[邮箱] 邮箱读取器返回了历史验证码，继续等待不同的新验证码")
-            time.sleep(0.25)
-        raise TimeoutError(f"在 {int(timeout)} 秒内未获取到不同的新邮箱验证码")
+            raise TimeoutError("Mailbox has no distinct new email OTP yet")
+
+        return wait_for_result(
+            poll,
+            timeout=timeout,
+            check_cancelled=self._check_cancelled,
+            timeout_message=f"在 {timeout} 秒内未获取到不同的新邮箱验证码",
+        )
 
     def _request(self, method: str, url: str, **kwargs) -> tuple[int, Any, str]:
         self._check_cancelled()
@@ -1585,6 +1599,7 @@ class ProtocolLoginSecretSetupFlow:
                 kwargs["headers"] = headers
         kwargs.setdefault("timeout", 30)
         response = self.http.request(method, url, **kwargs)
+        self._check_cancelled()
         text = str(getattr(response, "text", "") or "")
         try:
             data = response.json()
@@ -1599,7 +1614,7 @@ class ProtocolLoginSecretSetupFlow:
         return data
 
     def _prime_auth_session(self, referer: str = "") -> dict[str, Any]:
-        """Advance the auth SPA transaction like the browser client_auth_session_dump call."""
+        """Read the auth SPA session snapshot before the next authenticated request."""
         status, data, text = self._request(
             "GET",
             AUTH_SESSION_DUMP_URL,
@@ -1748,6 +1763,27 @@ class ProtocolLoginSecretSetupFlow:
         prefer_recent_email_code: bool = False,
         post_login_add_password: bool = False,
     ) -> dict[str, Any]:
+        for attempt in range(2):
+            self._check_cancelled()
+            try:
+                return self._reauthenticate_once(
+                    callback_url,
+                    prefer_recent_email_code=prefer_recent_email_code if attempt == 0 else False,
+                    post_login_add_password=post_login_add_password,
+                )
+            except _ProtocolAuthSessionExpired:
+                if attempt:
+                    raise
+                self.log("[登录密钥] 服务端确认重认证会话已失效，将重新发起一次认证事务；不复用旧验证码")
+        raise RuntimeError("重认证未获得有效会话")
+
+    def _reauthenticate_once(
+        self,
+        callback_url: str,
+        *,
+        prefer_recent_email_code: bool = False,
+        post_login_add_password: bool = False,
+    ) -> dict[str, Any]:
         status, csrf, text = self._request("GET", f"{CHATGPT_BASE_URL}/api/auth/csrf", headers={"accept": "application/json"})
         csrf = self._require_ok(status, csrf, text, "读取 ChatGPT CSRF")
         csrf_token = str((csrf or {}).get("csrfToken") or "") if isinstance(csrf, dict) else ""
@@ -1822,7 +1858,7 @@ class ProtocolLoginSecretSetupFlow:
                 ):
                     self.recent_email_code_attempted = True
                     self.log("[登录密钥] 注册/登录阶段邮箱验证码已超过复用窗口，将读取最新验证码")
-                wait_timeout = EMAIL_OTP_INITIAL_WAIT_SECONDS if otp_requested else EMAIL_OTP_AUTOSEND_GRACE_SECONDS
+                wait_timeout = EMAIL_OTP_REAUTH_WAIT_AFTER_SEND_SECONDS if otp_requested else EMAIL_OTP_AUTOSEND_GRACE_SECONDS
                 try:
                     code = self._wait_for_reauth_code(reader, code_timestamp, rejected_codes, wait_timeout)
                 except TimeoutError as exc:
@@ -1834,7 +1870,7 @@ class ProtocolLoginSecretSetupFlow:
                     # grace window instead of waiting 120 seconds for nothing.
                     self.log(
                         f"[邮箱] {EMAIL_OTP_AUTOSEND_GRACE_SECONDS} 秒内未收到协议重认证页面自动发送的验证码，"
-                        "改为主动请求发送，继续等待 120 秒"
+                        f"改为主动请求发送，继续等待 {EMAIL_OTP_REAUTH_WAIT_AFTER_SEND_SECONDS} 秒"
                     )
                     code_timestamp = self._request_reauth_email_otp(auth_url)
                     sent_at = code_timestamp
@@ -1922,6 +1958,10 @@ class ProtocolLoginSecretSetupFlow:
             },
         )
         if status != 200:
+            if _invalid_auth_state({"data": _payload}, text):
+                raise _ProtocolAuthSessionExpired(
+                    f"请求发送 OpenAI 邮箱验证码失败: HTTP {status} invalid_state；重认证会话已失效"
+                )
             raise RuntimeError(f"请求发送 OpenAI 邮箱验证码失败: HTTP {status} {text[:180]}")
         self.log("[邮箱] 协议模式已主动请求发送 OpenAI 邮箱验证码")
         return sent_at
@@ -1973,6 +2013,9 @@ class ProtocolLoginSecretSetupFlow:
                             allow_redirects=True,
                         )
                     except Exception as callback_exc:
+                        if isinstance(callback_exc, TaskCancelledError):
+                            raise
+                        self._check_cancelled()
                         # The password itself is already saved remotely and
                         # locally; a failed callback load must not discard it.
                         self.log(f"[登录密钥] 添加密码后的 ChatGPT 登录回调加载异常：{str(callback_exc)[:180]}")
@@ -1999,7 +2042,7 @@ class ProtocolLoginSecretSetupFlow:
                 )
             if attempt == 0 and status == 409:
                 self.log("[登录密钥] 密码协议接口正在同步认证状态，将保持当前登录态后重试")
-                time.sleep(1.5)
+                self._sleep(1.5)
                 continue
             if attempt == 0 and status in {401, 403}:
                 self.log("[登录密钥] 密码协议接口要求重新认证，将最多重认证一次后重试")
@@ -2078,7 +2121,7 @@ class ProtocolLoginSecretSetupFlow:
         for attempt in range(2):
             remaining = 30 - (time.time() % 30)
             if attempt > 0 or remaining <= 5:
-                time.sleep(remaining + 0.25)
+                self._sleep(remaining + 0.25)
             code = generate_totp(secret)
             status, activation, text = self._mfa_request(
                 "POST", MFA_ACTIVATE_URL, access_token,
@@ -2114,6 +2157,7 @@ class ProtocolLoginSecretSetupFlow:
             return result
         self.on_progress("login_secret_started")
         try:
+            self._check_cancelled()
             current_session = self._session_json()
             if not self.account.chatgpt_password:
                 self.on_progress("login_secret_password")
@@ -2126,6 +2170,9 @@ class ProtocolLoginSecretSetupFlow:
                     result.update({"password": password, "password_added": True})
                     self.log("[登录密钥] ChatGPT 密码添加成功，继续复用当前认证状态添加 2FA")
                 except Exception as exc:
+                    if isinstance(exc, TaskCancelledError):
+                        raise
+                    self._check_cancelled()
                     result["errors"].append(f"添加密码失败: {exc}")
                     self.log(f"[登录密钥] ChatGPT 密码添加失败，停止后续 2FA：{str(exc)[:240]}")
                     if exc.__class__.__name__ == "ProtocolChallengeRequired":
@@ -2150,6 +2197,9 @@ class ProtocolLoginSecretSetupFlow:
                         result.update({"totp_secret": secret, "totp_added": True})
                         self.log("[登录密钥] ChatGPT 2FA 添加成功")
                     except Exception as exc:
+                        if isinstance(exc, TaskCancelledError):
+                            raise
+                        self._check_cancelled()
                         result["errors"].append(f"添加2FA失败: {exc}")
                         self.log(f"[登录密钥] ChatGPT 2FA 添加失败，保留已完成的密码：{str(exc)[:240]}")
                         if exc.__class__.__name__ == "ProtocolChallengeRequired":
@@ -2178,6 +2228,9 @@ class ProtocolLoginSecretSetupFlow:
                     result["access_token_refreshed"] = True
                     self.log("[登录密钥] 已确认有效的 ChatGPT Access Token，将替换旧 AT 存储")
                 except Exception as exc:
+                    if isinstance(exc, TaskCancelledError):
+                        raise
+                    self._check_cancelled()
                     result["errors"].append(f"刷新 ChatGPT Access Token 失败: {exc}")
                     self.log(f"[登录密钥] ChatGPT Access Token 刷新失败：{str(exc)[:240]}")
                     original_token = str(self.session.get("access_token") or "")
@@ -2194,6 +2247,7 @@ class ProtocolLoginSecretSetupFlow:
                         result["browser_challenge_required"] = True
             elif security_changed:
                 self.log("[登录密钥] 密码与 2FA 尚未同时完成，跳过 Access Token 刷新，避免重复等待邮箱验证码")
+            self._check_cancelled()
             result["session"] = self._updated_session(current_session)
             result["complete"] = bool(
                 result.get("password")

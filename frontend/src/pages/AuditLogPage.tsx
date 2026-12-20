@@ -86,7 +86,7 @@ const copy = {
     total: "日志总量", today: "今日新增", failed: "异常/失败", system: "系统事件", search: "搜索摘要、对象、路径、任务或请求 ID...",
     all: "全部", type: "日志类型", category: "操作类别", action: "操作行为", actor: "操作人", ip: "IP 地址", level: "级别", status: "结果",
     source: "来源", entity: "对象类型", task: "任务 ID", request: "请求 ID", from: "开始时间", to: "结束时间", reset: "重置筛选",
-    refresh: "刷新", retention: "保留天数", recording: "记录审计日志和任务事件", save: "保存设置", selected: "已选 {count} 项", selectAll: "全选", selectAllDone: "已选中当前筛选结果中的 {count} 条记录", clear: "清除选择", delete: "删除日志",
+    refresh: "刷新", retention: "保留天数", recording: "记录审计日志和任务事件", recordingHint: "关闭后不再记录审计日志和任务事件，工作台的实时日志及步骤进度也会停止更新；任务仍会继续执行。重新开启只记录后续事件。", save: "保存设置", selected: "已选 {count} 项", selectAll: "全选", selectAllDone: "已选中当前筛选结果中的 {count} 条记录", clear: "清除选择", delete: "删除日志",
     deleteSelected: "确认删除选中的日志？", deleteFiltered: "确认删除当前筛选结果？", deleteHint: "删除后不可恢复。",
     exportFormat: "导出格式", export: "异步导出", exportRunning: "正在后台整理并打包日志，请耐心等待...", exportReady: "日志导出完成，已开始下载",
     time: "时间", kind: "类型 / 类别", behavior: "行为", operator: "操作人 / IP", target: "对象 / 任务", result: "结果", summary: "日志摘要", operation: "操作",
@@ -98,7 +98,7 @@ const copy = {
     total: "Total Logs", today: "Today", failed: "Failed / Error", system: "System Events", search: "Search summary, target, path, task, or request ID...",
     all: "All", email: "Account Email", type: "Log Type", category: "Category", action: "Action", actor: "Actor", ip: "IP Address", level: "Level", status: "Result",
     source: "Source", entity: "Entity Type", task: "Task ID", request: "Request ID", from: "From", to: "To", reset: "Reset Filters",
-    refresh: "Refresh", retention: "Retention", recording: "Record audit logs and task events", save: "Save Settings", selected: "{count} selected", selectAll: "Select All", selectAllDone: "Selected {count} records from the current filters", clear: "Clear", delete: "Delete Logs",
+    refresh: "Refresh", retention: "Retention", recording: "Record audit logs and task events", recordingHint: "Turning this off also stops live workbench logs and step progress. Tasks keep running. Re-enabling only records new events.", save: "Save Settings", selected: "{count} selected", selectAll: "Select All", selectAllDone: "Selected {count} records from the current filters", clear: "Clear", delete: "Delete Logs",
     deleteSelected: "Delete selected logs?", deleteFiltered: "Delete all filtered logs?", deleteHint: "This action cannot be undone.",
     exportFormat: "Export Format", export: "Export Async", exportRunning: "Preparing and packaging logs in the background...", exportReady: "Export completed and download started",
     time: "Time", kind: "Type / Category", behavior: "Action", operator: "Actor / IP", target: "Entity / Task", result: "Result", summary: "Summary", operation: "Action",
@@ -305,11 +305,12 @@ export default function AuditLogPage() {
     <div className="audit-heading">
       <div><h1>{c.title}</h1><p>{c.desc}</p></div>
       <div className="audit-retention">
-        <label className="audit-recording"><input className="checkbox-accent" type="checkbox" role="switch" checked={recording} disabled={savedRecording === null || savingSettings} onChange={(e)=>setRecording(e.target.checked)}/><span>{c.recording}</span></label>
+        <label className="audit-recording" title={c.recordingHint}><input className="checkbox-accent" type="checkbox" role="switch" checked={recording} disabled={savedRecording === null || savingSettings} onChange={(e)=>setRecording(e.target.checked)}/><span>{c.recording}</span></label>
         <label><span>{c.retention}</span><select value={retention} disabled={savedRecording === null || savingSettings} onChange={(e)=>setRetention(Number(e.target.value))}>{[1,3,7,14,30].map((day)=><option key={day} value={day}>{day}</option>)}</select></label>
         <Button disabled={savedRecording === null || savingSettings || (retention === savedRetention && recording === savedRecording)} onClick={saveLogSettings}><Save/>{c.save}</Button>
       </div>
     </div>
+    {savedRecording === false && <p role="status">{c.recordingHint}</p>}
     <div className="audit-stats">{[[c.total,stats.total],[c.today,stats.today],[c.failed,stats.failed],[c.system,stats.system]].map(([label,value])=><div key={String(label)}><span>{label}</span><strong>{Number(value||0).toLocaleString()}</strong></div>)}</div>
     <div className="audit-toolbar">
       <div className="audit-search"><Search/><input value={filters.search} onChange={(e)=>updateFilter("search",e.target.value)} placeholder={c.search} aria-label={c.search}/></div>

@@ -1533,6 +1533,8 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
       setRegistrationProgress((old) => old ? { ...old, taskId } : createRegistrationTaskProgress(taskId, stage, progressEmails, setupLoginSecret));
       taskEventCursorRef.current = { taskId, last: 0 };
       setTaskEventCursor(taskEventCursorRef.current);
+      // A task submitted in this view is new; only persisted tasks are resumed.
+      resumedTaskIdsRef.current.add(taskId);
       setActiveTaskId(taskId);
       setActiveTaskMailboxIds(ids);
       setSubmittingTask(false);
