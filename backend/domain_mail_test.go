@@ -235,6 +235,47 @@ func TestDomainMailAddUserAcceptsPlainTextSuccess(t *testing.T) {
 	}
 }
 
+func TestDomainMailAddUserRejectsJSONFailureAndMismatchedEmail(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "top-level failure", body: `{"success":false,"error":"Cloudflare email routing failed"}`, want: "Cloudflare email routing failed"},
+		{name: "item failure", body: `{"success":true,"list":[{"email":"user@example.com","success":false,"error":"route rejected"}]}`, want: "route rejected"},
+		{name: "mismatched email", body: `{"success":true,"list":[{"email":"other@example.com","success":true}]}`, want: "与请求邮箱"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+			client := &domainMailClient{baseURL: server.URL, token: "token-1", sitePassword: "site-password", client: server.Client()}
+			err := client.addUser(context.Background(), "user@example.com")
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("unexpected addUser error: %v", err)
+			}
+		})
+	}
+}
+
+func TestDomainMailAddUserAcceptsSuccessfulCloudMailPayload(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success": true,
+			"list":    []map[string]any{{"email": "user@example.com", "success": true}},
+		})
+	}))
+	defer server.Close()
+	client := &domainMailClient{baseURL: server.URL, token: "token-1", sitePassword: "site-password", client: server.Client()}
+	if err := client.addUser(context.Background(), "user@example.com"); err != nil {
+		t.Fatalf("successful CloudMail payload must be accepted: %v", err)
+	}
+}
+
 func TestDomainMailDeleteUserAcceptsPublicDeleteExtension(t *testing.T) {
 	var method string
 	var path string

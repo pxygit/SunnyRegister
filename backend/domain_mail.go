@@ -214,12 +214,65 @@ func (c *domainMailClient) request(ctx context.Context, method, path string, bod
 	return payload, nil
 }
 
+func domainMailAddUserResponseError(payload any, requestedEmail string) error {
+	obj, ok := payload.(map[string]any)
+	if !ok {
+		return nil
+	}
+	successValue, hasSuccess := obj["success"]
+	if !hasSuccess {
+		// Keep compatibility with the legacy {"code":0} response handled by
+		// request above. Only responses exposing the CloudMail success contract
+		// are subject to the strict mailbox checks below.
+		return nil
+	}
+	success, ok := successValue.(bool)
+	if !ok {
+		return fmt.Errorf("自建域名邮箱返回的 success 字段无效")
+	}
+
+	var items []any
+	for _, key := range []string{"list", "data", "items"} {
+		if candidate, ok := obj[key].([]any); ok && len(candidate) > 0 {
+			items = candidate
+			break
+		}
+	}
+	want := strings.ToLower(strings.TrimSpace(requestedEmail))
+	for _, rawItem := range items {
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			return fmt.Errorf("自建域名邮箱创建失败：CloudMail 返回的成功项格式无效")
+		}
+		itemEmail := strings.ToLower(strings.TrimSpace(text(item["email"])))
+		if itemSuccess, exists := item["success"]; exists {
+			succeeded, valid := itemSuccess.(bool)
+			if !valid || !succeeded {
+				return fmt.Errorf("自建域名邮箱创建失败：%s", fallback(firstText(item["error"], item["message"], item["detail"]), "CloudMail 返回单项 success=false"))
+			}
+		}
+		if itemEmail != want {
+			return fmt.Errorf("自建域名邮箱创建失败：CloudMail 返回邮箱 %q，与请求邮箱 %q 不一致", itemEmail, requestedEmail)
+		}
+	}
+	if !success {
+		return fmt.Errorf("自建域名邮箱创建失败：%s", fallback(firstText(obj["error"], obj["message"], obj["detail"]), "CloudMail 返回 success=false"))
+	}
+	if len(items) == 0 {
+		return fmt.Errorf("自建域名邮箱创建失败：CloudMail 未返回成功项")
+	}
+	return nil
+}
+
 func (c *domainMailClient) addUser(ctx context.Context, email string) error {
 	password := randomDomainSecret(18)
-	_, err := c.request(ctx, http.MethodPost, "/api/public/addUser", map[string]any{
+	payload, err := c.request(ctx, http.MethodPost, "/api/public/addUser", map[string]any{
 		"list": []map[string]string{{"email": email, "password": password}},
 	}, true)
-	return err
+	if err != nil {
+		return err
+	}
+	return domainMailAddUserResponseError(payload, email)
 }
 
 func (c *domainMailClient) deleteUser(ctx context.Context, email string) error {
