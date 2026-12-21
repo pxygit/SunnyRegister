@@ -313,17 +313,15 @@ func (s *Server) sunnySubscriptionCandidates(ids []uint) ([]sunnySubscriptionCan
 		candidate.AccessKey = mailbox.AccessKey
 		candidate.ClientID = mailbox.ClientID
 		candidate.RefreshToken = mailbox.RefreshToken
-		if strings.TrimSpace(mailbox.RebindMailboxAPI) != "" {
-			if strings.TrimSpace(mailbox.RebindEmail) == "" {
-				candidate.Error = "换绑邮箱凭证不完整"
-			} else {
-				candidate.MailEmail = strings.TrimSpace(mailbox.RebindEmail)
-				candidate.MailboxType = "domain"
-				candidate.Channel = "domain_api"
-				candidate.AccessKey = strings.TrimSpace(mailbox.RebindMailboxAPI)
-				candidate.ClientID = ""
-				candidate.RefreshToken = ""
-			}
+		rebindEmail := strings.TrimSpace(mailbox.RebindEmail)
+		rebindAPI := strings.TrimSpace(mailbox.RebindMailboxAPI)
+		if rebindEmail != "" && rebindAPI != "" {
+			candidate.MailEmail = rebindEmail
+			candidate.MailboxType = "domain"
+			candidate.Channel = "domain_api"
+			candidate.AccessKey = rebindAPI
+			candidate.ClientID = ""
+			candidate.RefreshToken = ""
 		}
 		if (candidate.MailboxType == "apple" && strings.TrimSpace(candidate.AccessKey) == "") ||
 			(candidate.MailboxType == "microsoft" && (strings.TrimSpace(candidate.ClientID) == "" || strings.TrimSpace(candidate.RefreshToken) == "")) {

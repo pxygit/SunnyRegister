@@ -780,8 +780,8 @@ func TestSunnyMailboxRebindFieldsAreIndependentAndAPIAcceptsCustomCredentials(t 
 		},
 		{
 			name:          "api only",
-			body:          map[string]any{"rebind_mailbox_api": "custom-provider::mailbox-token"},
-			wantRebindAPI: "", wantMailboxType: "microsoft", wantMailboxChannel: "outlook",
+			body:          map[string]any{"rebind_mailbox_api": "  custom-provider::mailbox-token  "},
+			wantRebindAPI: "  custom-provider::mailbox-token  ", wantMailboxType: "microsoft", wantMailboxChannel: "outlook",
 		},
 		{
 			name:            "custom complete credential",
@@ -801,12 +801,6 @@ func TestSunnyMailboxRebindFieldsAreIndependentAndAPIAcceptsCustomCredentials(t 
 			req := httptest.NewRequest(http.MethodPut, "/api/sunny/mailboxes/"+strconv.Itoa(int(mailbox.ID)), bytes.NewReader(body))
 			rec := httptest.NewRecorder()
 			s.sunnyMailboxes(rec, req, []string{strconv.Itoa(int(mailbox.ID))})
-			if test.name == "api only" {
-				if rec.Code != http.StatusUnprocessableEntity {
-					t.Fatalf("update status=%d body=%s", rec.Code, rec.Body.String())
-				}
-				return
-			}
 			if rec.Code != http.StatusOK {
 				t.Fatalf("update status=%d body=%s", rec.Code, rec.Body.String())
 			}
@@ -823,6 +817,67 @@ func TestSunnyMailboxRebindFieldsAreIndependentAndAPIAcceptsCustomCredentials(t 
 			}
 			if account.RebindEmail != test.wantRebindEmail || account.RebindMailboxAPI != test.wantRebindAPI {
 				t.Fatalf("account rebind fields were not synchronized: %#v", account)
+			}
+		})
+	}
+}
+
+func TestSunnyURLAPIMailboxEditPreservesBothCustomFields(t *testing.T) {
+	s := newSunnySessionTestServer(t)
+	var mailbox SunnyMailbox
+	if err := s.db.Where("email = ?", "session@example.com").First(&mailbox).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Model(&mailbox).Updates(map[string]any{
+		"mailbox_type": "apple", "mailbox_channel": "url_api", "access_key": "https://old.example.test/code",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	const codeValue = "  custom:取码凭证 / draft  "
+	const rebindValue = "https://mail.example.test/api/sunny/domain-mail/pickup?email=rebound%40example.com&token=dmsk_test"
+	mailboxID := strconv.FormatUint(uint64(mailbox.ID), 10)
+	path := "/api/sunny/mailboxes/" + mailboxID
+	for _, test := range []struct {
+		name       string
+		body       map[string]any
+		wantCode   string
+		wantRebind string
+	}{
+		{"save both", map[string]any{"rebind_email": "rebound@example.com", "rebind_mailbox_api": rebindValue, "access_key": codeValue}, codeValue, rebindValue},
+		{"omit both", map[string]any{"enabled": true}, codeValue, rebindValue},
+		{"clear both", map[string]any{"rebind_mailbox_api": "", "access_key": ""}, "", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body, err := json.Marshal(test.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put := httptest.NewRecorder()
+			s.sunnyMailboxes(put, httptest.NewRequest(http.MethodPut, path, bytes.NewReader(body)), []string{mailboxID})
+			if put.Code != http.StatusOK {
+				t.Fatalf("edit status=%d body=%s", put.Code, put.Body.String())
+			}
+			reconcileSunnyRebindCredentials(s.db)
+			get := httptest.NewRecorder()
+			s.sunnyMailboxes(get, httptest.NewRequest(http.MethodGet, path, nil), []string{mailboxID})
+			if get.Code != http.StatusOK {
+				t.Fatalf("read status=%d body=%s", get.Code, get.Body.String())
+			}
+			var saved SunnyMailbox
+			if err := json.Unmarshal(get.Body.Bytes(), &saved); err != nil {
+				t.Fatal(err)
+			}
+			if saved.AccessKey != test.wantCode || saved.RebindMailboxAPI != test.wantRebind ||
+				saved.MailboxType != "apple" || saved.MailboxChannel != "url_api" {
+				t.Fatalf("saved code=%q rebind=%q type=%q channel=%q", saved.AccessKey, saved.RebindMailboxAPI, saved.MailboxType, saved.MailboxChannel)
+			}
+			var account SunnyAccount
+			if err := s.db.Where("mailbox_id = ?", mailbox.ID).First(&account).Error; err != nil {
+				t.Fatal(err)
+			}
+			if account.RebindMailboxAPI != test.wantRebind {
+				t.Fatalf("linked account rebind API=%q, want %q", account.RebindMailboxAPI, test.wantRebind)
 			}
 		})
 	}
@@ -1008,7 +1063,7 @@ func TestReconcileSunnyRebindCredentialsBackfillsMailboxAndSession(t *testing.T)
 	if err := s.db.First(&account, session.AccountID).Error; err != nil {
 		t.Fatal(err)
 	}
-	pickup := "https://mail-api.example/api/sunny/domain-mail/pickup?email=existing-rebind%40example.com&token=dmsk_existing"
+	pickup := "  https://mail-api.example/api/sunny/domain-mail/pickup?email=existing-rebind%40example.com&token=dmsk_existing  "
 	if err := s.db.Model(&account).Updates(map[string]any{"rebind_email": "existing-rebind@example.com", "rebind_mailbox_api": pickup}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1035,7 +1090,7 @@ func TestReconcileSunnyRebindCredentialsBackfillsMailboxAndSession(t *testing.T)
 	if account.Email != "session@example.com" || session.Email != "session@example.com" {
 		t.Fatalf("rebind identity was not restored: account=%q session=%q", account.Email, session.Email)
 	}
-	if session.RawMailboxLine != pickupWithEmail(mailbox.RebindEmail, pickup) {
+	if session.RawMailboxLine != pickupWithEmail(mailbox.RebindEmail, strings.TrimSpace(pickup)) {
 		t.Fatalf("session credential was not reconciled: %q", session.RawMailboxLine)
 	}
 }

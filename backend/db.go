@@ -559,7 +559,7 @@ func reconcileSunnyRebindCredentials(db *gorm.DB) {
 	}
 	for _, account := range accounts {
 		rebindEmail := strings.TrimSpace(account.RebindEmail)
-		rebindAPI := strings.TrimSpace(account.RebindMailboxAPI)
+		rebindAPI := account.RebindMailboxAPI
 		if validateDomainMailboxAccessKey(rebindAPI, rebindEmail) != nil {
 			continue
 		}
@@ -571,6 +571,10 @@ func reconcileSunnyRebindCredentials(db *gorm.DB) {
 			db.Where("LOWER(email) = ? OR LOWER(rebind_email) = ?", sunnyEmailKey(account.Email), sunnyEmailKey(account.Email)).First(&mailbox)
 		}
 		if mailbox.ID == 0 {
+			continue
+		}
+		if normalizeSunnyMailboxType(mailbox.MailboxType) == "apple" && normalizeSunnyMailboxChannel(mailbox.MailboxType, mailbox.MailboxChannel) == "url_api" {
+			// A separately stored iCloud pickup address must survive reconciliation.
 			continue
 		}
 		raw := sunnyURLAPIRaw(rebindEmail, rebindAPI)

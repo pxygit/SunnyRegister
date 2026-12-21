@@ -968,6 +968,8 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 		if len(parts) == 1 && r.Method == http.MethodPut {
 			body, _ := parseBody(r)
 			originalEmail := m.Email
+			originalAccessKey := m.AccessKey
+			wasDomainMailbox := normalizeSunnyMailboxType(m.MailboxType) == "domain"
 			requestedEmail := ""
 			emailProvided := false
 			rebindEmailProvided := false
@@ -976,6 +978,7 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 			mailboxType := normalizeSunnyMailboxType(fallback(text(body["mailbox_type"]), m.MailboxType))
 			mailboxChannel := normalizeSunnyMailboxChannel(mailboxType, fallback(text(body["mailbox_channel"]), m.MailboxChannel))
 			m.MailboxType, m.MailboxChannel = mailboxType, mailboxChannel
+			isURLAPI := mailboxType == "apple" && mailboxChannel == "url_api"
 			if _, ok := body["email"]; ok {
 				var err error
 				requestedEmail, err = normalizeSunnyEditableEmail(text(body["email"]))
@@ -999,25 +1002,23 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 				}
 				m.RebindEmail = value
 			}
-			if _, ok := body["rebind_mailbox_api"]; ok {
+			if value, ok := body["rebind_mailbox_api"]; ok {
 				rebindAPIProvided = true
-				m.RebindMailboxAPI = strings.TrimSpace(text(body["rebind_mailbox_api"]))
+				if raw, ok := value.(string); ok {
+					m.RebindMailboxAPI = raw
+				} else {
+					m.RebindMailboxAPI = text(value)
+				}
 			}
-			if m.RebindMailboxAPI != "" && m.RebindEmail == "" {
-				writeError(w, http.StatusUnprocessableEntity, "填写换绑邮箱 API 前必须先填写换绑邮箱名")
-				return
-			}
-			completeRebindCredential := m.RebindEmail != "" && m.RebindMailboxAPI != ""
-			if completeRebindCredential {
+			completeRebindCredential := m.RebindEmail != "" && strings.TrimSpace(m.RebindMailboxAPI) != ""
+			// Keep an iCloud pickup address separate from the replacement mailbox credential.
+			if completeRebindCredential && !isURLAPI {
 				mailboxType, mailboxChannel = "domain", "domain_api"
 				m.MailboxType, m.MailboxChannel = mailboxType, mailboxChannel
-				m.AccessKey = m.RebindMailboxAPI
 			}
-			if _, ok := body["access_key"]; ok {
-				m.AccessKey = text(body["access_key"])
-			}
-			if completeRebindCredential {
-				m.AccessKey = m.RebindMailboxAPI
+			accessKey, accessKeyProvided := body["access_key"]
+			if accessKeyProvided && !isURLAPI {
+				m.AccessKey = text(accessKey)
 			}
 			if _, ok := body["chatgpt_password"]; ok {
 				if value := text(body["chatgpt_password"]); value != "" {
@@ -1094,6 +1095,9 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 				m.Password, m.ClientID, m.RefreshToken = "", "", ""
 				m.Raw = strings.Join([]string{strings.TrimSpace(m.Email), strings.TrimSpace(m.AccessKey)}, "----")
 			} else if mailboxType == "domain" {
+				if completeRebindCredential {
+					m.AccessKey = m.RebindMailboxAPI
+				}
 				if mailboxChannel != "domain_api" || strings.TrimSpace(m.AccessKey) == "" {
 					writeError(w, http.StatusUnprocessableEntity, sunnyMailboxFormatHint(mailboxType, mailboxChannel))
 					return
@@ -1102,10 +1106,8 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 				if m.RebindEmail != "" {
 					credentialEmail = m.RebindEmail
 				}
-				if m.RebindMailboxAPI != "" {
-					m.AccessKey = m.RebindMailboxAPI
-				}
-				if !completeRebindCredential {
+				// An existing key may have come from a manually entered rebind credential.
+				if !completeRebindCredential && (!wasDomainMailbox || strings.TrimSpace(m.AccessKey) != strings.TrimSpace(originalAccessKey)) {
 					if err := validateDomainMailboxAccessKey(m.AccessKey, credentialEmail); err != nil {
 						writeError(w, http.StatusUnprocessableEntity, sunnyMailboxFormatHint(mailboxType, mailboxChannel))
 						return
@@ -1119,14 +1121,19 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 					writeError(w, http.StatusUnprocessableEntity, "暂不支持该 iCloud 邮箱渠道")
 					return
 				}
-				if mailboxChannel == "url_api" && m.AccessKey != "" {
-					if _, err := validateURLAPIMailAddress(m.AccessKey); err != nil {
-						writeError(w, http.StatusUnprocessableEntity, sunnyMailboxFormatHint(mailboxType, mailboxChannel))
-						return
-					}
-				}
 				m.Password, m.ClientID, m.RefreshToken = "", "", ""
-				if mailboxChannel == "url_api" {
+				if isURLAPI {
+					if accessKeyProvided {
+						if raw, ok := accessKey.(string); ok {
+							m.AccessKey = raw
+						} else {
+							m.AccessKey = text(accessKey)
+						}
+					}
+					m.PickupTokenHash = ""
+					if completeRebindCredential {
+						m.PickupTokenHash = domainMailboxTokenHashFromCredential(m.RebindMailboxAPI, m.RebindEmail)
+					}
 					m.Raw = sunnyURLAPIRaw(m.Email, m.AccessKey)
 				} else {
 					m.Raw = strings.Join([]string{strings.TrimSpace(m.Email), strings.TrimSpace(m.AccessKey)}, "----")
@@ -1876,13 +1883,10 @@ func (s *Server) sunnyLatestMail(w http.ResponseWriter, r *http.Request, m *Sunn
 	mailAccessKey := strings.TrimSpace(m.AccessKey)
 	rebindEmail := strings.TrimSpace(m.RebindEmail)
 	rebindAccessKey := strings.TrimSpace(m.RebindMailboxAPI)
-	if rebindAccessKey != "" {
-		mailEmail, mailAccessKey = rebindEmail, rebindAccessKey
-	}
 	var payload map[string]any
 	var err error
-	if rebindAccessKey != "" {
-		payload, err = s.domainMailLatestMail(mailAccessKey, mailEmail, limit)
+	if rebindEmail != "" && rebindAccessKey != "" {
+		payload, err = s.domainMailLatestMail(rebindAccessKey, rebindEmail, limit)
 	} else if normalizeSunnyMailboxType(m.MailboxType) == "remail" {
 		payload, err = remailLatestMail(mailAccessKey, mailEmail, limit)
 	} else if normalizeSunnyMailboxType(m.MailboxType) == "domain" {

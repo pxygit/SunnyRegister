@@ -2209,13 +2209,9 @@ function MailboxEditModal({ t, mailbox, groups, onClose, onSaved, notify }: { t:
   const isRemail = String(form.mailbox_type || "microsoft").toLowerCase() === "remail";
   const isDomain = ["domain", "domain邮箱", "自建域名邮箱", "cloudmail", "cfworker"].includes(String(form.mailbox_type || "").toLowerCase());
   const isApple = String(form.mailbox_type || "microsoft") === "apple";
+  const urlAPI = isApple && String(form.mailbox_channel || "") === "url_api";
   async function save() {
     const email = String(form.email || "").trim();
-    if (String(form.rebind_mailbox_api || "").trim() && !String(form.rebind_email || "").trim()) {
-      notify("fail", "填写换绑邮箱 API 前必须先填写换绑邮箱名");
-      return;
-    }
-    const urlAPI = isApple && String(form.mailbox_channel || "") === "url_api";
     if (!email.includes("@") || ((isRemail || isDomain) ? !String(form.access_key || "").trim() : isApple ? (!urlAPI && !String(form.access_key || "").trim()) : (!String(form.client_id || "").trim() || !String(form.refresh_token || "").trim()))) {
       notify("fail", t.validationFailed);
       return;
@@ -2223,7 +2219,7 @@ function MailboxEditModal({ t, mailbox, groups, onClose, onSaved, notify }: { t:
     try {
       await apiFetch(`/sunny/mailboxes/${mailbox.id}`, { method:"PUT", body: JSON.stringify({
         email, mailbox_type: isRemail ? "remail" : isDomain ? "domain" : isApple ? "apple" : "microsoft", mailbox_channel: isRemail ? "remail_api" : isDomain ? "domain_api" : isApple ? String(form.mailbox_channel || "xbovo") : "outlook",
-        access_key: isRemail || isDomain || isApple ? form.access_key : "", rebind_email: String(form.rebind_email || "").trim(), rebind_mailbox_api: String(form.rebind_mailbox_api || "").trim(), chatgpt_password: !clearChatGPTPassword && form.chatgpt_password ? form.chatgpt_password : undefined, clear_chatgpt_password: clearChatGPTPassword, totp_secret: !clearTOTPSecret && form.totp_secret ? form.totp_secret : undefined, clear_totp_secret: clearTOTPSecret, password: form.password, client_id: form.client_id, refresh_token: form.refresh_token,
+        access_key: isRemail || isDomain || isApple ? form.access_key : "", rebind_email: String(form.rebind_email || "").trim(), rebind_mailbox_api: String(form.rebind_mailbox_api ?? ""), chatgpt_password: !clearChatGPTPassword && form.chatgpt_password ? form.chatgpt_password : undefined, clear_chatgpt_password: clearChatGPTPassword, totp_secret: !clearTOTPSecret && form.totp_secret ? form.totp_secret : undefined, clear_totp_secret: clearTOTPSecret, password: form.password, client_id: form.client_id, refresh_token: form.refresh_token,
         access_token: form.access_token, group_id: Number(form.group_id), status: form.status, plan_type: form.plan_type || form.account_type, trial_eligibility: form.trial_eligibility || "unknown", enabled: !!form.enabled,
       })});
       onSaved();
@@ -2241,7 +2237,7 @@ function MailboxEditModal({ t, mailbox, groups, onClose, onSaved, notify }: { t:
           <div><Label>{t.channelType}</Label><Input disabled value="domain_api"/></div><div><Label>{t.domainMailboxPickupURL}</Label><Input type="text" autoComplete="new-password" placeholder="https://sunny.example.com/api/sunny/domain-mail/pickup?email=...&token=..." value={form.access_key||""} onChange={(e)=>setForm({...form,access_key:e.target.value})}/></div>
         </> : isApple ? <>
           <div><Label>{t.channelType}</Label><Input disabled value={String(form.mailbox_channel || "xbovo") === "url_api" ? t.urlAPIChannel : t.xbovoChannel}/></div>
-          <div><Label>{String(form.mailbox_channel || "xbovo") === "url_api" ? t.icloudQueryURL : t.icloudAccessKey}</Label><Input type={String(form.mailbox_channel || "xbovo") === "url_api" ? "url" : "password"} autoComplete="new-password" value={form.access_key||""} onChange={(e)=>setForm({...form,access_key:e.target.value})}/></div>
+          <div><Label>{urlAPI ? t.icloudQueryURL : t.icloudAccessKey}</Label><Input type={urlAPI ? "text" : "password"} autoComplete="new-password" value={form.access_key||""} onChange={(e)=>setForm({...form,access_key:e.target.value})}/></div>
         </> : <>
           <div><Label>{t.password}</Label><Input type="password" autoComplete="new-password" value={form.password||""} onChange={(e)=>setForm({...form,password:e.target.value})}/></div>
           <div><Label>{t.clientId}</Label><Input value={form.client_id||""} onChange={(e)=>setForm({...form,client_id:e.target.value})}/></div>
