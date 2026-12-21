@@ -689,6 +689,75 @@ func (s *Server) sunnyGroupMap() map[uint]string {
 	return out
 }
 
+func deleteSunnyMailboxCascade(tx *gorm.DB, mailbox SunnyMailbox) error {
+	emails := sunnyMailboxCredentialEmails(mailbox)
+	accountQuery := tx.Model(&SunnyAccount{}).Select("id").Where("mailbox_id = ?", mailbox.ID)
+	if len(emails) > 0 {
+		accountQuery = accountQuery.Or("email IN ?", emails).Or("rebind_email IN ?", emails)
+	}
+	var accountIDs []uint
+	if err := accountQuery.Pluck("id", &accountIDs).Error; err != nil {
+		return err
+	}
+
+	if len(accountIDs) > 0 || len(emails) > 0 {
+		sessionQuery := tx.Model(&SunnySession{})
+		if len(accountIDs) > 0 && len(emails) > 0 {
+			sessionQuery = sessionQuery.Where("account_id IN ? OR email IN ?", accountIDs, emails)
+		} else if len(accountIDs) > 0 {
+			sessionQuery = sessionQuery.Where("account_id IN ?", accountIDs)
+		} else {
+			sessionQuery = sessionQuery.Where("email IN ?", emails)
+		}
+		if err := sessionQuery.Delete(&SunnySession{}).Error; err != nil {
+			return err
+		}
+	}
+	if len(accountIDs) > 0 {
+		if err := tx.Where("id IN ?", accountIDs).Delete(&SunnyAccount{}).Error; err != nil {
+			return err
+		}
+	}
+	if err := tx.Where("mailbox_id = ?", mailbox.ID).Delete(&SunnyMailboxLease{}).Error; err != nil {
+		return err
+	}
+	return tx.Delete(&mailbox).Error
+}
+
+func deleteSunnySessionCascade(tx *gorm.DB, session SunnySession) error {
+	key := sunnyEmailKey(session.Email)
+	var accounts []SunnyAccount
+	accountQuery := tx.Where("id = ?", session.AccountID)
+	if key != "" {
+		accountQuery = accountQuery.Or("LOWER(TRIM(email)) = ?", key).Or("LOWER(TRIM(rebind_email)) = ?", key)
+	}
+	if err := accountQuery.Find(&accounts).Error; err != nil {
+		return err
+	}
+	accountIDs := make([]uint, 0, len(accounts))
+	for _, account := range accounts {
+		if account.ID != 0 {
+			accountIDs = append(accountIDs, account.ID)
+		}
+	}
+
+	sessionQuery := tx.Model(&SunnySession{}).Where("id = ?", session.ID)
+	if len(accountIDs) > 0 && key != "" {
+		sessionQuery = sessionQuery.Or("account_id IN ?", accountIDs).Or("LOWER(TRIM(email)) = ?", key)
+	} else if len(accountIDs) > 0 {
+		sessionQuery = sessionQuery.Or("account_id IN ?", accountIDs)
+	} else if key != "" {
+		sessionQuery = sessionQuery.Or("LOWER(TRIM(email)) = ?", key)
+	}
+	if err := sessionQuery.Delete(&SunnySession{}).Error; err != nil {
+		return err
+	}
+	if len(accountIDs) > 0 {
+		return tx.Where("id IN ?", accountIDs).Delete(&SunnyAccount{}).Error
+	}
+	return nil
+}
+
 func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []string) {
 	if len(parts) == 1 && parts[0] == "config" {
 		if r.Method == http.MethodGet {
@@ -1150,7 +1219,12 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 			return
 		}
 		if len(parts) == 1 && r.Method == http.MethodDelete {
-			s.db.Delete(&m)
+			if err := s.db.Transaction(func(tx *gorm.DB) error {
+				return deleteSunnyMailboxCascade(tx, m)
+			}); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
 			writeJSON(w, 200, map[string]any{"ok": true})
 			return
 		}
@@ -4770,6 +4844,40 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 		writeJSON(w, 200, map[string]any{"items": itemsAll[start:end], "total": total, "page": page, "page_size": pageSize, "payment_method_options": paymentMethodOptions, "trial_country_options": trialCountryOptions})
 		return
 	}
+	if len(parts) == 1 && parts[0] == "batch-delete" && r.Method == http.MethodPost {
+		body, err := parseBody(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		ids := uintSlice(body["session_ids"])
+		if len(ids) == 0 {
+			writeError(w, http.StatusBadRequest, "请选择需要删除的账户")
+			return
+		}
+		var sessions []SunnySession
+		if err := s.db.Where("id IN ?", ids).Find(&sessions).Error; err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if len(sessions) == 0 {
+			writeError(w, http.StatusNotFound, "未找到需要删除的账户")
+			return
+		}
+		if err := s.db.Transaction(func(tx *gorm.DB) error {
+			for _, session := range sessions {
+				if err := deleteSunnySessionCascade(tx, session); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(sessions)})
+		return
+	}
 	if len(parts) == 1 && parts[0] == "health-check" && r.Method == http.MethodPost {
 		body, err := parseBody(r)
 		if err != nil {
@@ -5110,7 +5218,12 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 			return
 		}
 		if r.Method == http.MethodDelete {
-			s.db.Delete(&sess)
+			if err := s.db.Transaction(func(tx *gorm.DB) error {
+				return deleteSunnySessionCascade(tx, sess)
+			}); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
 			writeJSON(w, 200, map[string]any{"ok": true})
 			return
 		}
