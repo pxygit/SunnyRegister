@@ -1,16 +1,46 @@
 ﻿import { BrowserRouter, NavLink, useLocation } from "react-router-dom";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { ChevronDown, Languages, Link2, LogOut, Menu, Moon, Sun } from "lucide-react";
 import { API, cn } from "@/lib/utils";
 import { I18nProvider, useI18n } from "@/lib/i18n-context";
 import { useTopBarGsap } from "@/lib/useSunnyGsap";
 import { CachedPage } from "@/lib/page-cache";
 import { usePageScrollCache, useVisitedPageKeys } from "@/lib/page-cache-hooks";
-import SunnyRegister, { clearSunnyRegisterTaskHistory } from "@/pages/SunnyRegister";
+import { clearSunnyRegisterTaskHistory } from "@/lib/use-cached-state";
 import PublicLanding from "@/pages/PublicLanding";
-import AuditLogPage from "@/pages/AuditLogPage";
-import CheckoutManager from "@/pages/CheckoutManager";
-import PaymentManagement from "@/pages/PaymentManagement";
+
+function PageUnavailable() {
+  const zh = useI18n().language === "zh-CN";
+  return <div role="alert" className="flex flex-wrap items-center justify-center gap-3 py-12">
+    {zh ? "页面加载失败，请检查网络后刷新。" : "Page could not load. Check your connection and reload."}
+    <button className="sr-btn" onClick={() => window.location.reload()}>{zh ? "刷新页面" : "Reload page"}</button>
+  </div>;
+}
+
+const pageLoaders = {
+  sunny: () => import("@/pages/SunnyRegister"),
+  checkout: () => import("@/pages/CheckoutManager"),
+  payments: () => import("@/pages/PaymentManagement"),
+  audit: () => import("@/pages/AuditLogPage"),
+};
+
+type ShellPage = keyof typeof pageLoaders;
+
+// Mount each module as soon as it resolves. A separate Suspense fallback for
+// every cached page delayed the first visible rows on fast connections.
+const PageView = memo(function PageView({ name }: { name: ShellPage }) {
+  const { language } = useI18n();
+  const [Page, setPage] = useState<ComponentType | null>(null);
+  useEffect(() => {
+    let active = true;
+    void pageLoaders[name]().then(
+      module => { if (active) setPage(() => module.default); },
+      () => { if (active) setPage(() => PageUnavailable); },
+    );
+    return () => { active = false; };
+  }, [name]);
+  return Page ? <Page /> : <div role="status" className="py-12 text-center text-sm text-[var(--text-muted)]">{words(language).loading}</div>;
+});
 
 function words(language: string) {
   return language === "en-US"
@@ -65,7 +95,10 @@ function TopBar({ theme, setTheme, onLogout }: { theme: string; setTheme: (v: st
         <nav id="app-navigation" aria-label={navigationLabel} className={cn("app-navigation", menuOpen && "is-open")}>
           {menus.map(([to, label]) => {
             const active = isActive(to);
-            return <NavLink key={to} to={to} end={to === "/"} data-sunny-nav-active={active ? "true" : undefined} className={cn("app-nav-link", active && "is-active")} onClick={() => setOpenMenuPath(null)}>{label}</NavLink>;
+            const preload = () => { void pageLoaders[shellPage(to)]().catch(() => {}); };
+            return <NavLink key={to} to={to} end={to === "/"} data-sunny-nav-active={active ? "true" : undefined}
+              className={cn("app-nav-link", active && "is-active")} onPointerEnter={preload} onFocus={preload}
+              onClick={() => setOpenMenuPath(null)}>{label}</NavLink>;
           })}
         </nav>
         <div className="app-topbar-actions">
@@ -77,8 +110,6 @@ function TopBar({ theme, setTheme, onLogout }: { theme: string; setTheme: (v: st
     </header>
   );
 }
-
-type ShellPage = "sunny" | "checkout" | "payments" | "audit";
 
 function shellPage(pathname: string): ShellPage {
   if (pathname.startsWith("/audit")) return "audit";
@@ -100,10 +131,9 @@ function CachedShellPages() {
 
   return (
     <main id="app-content" tabIndex={-1} className="app-shell app-content mx-auto py-6">
-      <CachedPage active={activePage === "sunny"}>{visitedPages.has("sunny") && <SunnyRegister />}</CachedPage>
-      <CachedPage active={activePage === "checkout"}>{visitedPages.has("checkout") && <CheckoutManager />}</CachedPage>
-      <CachedPage active={activePage === "payments"}>{visitedPages.has("payments") && <PaymentManagement />}</CachedPage>
-      <CachedPage active={activePage === "audit"}>{visitedPages.has("audit") && <AuditLogPage />}</CachedPage>
+      {Array.from(visitedPages, key => <CachedPage key={key} active={activePage === key}>
+        <PageView name={key} />
+      </CachedPage>)}
     </main>
   );
 }

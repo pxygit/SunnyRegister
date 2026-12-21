@@ -66,27 +66,16 @@
 }
 
 .audit-page .audit-toolbar {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
-  padding: 20px;
-  gap: 16px 12px;
+  grid-template-columns: minmax(220px, 2fr) minmax(160px, 1.3fr) repeat(2, minmax(120px, 1fr)) auto auto;
+  padding: 14px;
+  gap: 10px;
 }
 
-.audit-page .audit-search { max-width: none; }
+.audit-page .audit-search { grid-column: auto; min-width: 0; }
 .audit-page .audit-filter-field { font-weight: 600; }
 .audit-page :is(.audit-selection-controls, .audit-actions-right) { flex-wrap: wrap; }
 .audit-page .audit-selection { height: auto; min-height: 38px; flex-wrap: wrap; padding-block: 7px; background: var(--accent-soft); color: var(--text-secondary); border-color: var(--accent-edge); }
 
-.audit-page .audit-table th,
-.audit-page .audit-table th:last-child {
-  background: var(--bg-elevated);
-  border-color: var(--border-soft);
-  color: var(--text-secondary);
-  font-weight: 650;
-}
-
-.audit-page .audit-table td:last-child { background: var(--bg-elevated); }
-.audit-page .audit-table tbody tr:hover,
-.audit-page .audit-table tbody tr:hover td:last-child { background: var(--bg-hover); }
 .audit-page .audit-table td b { font-weight: 600; }
 .audit-page .audit-result {
   color: var(--module-success);
@@ -144,10 +133,6 @@
   font-size: 13px;
 }
 .payment-management .gopay-form .gopay-check input { width: 16px; height: 16px; }
-.payment-management .gopay-table-wrap { scrollbar-width: thin; overscroll-behavior-inline: contain; }
-.payment-management .gopay-table-wrap table { font-size: 12px; }
-.payment-management .gopay-table-wrap th { height: 43px; font-size: 11px; font-weight: 650; background: var(--bg-elevated); }
-.payment-management .gopay-table-wrap td { height: 56px; }
 .payment-management .gopay-status { min-height: 25px; font-size: 11px; font-weight: 650; color: var(--text-secondary); background: var(--chip-bg); border-color: var(--border-soft); }
 .payment-management .gopay-status:is(.is-failed, .is-fraud_denied, .is-error, .is-expired) { color: var(--module-danger); background: rgba(244, 63, 94, .10); border-color: rgba(244, 63, 94, .18); }
 .payment-management .gopay-status:is(.is-queued, .is-pending, .is-waiting_otp, .is-awaiting_otp, .is-validating_otp, .is-awaiting_captcha, .is-interrupted_unknown, .is-unknown, .is-success_unreconciled) { color: var(--module-warning); background: rgba(245, 158, 11, .12); border-color: rgba(245, 158, 11, .2); }
@@ -183,11 +168,6 @@
 .checkout-manager textarea { line-height: 1.65; }
 .checkout-manager :is(.checkout-filter-toolbar, .checkout-filter-controls) { gap: 10px; }
 .checkout-manager .checkout-filter-toolbar { padding: 12px; border-radius: 12px; background: var(--bg-pane); }
-.checkout-manager .checkout-account-table-scroll { border: 1px solid var(--border-soft); border-radius: 12px; scrollbar-width: thin; }
-.checkout-manager .checkout-account-table-scroll th { color: var(--text-secondary); }
-.checkout-manager .checkout-account-table th.checkout-sticky { background: var(--bg-elevated); }
-.checkout-manager .checkout-account-table td.checkout-sticky { background: var(--bg-card); }
-.checkout-manager .checkout-account-table tbody tr:hover > td.checkout-sticky { background: var(--bg-hover); }
 .checkout-manager .checkout-toast { max-width: calc(100vw - 40px); overflow-wrap: anywhere; }
 
 .audit-page .audit-modal,
@@ -234,7 +214,6 @@
   .audit-page .audit-toast,
   .payment-management .gopay-toast,
   .checkout-manager .checkout-toast { top: 120px; }
-  .checkout-manager .checkout-account-table .checkout-sticky { position: static; z-index: auto; box-shadow: none; }
 }
 
 .audit-page .audit-retention {
@@ -258,13 +237,11 @@
   .audit-page .audit-stats > div { align-items: flex-start; flex-direction: column; padding: 16px; gap: 10px; }
   .audit-page .audit-stats span { font-size: 12px; }
   .checkout-manager > section { padding: 16px; }
-  .checkout-manager .checkout-filter-controls > :is(input, select, details) { flex: 1 1 160px; width: auto; min-width: 0; }
+  .checkout-manager .checkout-filter-controls > :is(input, select, .sr-payment-filter) { flex: 1 1 160px; width: auto; min-width: 0; }
   .checkout-manager .sr-selection-summary { flex-wrap: wrap; flex-shrink: 1; }
 }
 
 @media (max-width: 640px) {
-  .audit-page .audit-toolbar { grid-template-columns: minmax(0, 1fr); padding: 16px; }
-  .audit-page .audit-search { grid-column: auto; }
   .audit-page .audit-detail-grid { grid-template-columns: 90px minmax(0, 1fr); gap: 10px; padding: 18px; }
   .audit-page .audit-modal-mask,
   .payment-management .gopay-modal-mask { padding: 12px; }

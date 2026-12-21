@@ -1,7 +1,6 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-
-const PageActivityContext = createContext(true);
+import { PageActivityContext } from "./page-cache-hooks";
 
 export function CachedPage({ active, children, className }: { active: boolean; children: ReactNode; className?: string }) {
   const parentActive = useContext(PageActivityContext);

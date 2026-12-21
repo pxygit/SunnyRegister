@@ -4,6 +4,7 @@ import {
   Loader2, Play, RefreshCw, ShieldCheck, Square, Trash2, Upload, UsersRound,
   WalletCards, XCircle,
 } from "lucide-react";
+import { ResizableDataTable } from "@/components/ui/data-table";
 import { Button } from "@/components/ui/button";
 import { API_BASE, apiFetch, cn } from "@/lib/utils";
 
@@ -711,10 +712,15 @@ export default function MomoPayment() {
         <label className={cn(configBusy && "is-disabled")}><input type="checkbox" checked={accounts.some((item) => item.status === "ready") && selectedAccounts.length === accounts.filter((item) => item.status === "ready").length} onChange={(event) => setSelected(event.target.checked ? accounts.filter((item) => item.status === "ready").map((item) => item.index) : [])} disabled={configBusy} />选择全部有效 AT</label>
         <span>已选择 {selectedAccounts.length} / {accounts.length}</span>
       </div>
-      <div className="gopay-table-wrap momo-at-table"><table aria-label="MOMO Access Token 列表"><thead><tr><th>选择</th><th>账户</th><th>AT 状态</th><th>试用资格</th><th>检测信息</th></tr></thead><tbody>{accounts.length ? accounts.map((account) => {
+      <div className="gopay-table-wrap momo-at-table"><ResizableDataTable tableKey="momo-accounts" label="MOMO Access Token 列表" actions="none" pinIdentity
+        headers={["选择", "账户", "AT 状态", "试用资格", "检测信息"]}
+        columns={[
+          { width: 58, minWidth: 58, maxWidth: 58 }, { width: 230, minWidth: 172, grow: 3 }, { width: 112, minWidth: 92 },
+          { width: 130, minWidth: 106 }, { width: 286, minWidth: 172, grow: 4 },
+        ]}><tbody>{accounts.length ? accounts.map((account) => {
         const check = checks[String(account.index)] || {};
         return <tr key={`${account.index}-${account.token.slice(-12)}`}><td><input type="checkbox" aria-label={`选择 ${account.email}`} checked={selected.includes(account.index)} disabled={account.status !== "ready" || configBusy} onChange={(event) => setSelected((current) => event.target.checked ? Array.from(new Set([...current, account.index])) : current.filter((item) => item !== account.index))} /></td><td><strong>{account.email}</strong><small className="momo-subtext">{account.expiresAt ? `到期 ${formatTime(account.expiresAt)}` : `AT ${account.index + 1}`}</small></td><td><span className={cn("gopay-status", account.status === "ready" ? "is-success" : "is-error")}>{account.status === "ready" ? "可用" : account.status === "expired" ? "已过期" : "格式无效"}</span></td><td>{check.trial_eligibility === "eligible" ? <span className="momo-positive">有试用</span> : check.trial_eligibility === "ineligible" ? "无试用" : "-"}</td><td className="gopay-message" title={String(check.check_error || "")}>{check.check_error || (check.check_status === "checked" ? "检测通过" : "-")}</td></tr>;
-      }) : <tr><td colSpan={5}><div className="gopay-empty"><WalletCards /><strong>暂无 MOMO 支付账户</strong><span>导入 AT 后即可检测并创建任务</span></div></td></tr>}</tbody></table></div>
+      }) : <tr><td colSpan={5}><div className="gopay-empty"><WalletCards /><strong>暂无 MOMO 支付账户</strong><span>导入 AT 后即可检测并创建任务</span></div></td></tr>}</tbody></ResizableDataTable></div>
     </section>
 
     <div className="momo-toolbar">
@@ -734,13 +740,19 @@ export default function MomoPayment() {
 
     <section className="gopay-panel">
       <header><h3>MOMO 账户任务 · {taskRows.length}</h3><span className="momo-meta">成功 {successCount} · 进行中 {runningCount}</span></header>
-      <div className="gopay-table-wrap"><table aria-label="MOMO 账户任务结果"><thead><tr><th>#</th><th>账户</th><th>当前步骤</th><th>进度</th><th>状态</th><th>金额</th><th>MOMO 授权链接</th><th>错误</th></tr></thead><tbody>{taskRows.length ? taskRows.map((row) => {
+      <div className="gopay-table-wrap"><ResizableDataTable tableKey="momo-tasks" label="MOMO 账户任务结果" actions="none"
+        headers={["#", "账户", "当前步骤", "进度", "状态", "金额", "MOMO 授权链接", "错误"]}
+        columns={[
+          { width: 48, minWidth: 48, maxWidth: 48 }, { width: 224, minWidth: 172, grow: 2 }, { width: 160, minWidth: 100, grow: 1 },
+          { width: 142, minWidth: 134 }, { width: 122, minWidth: 106 }, { width: 110, minWidth: 92 },
+          { width: 174, minWidth: 152 }, { width: 218, minWidth: 144, grow: 3 },
+        ]}><tbody>{taskRows.length ? taskRows.map((row) => {
         const link = resultLink(row.result);
         const error = resultError(row.result);
         const rowProgress = Math.max(0, Math.min(100, row.progress));
         const expired = row.status === "succeeded" && resultExpired(row.result, clock);
-        return <tr key={row.index}><td>{row.index + 1}</td><td><strong>{row.email || `账户 ${row.index + 1}`}</strong></td><td className="gopay-message" title={row.message}>{row.message}</td><td><div className="momo-row-progress" role="progressbar" aria-label={`${row.email || `账户 ${row.index + 1}`} 进度`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(rowProgress)}><span style={{ width: `${rowProgress}%` }} /><b>{Math.round(rowProgress)}%</b></div></td><td><span className={cn("gopay-status", expired || row.status === "failed" ? "is-error" : row.status === "succeeded" ? "is-success" : row.status === "cancelled" ? "is-cancelled" : row.status === "running" ? "is-running" : "is-idle")}>{expired ? "链接已过期" : accountStatusLabel(row.status)}</span></td><td>{formatAmount(row.result)}</td><td>{link ? expired ? <span className="momo-expired">请重新生成</span> : <div className="momo-link-actions"><button type="button" title="复制 MOMO 授权链接" onClick={() => void copyLink(link)}><Clipboard />复制</button><button type="button" title="打开 MOMO 授权链接" onClick={() => window.open(link, "_blank", "noopener,noreferrer")}><ExternalLink />打开</button></div> : "-"}</td><td className="gopay-message momo-error" title={error}>{error || "-"}</td></tr>;
-      }) : <tr><td colSpan={8}><div className="gopay-empty"><Link2 /><strong>暂无 MOMO 任务</strong><span>选择账户并开始任务后显示逐账户进度</span></div></td></tr>}</tbody></table></div>
+        return <tr key={row.index}><td>{row.index + 1}</td><td><strong title={row.email}>{row.email || `账户 ${row.index + 1}`}</strong></td><td className="gopay-message" title={row.message}>{row.message}</td><td><div className="momo-row-progress" role="progressbar" aria-label={`${row.email || `账户 ${row.index + 1}`} 进度`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(rowProgress)}><span style={{ width: `${rowProgress}%` }} /><b>{Math.round(rowProgress)}%</b></div></td><td><span className={cn("gopay-status", expired || row.status === "failed" ? "is-error" : row.status === "succeeded" ? "is-success" : row.status === "cancelled" ? "is-cancelled" : row.status === "running" ? "is-running" : "is-idle")}>{expired ? "链接已过期" : accountStatusLabel(row.status)}</span></td><td>{formatAmount(row.result)}</td><td>{link ? expired ? <span className="momo-expired">请重新生成</span> : <div className="momo-link-actions"><button type="button" title="复制 MOMO 授权链接" onClick={() => void copyLink(link)}><Clipboard />复制</button><button type="button" title="打开 MOMO 授权链接" onClick={() => window.open(link, "_blank", "noopener,noreferrer")}><ExternalLink />打开</button></div> : "-"}</td><td className="gopay-message momo-error" title={error}>{error || "-"}</td></tr>;
+      }) : <tr><td colSpan={8}><div className="gopay-empty"><Link2 /><strong>暂无 MOMO 任务</strong><span>选择账户并开始任务后显示逐账户进度</span></div></td></tr>}</tbody></ResizableDataTable></div>
     </section>
 
     <section className="gopay-panel">

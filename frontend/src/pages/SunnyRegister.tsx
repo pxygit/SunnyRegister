@@ -1,153 +1,51 @@
-import { Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Dispatch, PointerEvent as ReactPointerEvent, ReactNode, SetStateAction } from "react";
+import { Fragment, useDeferredValue, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCachedState } from "@/lib/use-cached-state";
 import { useLocation } from "react-router-dom";
-import { Activity, ArrowLeft, ArrowRight, ChevronDown, ChevronUp, CircleHelp, CreditCard, Crown, Download, Eye, EyeOff, Filter, Globe2, Inbox, KeyRound, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCw, Save, ScrollText, Search, Settings2, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { Activity, ArrowLeft, ArrowRight, ChevronDown, CircleHelp, CreditCard, Crown, Download, Eye, EyeOff, Filter, Globe2, Inbox, KeyRound, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCw, Save, ScrollText, Search, Settings2, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { ListSearchInput } from "@/components/ui/list-search-input";
+import { CountryValues, PageCheckbox, ResizableDataTable, RowActions } from "@/components/ui/data-table";
+import { FloatingPanel } from "@/components/ui/floating-panel";
+import { selectionColumn, type TableColumn } from "@/lib/table-layout";
+import { useLogSize } from "@/lib/use-log-size";
+import { useDebouncedValue, useLatestList, useListView } from "@/lib/use-list-query";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmBubble } from "@/components/ui/confirm-bubble";
 import { API_BASE, apiDownload, apiErrorStatus, apiFetch, cn, triggerBrowserDownload } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n-context";
-import { useSunnyGsap } from "@/lib/useSunnyGsap";
 import { CachedPage, PagePortal } from "@/lib/page-cache";
 import { useVisitedPageKeys } from "@/lib/page-cache-hooks";
 
 type AnyObj = Record<string, any>;
 type ToastState = { type: "ok" | "fail"; text: string } | null;
-type DataTableColumn = { width: number; minWidth: number; maxWidth?: number };
 
 function boolConfig(value: any) {
   return value === true || value === 1 || String(value || "").toLowerCase() === "true";
 }
 
-const DATA_TABLE_COLUMNS: Record<string, DataTableColumn[]> = {
-  workbench: [
-    { width: 44, minWidth: 44, maxWidth: 72 }, { width: 300, minWidth: 180 }, { width: 220, minWidth: 150 }, { width: 160, minWidth: 110 },
-    { width: 120, minWidth: 90 }, { width: 120, minWidth: 90 }, { width: 130, minWidth: 100 }, { width: 190, minWidth: 150 }, { width: 110, minWidth: 88, maxWidth: 320 },
-  ],
-  mailboxes: [
-    { width: 44, minWidth: 44, maxWidth: 72 }, { width: 300, minWidth: 180 }, { width: 220, minWidth: 150 }, { width: 160, minWidth: 110 },
-    { width: 110, minWidth: 88 }, { width: 110, minWidth: 88 }, { width: 80, minWidth: 64 }, { width: 120, minWidth: 96 }, { width: 100, minWidth: 80 }, { width: 80, minWidth: 64 },
-    { width: 100, minWidth: 82 }, { width: 150, minWidth: 120 }, { width: 190, minWidth: 150 }, { width: 200, minWidth: 150, maxWidth: 520 },
-  ],
-  phones: [
-    { width: 44, minWidth: 44, maxWidth: 72 }, { width: 190, minWidth: 140 }, { width: 120, minWidth: 92 },
-    { width: 120, minWidth: 96 }, { width: 420, minWidth: 240 }, { width: 190, minWidth: 150 }, { width: 130, minWidth: 110, maxWidth: 360 },
-  ],
-  proxies: [
-    { width: 44, minWidth: 44, maxWidth: 72 }, { width: 480, minWidth: 280 }, { width: 130, minWidth: 100 },
-    { width: 180, minWidth: 140 }, { width: 140, minWidth: 110 }, { width: 190, minWidth: 150 }, { width: 170, minWidth: 130, maxWidth: 420 },
-  ],
-  sessions: [
-    { width: 44, minWidth: 44, maxWidth: 72 }, { width: 280, minWidth: 180 }, { width: 150, minWidth: 100 },
-    { width: 190, minWidth: 130 },
-    { width: 110, minWidth: 88 }, { width: 110, minWidth: 88 }, { width: 110, minWidth: 88 }, { width: 72, minWidth: 60 }, { width: 72, minWidth: 60 },
-    { width: 130, minWidth: 100 }, { width: 150, minWidth: 100 }, { width: 130, minWidth: 100 },
-    { width: 190, minWidth: 120 }, { width: 190, minWidth: 150 }, { width: 320, minWidth: 260, maxWidth: 640 },
-  ],
+const emailColumn = { width: 246, minWidth: 192, grow: 3 };
+const reboundColumn = { width: 228, minWidth: 164, grow: 3 };
+const groupColumn = { width: 146, minWidth: 106, grow: 1 };
+const statusColumn = { width: 104, minWidth: 88 };
+const planColumn = { width: 90, minWidth: 78 };
+const timeColumn = { width: 182, minWidth: 158 };
+const actionColumn = { width: 174, minWidth: 150, maxWidth: 420 };
+const DATA_TABLE_COLUMNS: Record<string, TableColumn[]> = {
+  workbench: [selectionColumn, emailColumn, reboundColumn, groupColumn, statusColumn, planColumn,
+    { width: 184, minWidth: 136, grow: 2 }, timeColumn, { width: 110, minWidth: 90, maxWidth: 300 }],
+  mailboxes: [selectionColumn, emailColumn, reboundColumn, groupColumn, statusColumn, planColumn,
+    { width: 68, minWidth: 62 }, { width: 68, minWidth: 62 }, { width: 144, minWidth: 122, grow: 1 },
+    { width: 144, minWidth: 122, grow: 1 }, { width: 84, minWidth: 72 }, { width: 144, minWidth: 112 }, timeColumn, actionColumn],
+  phones: [selectionColumn, { width: 190, minWidth: 146, grow: 2 }, statusColumn, { width: 116, minWidth: 90 },
+    { width: 410, minWidth: 220, grow: 5 }, timeColumn, { width: 130, minWidth: 112, maxWidth: 320 }],
+  proxies: [selectionColumn, { width: 410, minWidth: 236, grow: 4 }, { width: 112, minWidth: 92 },
+    { width: 264, minWidth: 182, grow: 2 }, { width: 130, minWidth: 106 }, timeColumn, actionColumn],
+  sessions: [selectionColumn, emailColumn, reboundColumn, groupColumn, statusColumn, planColumn,
+    { width: 128, minWidth: 108 }, { width: 68, minWidth: 62 }, { width: 68, minWidth: 62 }, { width: 72, minWidth: 64 },
+    { width: 178, minWidth: 140, grow: 2 }, { width: 166, minWidth: 138, grow: 1 }, timeColumn, timeColumn, actionColumn],
 };
 
-function clampDataTableWidth(column: DataTableColumn, width: number) {
-  return Math.max(column.minWidth, Math.min(column.maxWidth || 800, Math.round(width)));
-}
-
-function fillDataTableViewport(widths: number[], columns: DataTableColumn[], viewportWidth: number, preferredIndex = columns.length - 2) {
-  if (!viewportWidth || columns.length < 2) return widths;
-  const total = widths.reduce((sum, width)=>sum + width, 0);
-  const missing = Math.floor(viewportWidth - total);
-  if (missing <= 0) return widths;
-  const actionIndex = columns.length - 1;
-  const targetIndex = Math.max(0, Math.min(actionIndex - 1, preferredIndex));
-  const next = [...widths];
-  next[targetIndex] += missing;
-  return next;
-}
-
-function resizeDataTableColumn(widths: number[], columns: DataTableColumn[], index: number, targetWidth: number, viewportWidth: number) {
-  const actionIndex = columns.length - 1;
-  if (index <= 0 || index >= columns.length) return widths;
-  const startWidth = widths[index];
-  const leftWidth = clampDataTableWidth(columns[index], targetWidth);
-  if (leftWidth === startWidth) return widths;
-  const next = [...widths];
-  next[index] = leftWidth;
-  const total = widths.reduce((sum, width)=>sum + width, 0);
-  const fillsViewport = viewportWidth > 0 && total <= viewportWidth + 2;
-  const fillIndex = index + 1 < actionIndex ? index + 1 : Math.max(0, index - 1);
-  if (fillsViewport && index + 1 < actionIndex) {
-    const rightIndex = index + 1;
-    next[rightIndex] = clampDataTableWidth(columns[rightIndex], widths[rightIndex] - (leftWidth - startWidth));
-  } else if (fillsViewport && index === actionIndex) {
-    const donorIndex = Math.max(0, actionIndex - 1);
-    next[donorIndex] = clampDataTableWidth(columns[donorIndex], widths[donorIndex] - (leftWidth - startWidth));
-  }
-  return fillDataTableViewport(next, columns, viewportWidth, fillIndex);
-}
-
-function initialDataTableWidths(tableKey: string, columns: DataTableColumn[]) {
-  const defaults = columns.map((column)=>column.width);
-  if (typeof window === "undefined") return defaults;
-  try {
-    const stored = JSON.parse(window.localStorage.getItem(`sunnyregister.table-widths.${tableKey}`) || "[]");
-    if (!Array.isArray(stored) || stored.length !== columns.length) return defaults;
-    return stored.map((value,index)=>index===0?defaults[0]:Math.max(columns[index].minWidth,Math.min(columns[index].maxWidth||800,Number(value)||defaults[index])));
-  } catch { return defaults; }
-}
-
-function ResizableDataTable({ tableKey, columns, headers, className="", children }: { tableKey:string; columns:DataTableColumn[]; headers:ReactNode[]; className?:string; children:ReactNode }) {
-  const [widths,setWidths]=useState<number[]>(()=>initialDataTableWidths(tableKey,columns));
-  const [viewportWidth,setViewportWidth]=useState(0);
-  const tableRef=useRef<HTMLTableElement|null>(null);
-  const resizeCleanup=useRef<null|(()=>void)>(null);
-  useEffect(()=>{
-    try { window.localStorage.setItem(`sunnyregister.table-widths.${tableKey}`,JSON.stringify(widths)); } catch { /* private browsing may disable storage */ }
-  },[tableKey,widths]);
-  useEffect(()=>()=>resizeCleanup.current?.(),[]);
-  useLayoutEffect(()=>{
-    const table=tableRef.current;
-    const viewport=table?.parentElement;
-    if(!viewport) return;
-    const updateViewport=()=>{
-      const nextWidth=Math.floor(viewport.clientWidth);
-      setViewportWidth(nextWidth);
-      setWidths((current)=>fillDataTableViewport(current,columns,nextWidth));
-    };
-    const observer=new ResizeObserver(updateViewport);
-    observer.observe(viewport);
-    updateViewport();
-    return ()=>observer.disconnect();
-  },[columns]);
-  const setColumnWidth=(index:number,width:number)=>setWidths((current)=>resizeDataTableColumn(current,columns,index,width,viewportWidth));
-  const startResize=(event:ReactPointerEvent<HTMLSpanElement>,index:number, direction:1|-1 = 1)=>{
-    event.preventDefault();
-    event.stopPropagation();
-    resizeCleanup.current?.();
-    const startX=event.clientX;
-    const startWidths=[...widths];
-    const startWidth=startWidths[index];
-    const onMove=(moveEvent:PointerEvent)=>setWidths(resizeDataTableColumn(startWidths,columns,index,startWidth+direction*(moveEvent.clientX-startX),viewportWidth));
-    const cleanup=()=>{
-      window.removeEventListener("pointermove",onMove);
-      window.removeEventListener("pointerup",cleanup);
-      window.removeEventListener("pointercancel",cleanup);
-      document.body.classList.remove("sr-column-resizing");
-      resizeCleanup.current=null;
-    };
-    resizeCleanup.current=cleanup;
-    document.body.classList.add("sr-column-resizing");
-    window.addEventListener("pointermove",onMove);
-    window.addEventListener("pointerup",cleanup);
-    window.addEventListener("pointercancel",cleanup);
-  };
-  const resizeTitle=typeof document!=="undefined"&&document.documentElement.lang.startsWith("en")?"Drag to resize; double-click to reset":"拖动调整列宽，双击恢复默认宽度";
-  const tableWidth=widths.reduce((sum,width)=>sum+width,0);
-  const actionIndex=columns.length-1;
-  return <table ref={tableRef} className={cn("sr-account-table sr-resizable-table",className)} style={{width:tableWidth,minWidth:tableWidth,maxWidth:"none",["--sr-selection-column-width" as string]:`${widths[0] || 0}px`}}>
-    <colgroup>{widths.map((width,index)=><col key={index} style={{width}}/>)}</colgroup>
-    <thead><tr>{headers.map((header,index)=><th key={index}><span className="sr-table-header-content">{header}</span>{index>0&&<span className={cn("sr-column-resizer",index===actionIndex&&"is-last")} role="separator" aria-orientation="vertical" tabIndex={0} title={resizeTitle} onPointerDown={(event)=>startResize(event,index,index===actionIndex?-1:1)} onDoubleClick={()=>setColumnWidth(index,columns[index].width)} onKeyDown={(event)=>{if(event.key==="ArrowLeft"||event.key==="ArrowRight"){event.preventDefault();const delta=event.key==="ArrowRight"?12:-12;setColumnWidth(index,widths[index]+(index===actionIndex?-delta:delta));}else if(event.key==="Home"){event.preventDefault();setColumnWidth(index,columns[index].width);}}}/>}</th>)}</tr></thead>
-    {children}
-  </table>;
-}
 type LogEntry = { id: number | string; time: string; level: string; module: string; action?: string; scope?: string; operationId?: string; message: string; email?: string; rawMessage?: string; detail?: AnyObj };
 type RegisterStage = "register_only" | "codex_phone_bind" | "import_reverse_proxy" | "agent_identity_reverse_proxy";
 type ProtocolChallengeStrategy = "native_headless" | "sentinel_protocol";
@@ -197,68 +95,6 @@ function createRegistrationTaskProgress(taskId: string, stage: RegisterStage, em
       updatedAt: Date.now(),
     }])),
   };
-}
-
-const sunnyStateCache = new Map<string, unknown>();
-const SUNNY_STATE_STORAGE_PREFIX = "sunnyregister.state.";
-const persistedWorkbenchKeys = new Set([
-  "workbench.activeTaskId",
-  "workbench.activeTaskMailboxIds",
-  "workbench.globalLogs",
-  "workbench.selectedLogs",
-  "workbench.registrationProgress",
-  "workbench.globalCardView",
-  "workbench.accountCardView",
-  "workbench.currentLogEmail",
-  "workbench.taskEventCursor",
-  "mailbox.remail.expanded",
-  "mailbox.domain.expanded",
-  "session.paymentProbeCountries",
-]);
-
-function persistedStateKey(key: string) {
-  return `${SUNNY_STATE_STORAGE_PREFIX}${key}`;
-}
-
-export function clearSunnyRegisterTaskHistory() {
-  for (const key of persistedWorkbenchKeys) {
-    if (key.startsWith("mailbox.")) continue;
-    sunnyStateCache.delete(key);
-    try { window.localStorage.removeItem(persistedStateKey(key)); } catch { /* storage may be unavailable */ }
-  }
-}
-
-function useCachedState<T>(key: string, initial: T | (() => T)): [T, Dispatch<SetStateAction<T>>] {
-  const [value, setValue] = useState<T>(() => {
-    if (sunnyStateCache.has(key)) return sunnyStateCache.get(key) as T;
-    if (persistedWorkbenchKeys.has(key)) {
-      try {
-        const saved = window.localStorage.getItem(persistedStateKey(key));
-        if (saved !== null) {
-          const parsed = JSON.parse(saved) as T;
-          sunnyStateCache.set(key, parsed);
-          return parsed;
-        }
-      } catch { /* use the initial value when persisted state is invalid */ }
-    }
-    return typeof initial === "function" ? (initial as () => T)() : initial;
-  });
-  const setCachedValue: Dispatch<SetStateAction<T>> = (next) => {
-    const prev = (sunnyStateCache.has(key) ? sunnyStateCache.get(key) : value) as T;
-    const resolved = typeof next === "function" ? (next as (old: T) => T)(prev) : next;
-    sunnyStateCache.set(key, resolved);
-    if (persistedWorkbenchKeys.has(key)) {
-      try { window.localStorage.setItem(persistedStateKey(key), JSON.stringify(resolved)); } catch { /* in-memory cache still works */ }
-    }
-    setValue(resolved);
-  };
-  useEffect(() => {
-    sunnyStateCache.set(key, value);
-    if (persistedWorkbenchKeys.has(key)) {
-      try { window.localStorage.setItem(persistedStateKey(key), JSON.stringify(value)); } catch { /* in-memory cache still works */ }
-    }
-  }, [key, value]);
-  return [value, setCachedValue];
 }
 
 type PersistentSessionTaskKind = "refresh-at" | "acquire-rt" | "add-ls" | "trial-check" | "payment-probe" | "access-token-check" | "health-check" | "subscription-check" | "sub2-import" | "rebind";
@@ -780,20 +616,14 @@ function prependUniqueLogs(entries: LogEntry[], existing: LogEntry[], limit = 20
   return [...entries.filter((item) => !known.has(String(item.id))), ...existing].slice(0, limit);
 }
 
-function useDebouncedValue<T>(value: T, delay = 260): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebounced(value), delay);
-    return () => window.clearTimeout(timer);
-  }, [value, delay]);
-  return debounced;
-}
-
 function useLoadingTracker() {
   const [loading, setLoading] = useState(false);
   const pendingRef = useRef(0);
   const mountedRef = useRef(true);
-  useEffect(() => () => { mountedRef.current = false; }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   async function track<T>(task: () => Promise<T>): Promise<T> {
     pendingRef.current += 1;
@@ -847,7 +677,7 @@ const zh: AnyObj = new Proxy(Object.assign({
   selected: "已选", selectedItems: "已选 {count} 项", selectAll: "全选", selectAllDone: "已选中当前筛选结果中的 {count} 条记录", clearSelection: "清除选择", globalLogs: "全局日志", selectedLogs: "当前邮箱日志", registrationTaskProgress: "注册任务进度", accountRegistrationProgress: "账户注册进度", clearLogs: "清除", logAll: "全部模块", logErrorsOnly: "只看异常", latest: "查询最近邮件", done: "操作完成", failed: "操作失败", batchProgress: "进度", batchSuccess: "成功", batchFailed: "失败", batchTrialProgress: "试用检测进度", batchPaymentProgress: "支付探测进度", batchAddLSProgress: "添加LS进度", batchATRenewalProgress: "AT续期进度", batchATCheckProgress: "AT检测进度", batchHealthProgress: "测活进度", batchSubscriptionProgress: "订阅检测进度", batchRebindProgress: "换绑进度", batchReverseProxyProgress: "反代进度", file: "选择文件", status: "状态", prev: "上一页", next: "下一页", pageSize: "每页", pageInfo: "第 {page} / {pages} 页", pageRange: "显示 {from} 至 {to} 共 {total} 条结果", noLogs: "暂无日志", noRegistrationTask: "暂无注册任务", noAccountProgress: "暂无正在处理的邮箱账户", taskTotal: "任务总数", taskCompleted: "当前完成", completedAccounts: "已完成注册", pendingAccounts: "未完成注册", abnormalAccounts: "注册状态异常", currentStep: "当前步骤", total: "总计", yes: "是", no: "否", step: "步骤",
   progressSteps: { queued: "等待任务调度", initializing: "初始化邮箱任务", proxy_ready: "代理与出口准备完成", browser_started: "启动隔离浏览器", protocol_started: "建立纯协议注册会话", email_submitted: "提交注册邮箱", email_verified: "完成邮箱验证码验证", auth_completed: "完成注册或登录认证", registered: "保存 ChatGPT Session", phone_started: "分配手机号并开始接码", phone_code_received: "收到并提交手机验证码", phone_bound: "完成 Codex 接码绑定", reverse_importing: "正在导入反代平台", reverse_imported: "完成反代平台导入", agent_identity_importing: "正在创建 Agent Identity 并导入反代平台", agent_identity_imported: "完成 Agent Identity 反代导入", stage_incomplete: "目标阶段未完成", cancelled: "任务已由用户中断", failed: "注册流程异常" },
   logProxy: "代理", logMailbox: "邮箱", logPhone: "手机", logSession: "Session", logAuth: "认证", logSystem: "系统",
-  defaultGroup: "默认分组", allGroups: "全部分组", mailboxGroup: "所属分组", groupSearch: "搜索邮箱分组...", groupNoResults: "没有匹配的邮箱分组", importMailboxes: "导入邮箱", manualImport: "手动导入", fileImport: "文件导入", dragFile: "拖拽邮箱文件到这里，或点击选择文件", importToGroup: "导入到分组", addGroup: "新建分组", editGroup: "编辑分组名", deleteGroup: "删除分组", enterGroup: "输入分组名后回车", groupCreated: "邮箱分组新建成功", groupRenamed: "邮箱分组名称修改成功", groupDeleted: "邮箱分组删除成功", groupNotEmpty: "该邮箱分组下存在邮箱账户，请移除后再删除分组", defaultGroupCannotDelete: "默认分组不能删除", groupNameConflict: "邮箱分组名称已存在", confirmDeleteGroup: "确认删除该邮箱分组？", mailboxCount: "邮箱数量", validationOk: "校验通过", validationFailed: "校验失败", mailboxList: "邮箱列表", enabled: "启用", trafficUsage: "流量消耗", trafficUsageTip: "ChatGPT 账户注册流量 / 邮箱账户历史代理交互总流量", updatedAt: "更新时间", actions: "操作", queryMailbox: "搜索邮箱或换绑邮箱...", allStatus: "全部状态", allPlanTypes: "全部套餐", edit: "编辑", delete: "删除", batchDelete: "批量删除", batchEdit: "批量编辑", confirmDeleteMailbox: "确认删除该邮箱记录？此操作不可撤销。", confirmBatchDeleteMailbox: "确认删除选中的邮箱记录？此操作不可撤销。", queryMail: "邮件查询", currentMailbox: "当前邮箱", getMail: "获取邮件", mailFetchCount: "查询数量", mailFetchCountSuffix: "封", mailList: "邮件列表", sender: "发件人", receiver: "收件人", time: "时间", subject: "主题", content: "邮件内容", emptyMail: "暂无邮件", mailboxName: "邮箱名", password: "密码", chatgptPassword: "ChatGPT 密码", totpSecret: "2FA 密钥", keepCredential: "留空则保持现有凭证", clearCredential: "清除现有凭证", clientId: "client_id", refreshToken: "refresh_token", openaiAccessToken: "OpenAI Access Token", batchEditMailboxTitle: "批量编辑邮箱", applyToSelected: "应用到选中的邮箱", mailboxType: "邮箱类型", microsoftMailbox: "微软邮箱", appleMailbox: "苹果邮箱", channelType: "渠道类型", xbovoChannel: "xbovo", xbovoChannelTip: "验证码查询入口：https://icloud.xbovo.online/code", urlAPIChannel: "url_api", urlAPIChannelTip: "通过邮箱专属取码 URL 查询最新邮件，单次响应最长约 30 秒", icloudAccessKey: "查询 Key", icloudQueryURL: "取码 URL", urlAPIBrowser: "URL API 邮件浏览器", browserBack: "后退", browserForward: "前进", browserReload: "刷新页面", browserLoading: "正在加载邮件页面", browserGetOnly: "当前预览仅支持网页链接和 GET 表单跳转",
+  defaultGroup: "默认分组", allGroups: "全部分组", mailboxGroup: "所属分组", groupSearch: "搜索邮箱分组...", groupNoResults: "没有匹配的邮箱分组", importMailboxes: "导入邮箱", manualImport: "手动导入", fileImport: "文件导入", dragFile: "拖入邮箱文件或点击选择", dragPhoneFile: "拖入手机号文件或点击选择", importToGroup: "导入到分组", addGroup: "新建分组", editGroup: "编辑分组名", deleteGroup: "删除分组", enterGroup: "输入分组名后回车", groupCreated: "邮箱分组新建成功", groupRenamed: "邮箱分组名称修改成功", groupDeleted: "邮箱分组删除成功", groupNotEmpty: "该邮箱分组下存在邮箱账户，请移除后再删除分组", defaultGroupCannotDelete: "默认分组不能删除", groupNameConflict: "邮箱分组名称已存在", confirmDeleteGroup: "确认删除该邮箱分组？", mailboxCount: "邮箱数量", validationOk: "校验通过", validationFailed: "校验失败", mailboxList: "邮箱列表", enabled: "启用", trafficUsage: "流量消耗", trafficUsageTip: "ChatGPT 账户注册流量 / 邮箱账户历史代理交互总流量", updatedAt: "更新时间", actions: "操作", queryMailbox: "搜索邮箱或换绑邮箱...", allStatus: "全部状态", allPlanTypes: "全部套餐", edit: "编辑", delete: "删除", batchDelete: "批量删除", batchEdit: "批量编辑", confirmDeleteMailbox: "确认删除该邮箱记录？此操作不可撤销。", confirmBatchDeleteMailbox: "确认删除选中的邮箱记录？此操作不可撤销。", queryMail: "邮件查询", currentMailbox: "当前邮箱", getMail: "获取邮件", mailFetchCount: "查询数量", mailFetchCountSuffix: "封", mailList: "邮件列表", sender: "发件人", receiver: "收件人", time: "时间", subject: "主题", content: "邮件内容", emptyMail: "暂无邮件", mailboxName: "邮箱名", password: "密码", chatgptPassword: "ChatGPT 密码", totpSecret: "2FA 密钥", keepCredential: "留空则保持现有凭证", clearCredential: "清除现有凭证", clientId: "client_id", refreshToken: "refresh_token", openaiAccessToken: "OpenAI Access Token", batchEditMailboxTitle: "批量编辑邮箱", applyToSelected: "应用到选中的邮箱", mailboxType: "邮箱类型", microsoftMailbox: "微软邮箱", appleMailbox: "苹果邮箱", channelType: "渠道类型", xbovoChannel: "xbovo", xbovoChannelTip: "验证码查询入口：https://icloud.xbovo.online/code", urlAPIChannel: "url_api", urlAPIChannelTip: "通过邮箱专属取码 URL 查询最新邮件，单次响应最长约 30 秒", icloudAccessKey: "查询 Key", icloudQueryURL: "取码 URL", urlAPIBrowser: "URL API 邮件浏览器", browserBack: "后退", browserForward: "前进", browserReload: "刷新页面", browserLoading: "正在加载邮件页面", browserGetOnly: "当前预览仅支持网页链接和 GET 表单跳转",
   autoRegister: "自动注册", interruptTask: "停止", interruptingTask: "停止中...", interruptTaskTip: "停止整批注册任务，包括提交、排队、Worker 启动和邮箱执行阶段。", interruptTaskRequested: "已请求停止整批注册任务，正在关闭任务进程、浏览器与邮箱读取资源", interruptTaskFailed: "停止任务失败", registerTaskRunning: "当前注册任务正在执行，请等待任务结束或先停止任务", manualNew: "手动新增", searchAccount: "搜索账号邮箱...", refreshQuota: "刷新额度", refreshList: "刷新列表", refreshDone: "列表已刷新", loadingData: "正在更新数据...", refreshStatus: "刷新账号状态", statusChangedAt: "状态变更时间", planType: "套餐类型", email: "邮箱", trialLink: "试用链接", registeredAt: "注册时间", operation: "操作", noData: "暂无数据", noDataDesc: "当前平台没有找到任何账号记录。请先到邮箱配置中导入邮箱，然后选择邮箱进行自动注册。", chooseMailbox: "请选择邮箱", createTaskLog: "创建 ChatGPT 注册任务，数量", taskSubmitted: "注册任务已提交，正在开始执行", taskCreated: "自动注册任务已创建", taskDone: "任务完成", taskFailed: "任务失败", taskPollRecovered: "检测到上次注册任务仍在进行，已恢复日志轮询", taskPollLost: "任务状态轮询暂时失败，将继续等待任务状态：{error}", taskPollTimeout: "任务状态轮询时间较长，仍将继续等待；可使用停止按钮中断任务", importDone: "导入完成", exportDone: "导出完成", manualNewTip: "请到邮箱配置中手动新增邮箱", autoRegisterTitle: "自动注册 ChatGPT", step1Title: "选择注册身份", step1Desc: "当前优先使用自建 Outlook/Hotmail 邮箱池进行邮箱验证。", systemMailbox: "系统邮箱", systemMailboxPoolDisabled: "系统邮箱池功能未启用，请先启用邮箱池功能", smsConfigDisabled: "请前往接码配置页面启用接码配置", registerStageUnavailable: "请先启用至少一种邮箱注册方式", googleMailboxDisabled: "Google 邮箱功能未启用，请先启用对应的邮箱功能", microsoftMailboxDisabled: "Microsoft 邮箱功能未启用，请先启用对应的邮箱功能", systemMailboxDesc: "使用邮箱池自动收取验证码并完成注册", googleDesc: "预留身份，后续接入 Google 账号", microsoftDesc: "预留身份，后续接入 Microsoft 账号", step2Title: "选择执行方式", step2Desc: "支持后台浏览器自动与可视浏览器自动；后台模式不显示窗口，更适合批量执行。", protocolMode: "协议模式", protocolDesc: "占位能力，暂未开放选择", protocolChallengeStrategy: "浏览器挑战策略", protocolNativeChallenge: "原生无头接管", protocolNativeChallengeDesc: "遇到挑战时由完整后台浏览器接管注册流程", protocolSentinelChallenge: "Sentinel 协议运行时", protocolSentinelChallengeDesc: "注册请求保持协议模式，仅用窄范围 Camoufox 生成浏览器证明", backgroundMode: "后台浏览器自动", backgroundDesc: "无窗口 Headless 执行，仍使用隔离无痕浏览器上下文自动注册", visibleMode: "可视浏览器自动", visibleDesc: "会打开浏览器窗口，适合排查人机验证或页面异常", registerCount: "注册数量", concurrency: "并发数", identityLabel: "注册身份", modeLabel: "执行方式", registerAccounts: "注册账号", remailMailboxCount: "获取邮箱", remailOrderHint: "Remail 将按并发槽位逐个下单，总下单量为 {count}", verifyStrategy: "验证策略：自动识别 Outlook/Hotmail Graph API 或 IMAP/XOAUTH2 并读取验证码", step3Title: "选择注册阶段", step3Desc: "控制本次任务执行到哪个阶段，默认仅完成 ChatGPT 注册/登录与 Session 存储。", registerOnly: "仅注册 ChatGPT", registerOnlyDesc: "注册或登录成功后，只读取并保存 ChatGPT Session 信息", codexPhoneBind: "Codex接码绑定", codexPhoneBindDesc: "注册/登录后继续使用接码配置完成手机验证并获取 Refresh Token", importReverseProxy: "导入反代平台", importReverseProxyDesc: "完成账号 Session/RT 后导入已配置的 sub2api 反代平台", agentIdentityReverseProxy: "绕过接码导入反代平台", agentIdentityReverseProxyDesc: "注册/登录后使用 Access Token 创建 Agent Identity，跳过手机号绑定并直接导入 sub2api", stageLabel: "注册阶段", startAutoRegister: "开始自动注册", proxyFallbackPrompt: "当前代理池中未配置或未启用注册/登录用途的代理，继续操作将使用系统代理进行任务", proxyFallbackConfirm: "确认继续", cancel: "取消", noMailbox: "暂无邮箱", noMailboxDesc: "请点击右上角“导入邮箱”添加自建 Outlook/Hotmail 邮箱池。", inbox: "收件箱", fillOrChooseMailboxFile: "请先填写或选择邮箱文件",
   sub2apiDesc: "用于“导入反代平台”阶段。填写 sub2api 地址与管理员 Key 后，注册任务可将已获取 Session/RT 的 GPT 账号导入平台。", baseURL: "Base URL", adminToken: "Admin Token", accountNamePrefix: "账号名前缀", targetGroup: "目标分组", targetGroupPlaceholder: "请选择目标分组", noGroupsFetch: "暂无分组，请点击右侧“获取”", fetch: "获取", priority: "优先级", remoteProxy: "远端代理", noRemoteProxy: "不使用远端代理", loadFactor: "负载因子", modelWhitelist: "模型白名单", importSub2API: "导入反代", importingSub2API: "导入中...", sub2NoSelection: "请选择需要导入反代的账户", sub2ImportSummary: "反代导入完成：选中 {selected} 个，提交 {uploaded} 个，确认成功 {confirmed} 个，失败 {failed} 个，跳过 {skipped} 个", sub2ImportDetails: "反代导入明细", check: "检测", configUnchanged: "配置未更改", fillURLToken: "请先填写 Base URL 和 Admin Token", fetchedGroups: "已获取 {count} 个目标分组", fillURLTokenShort: "请先填写 URL 和 Token", checking: "检测中...", checkPassedGroups: "检测通过，发现 {count} 个分组", checkFailed: "检测失败：{error}", lineFormatPhone: "+手机号----https://接码链接", sessionJSON: "Auth Session", accessToken: "Access Token", mailboxAccountExport: "邮箱账户", exportFormat: "导出内容", selectExportRows: "请选择需要导出的账号", tokenPreview: "Token预览", sessionRefreshToken: "Refresh Token", secretKey: "Secret Key", allInfo: "全部信息", exportSK: "导出SK", exportAT: "导出AT", exportSUB: "导出SUB", loginSecretFilterTitle: "筛选登录密钥", loginSecretFilterAll: "全部", loginSecretFilterPresent: "有 LS", loginSecretFilterMissing: "无 LS", acquireRT: "获取", acquiringRT: "正在获取RT", acquireRTDone: "账户 {email} 的 RT 已获取", acquireRTFailed: "无法获取该账户RT", acquireRTPhoneRequired: "当前账户未接码，请先完成接码后再获取RT", sessionFieldTitle: "查看 {field}", sessionFieldLoading: "正在获取 {field}，请耐心等待...", sessionFieldEmpty: "该账户暂无 {field}", updated: "更新时间", groupFilter: "所属分组", atExpiresAt: "AT过期时间", atInvalidOrExpired: "AT无效或已过期", atRenewalFailed: "AT续期失败", atProbeFailed: "AT检测失败", lastHealthCheckedAt: "最近测活时间", accountHealthCheckFailed: "账户测活失败", refreshAT: "续期", refreshingAT: "续期中...", updateAT: "续期", refreshATDone: "账户 {email} 的 AT 已更新（AT续期）", refreshATSummary: "AT检测完成：有效 {valid} 个，无效 {invalid} 个，检测失败 {failed} 个；已对无效账户启动续期", refreshATNoSelection: "请选择需要续期 AT 的账户", stopRenewal: "停止续期", stoppingRenewal: "停止中...", stopRenewalTip: "停止当前所有正在执行或等待执行的 AT 续期任务", stopRenewalRequested: "已请求停止续期任务，正在关闭当前续期流程；等待中的账户将不再执行", stopRenewalFailed: "停止续期任务失败", closeRenewalProgress: "关闭续期进度", healthCheck: "测活", healthChecking: "测活中...", healthCheckSummary: "测活完成：测试 {total} 个，存活 {alive} 个，封禁 {banned} 个，跳过 {skipped} 个，失败 {failed} 个", healthAlive: "账户 {email}：存活", healthBanned: "账户 {email}：已封禁", currentATValid: "当前AT有效，无需续期", currentATInvalid: "当前AT无效，已启动AT续期任务", atCheckFailed: "AT检测失败：{error}", alreadyBanned: "该账户当前状态无需测活", healthNoSelection: "请选择需要测活的账户", failureDetails: "失败详情", maintenanceSettings: "定时任务设置", healthSchedule: "账户定时测活", atSchedule: "AT定时检测", scheduleTime: "执行时间", scheduleFrequency: "执行频率（小时）", restartRequired: "设置已保存，将在下一次服务重启后生效", saveSettings: "保存设置",
   subscriptionCheck: "订阅", subscriptionChecking: "检测中...", subscriptionNoSelection: "请选择需要检测订阅的账户", subscriptionCheckSummary: "订阅检测完成：检测 {total} 个，已订阅 {subscribed} 个，未检测到 {notSubscribed} 个，失败 {failed} 个", subscriptionConfirmed: "账户 {email}：已订阅 Plus", subscriptionNotFound: "账户 {email}：未检测到订阅成功邮件", subscriptionCheckFailed: "账户 {email}：订阅检测失败",
@@ -876,12 +706,12 @@ const en = Object.assign({
   selected: "Selected", selectedItems: "{count} selected", selectAll: "Select All", selectAllDone: "Selected {count} records from the current filters", clearSelection: "Clear Selection", globalLogs: "Global Logs", selectedLogs: "Current Mailbox Logs", registrationTaskProgress: "Registration Progress", accountRegistrationProgress: "Account Progress", clearLogs: "Clear", logAll: "All Modules", logErrorsOnly: "Errors Only", latest: "Latest Mail", done: "Done", failed: "Failed", batchProgress: "Progress", batchSuccess: "Success", batchFailed: "Failed", batchTrialProgress: "Trial check progress", batchPaymentProgress: "Payment probe progress", batchAddLSProgress: "Add LS progress", batchATRenewalProgress: "AT renewal progress", batchATCheckProgress: "AT check progress", batchHealthProgress: "Health check progress", batchSubscriptionProgress: "Subscription check progress", batchRebindProgress: "Rebind progress", batchReverseProxyProgress: "Reverse proxy progress", file: "Choose File", status: "Status", prev: "Prev", next: "Next", pageSize: "Per page", pageInfo: "Page {page} / {pages}", pageRange: "Showing {from} to {to} of {total} results", noLogs: "No logs", noRegistrationTask: "No registration task yet", noAccountProgress: "No mailbox account is being processed", taskTotal: "Task Total", taskCompleted: "Completed", completedAccounts: "Completed Accounts", pendingAccounts: "Pending Accounts", abnormalAccounts: "Abnormal Accounts", currentStep: "Current Step", total: "Total", yes: "Yes", no: "No", step: "STEP",
   progressSteps: { queued: "Waiting for task scheduling", initializing: "Initializing mailbox task", proxy_ready: "Proxy and network outlet ready", browser_started: "Starting isolated browser", protocol_started: "Establishing protocol registration session", email_submitted: "Submitting registration email", email_verified: "Email verification completed", auth_completed: "Registration or login authenticated", registered: "ChatGPT Session saved", phone_started: "Allocating phone and starting SMS", phone_code_received: "Phone code received and submitted", phone_bound: "Codex phone binding completed", reverse_importing: "Importing to reverse proxy", reverse_imported: "Reverse proxy import completed", agent_identity_importing: "Creating Agent Identity and importing to reverse proxy", agent_identity_imported: "Agent Identity reverse proxy import completed", stage_incomplete: "Target stage incomplete", cancelled: "Task interrupted by user", failed: "Registration flow failed" },
   logProxy: "Proxy", logMailbox: "Mailbox", logPhone: "Phone", logSession: "Session", logAuth: "Auth", logSystem: "System",
-  defaultGroup: "Default Group", allGroups: "All Groups", mailboxGroup: "Group", groupSearch: "Search mailbox groups...", groupNoResults: "No matching mailbox groups", importMailboxes: "Import Mailboxes", manualImport: "Manual", fileImport: "File", dragFile: "Drag mailbox file here, or click to choose a file", importToGroup: "Import to group", addGroup: "New Group", editGroup: "Rename Group", deleteGroup: "Delete Group", enterGroup: "Type group name and press Enter", groupCreated: "Mailbox group created", groupRenamed: "Mailbox group renamed", groupDeleted: "Mailbox group deleted", groupNotEmpty: "This mailbox group contains accounts. Move them before deleting the group.", defaultGroupCannotDelete: "The default group cannot be deleted", groupNameConflict: "A mailbox group with this name already exists", confirmDeleteGroup: "Delete this mailbox group?", mailboxCount: "Mailboxes", validationOk: "Validation passed", validationFailed: "Validation failed", mailboxList: "Mailbox List", enabled: "Enabled", trafficUsage: "Traffic Usage", trafficUsageTip: "ChatGPT registration traffic / mailbox lifetime proxy traffic", updatedAt: "Updated", actions: "Actions", queryMailbox: "Search mailbox or rebound mailbox...",
-  allStatus: "All Status", allPlanTypes: "All Plans", edit: "Edit", delete: "Delete", batchDelete: "Batch Delete", batchEdit: "Batch Edit", confirmDeleteMailbox: "Delete this mailbox record? This cannot be undone.", confirmBatchDeleteMailbox: "Delete the selected mailbox records? This cannot be undone.", queryMail: "Mail Query", currentMailbox: "Current Mailbox", getMail: "Get Mail", mailFetchCount: "Count", mailFetchCountSuffix: "mails", mailList: "Mail List", sender: "Sender", receiver: "Receiver", time: "Time", subject: "Subject", content: "Mail Content", emptyMail: "No mails", mailboxName: "Mailbox", password: "Password", chatgptPassword: "ChatGPT Password", totpSecret: "2FA Secret", keepCredential: "Leave blank to keep the current credential", clearCredential: "Clear current credential", clientId: "client_id", refreshToken: "refresh_token", openaiAccessToken: "OpenAI Access Token", batchEditMailboxTitle: "Batch Edit Mailboxes", applyToSelected: "Apply to selected mailboxes", mailboxType: "Mailbox Type", microsoftMailbox: "Microsoft Mailbox", appleMailbox: "Apple Mailbox", channelType: "Channel", xbovoChannel: "xbovo", xbovoChannelTip: "Verification code portal: https://icloud.xbovo.online/code", urlAPIChannel: "url_api", urlAPIChannelTip: "Read the newest mail from a mailbox-specific URL; one request may take up to about 30 seconds", icloudAccessKey: "Query Key", icloudQueryURL: "Code URL", urlAPIBrowser: "URL API Mail Browser", browserBack: "Back", browserForward: "Forward", browserReload: "Reload page", browserLoading: "Loading mail page", browserGetOnly: "This preview supports web links and GET form navigation only", remailMailboxCount: "Mailboxes", remailOrderHint: "Remail orders one mailbox per available slot, up to {count} total",
+  defaultGroup: "Default Group", allGroups: "All Groups", mailboxGroup: "Group", groupSearch: "Search mailbox groups...", groupNoResults: "No matching mailbox groups", importMailboxes: "Import Mailboxes", manualImport: "Manual", fileImport: "File", dragFile: "Drop a mailbox file or click to browse", dragPhoneFile: "Drop a phone number file or click to browse", importToGroup: "Import to group", addGroup: "New Group", editGroup: "Rename Group", deleteGroup: "Delete Group", enterGroup: "Type group name and press Enter", groupCreated: "Mailbox group created", groupRenamed: "Mailbox group renamed", groupDeleted: "Mailbox group deleted", groupNotEmpty: "This mailbox group contains accounts. Move them before deleting the group.", defaultGroupCannotDelete: "The default group cannot be deleted", groupNameConflict: "A mailbox group with this name already exists", confirmDeleteGroup: "Delete this mailbox group?", mailboxCount: "Mailboxes", validationOk: "Validation passed", validationFailed: "Validation failed", mailboxList: "Mailbox List", enabled: "Enabled", trafficUsage: "Traffic Usage", trafficUsageTip: "ChatGPT registration traffic / mailbox lifetime proxy traffic", updatedAt: "Updated", actions: "Actions", queryMailbox: "Search mailbox or rebound mailbox...",
+  allStatus: "All Status", allPlanTypes: "All Plans", edit: "Edit", delete: "Delete", batchDelete: "Batch Delete", batchEdit: "Batch Edit", confirmDeleteMailbox: "Delete this mailbox record? This cannot be undone.", confirmBatchDeleteMailbox: "Delete the selected mailbox records? This cannot be undone.", queryMail: "View mail", currentMailbox: "Current Mailbox", getMail: "Get Mail", mailFetchCount: "Count", mailFetchCountSuffix: "mails", mailList: "Mail List", sender: "Sender", receiver: "Receiver", time: "Time", subject: "Subject", content: "Mail Content", emptyMail: "No mails", mailboxName: "Mailbox", password: "Password", chatgptPassword: "ChatGPT Password", totpSecret: "2FA Secret", keepCredential: "Leave blank to keep the current credential", clearCredential: "Clear current credential", clientId: "client_id", refreshToken: "refresh_token", openaiAccessToken: "OpenAI Access Token", batchEditMailboxTitle: "Batch Edit Mailboxes", applyToSelected: "Apply to selected mailboxes", mailboxType: "Mailbox Type", microsoftMailbox: "Microsoft Mailbox", appleMailbox: "Apple Mailbox", channelType: "Channel", xbovoChannel: "xbovo", xbovoChannelTip: "Verification code portal: https://icloud.xbovo.online/code", urlAPIChannel: "url_api", urlAPIChannelTip: "Read the newest mail from a mailbox-specific URL; one request may take up to about 30 seconds", icloudAccessKey: "Query Key", icloudQueryURL: "Code URL", urlAPIBrowser: "URL API Mail Browser", browserBack: "Back", browserForward: "Forward", browserReload: "Reload page", browserLoading: "Loading mail page", browserGetOnly: "This preview supports web links and GET form navigation only", remailMailboxCount: "Mailboxes", remailOrderHint: "Remail orders one mailbox per available slot, up to {count} total",
   autoRegister: "Auto Register", interruptTask: "Stop", interruptingTask: "Stopping...", interruptTaskTip: "Stop the entire registration batch during submission, queueing, Worker startup or mailbox execution.", interruptTaskRequested: "Stop requested for the entire batch; closing task processes, browsers and mailbox readers", interruptTaskFailed: "Failed to stop task", registerTaskRunning: "A registration task is running. Wait for it to finish or stop it first.", manualNew: "Manual Add", searchAccount: "Search account email...", refreshQuota: "Refresh Quota", refreshList: "Refresh List", refreshDone: "List refreshed", loadingData: "Updating data...", refreshStatus: "Refresh Account Status", statusChangedAt: "Status Changed At", planType: "Plan Type", email: "Email", trialLink: "Trial Link", registeredAt: "Registered At", operation: "Action", noData: "No Data", noDataDesc: "No mailbox records were found. Import mailboxes in Mailbox settings, then select mailboxes to start auto registration.", chooseMailbox: "Please select mailboxes", createTaskLog: "Created ChatGPT register task, count", taskSubmitted: "Registration task submitted and starting", taskCreated: "Auto register task created", taskDone: "Task completed", taskFailed: "Task failed", taskPollRecovered: "Detected an unfinished registration task and resumed log polling", taskPollLost: "Task status polling temporarily failed; the app will keep waiting: {error}", taskPollTimeout: "Task polling is taking longer than expected. The app will keep waiting; use Stop to interrupt it.", importDone: "Import completed", exportDone: "Export completed", manualNewTip: "Please add mailboxes manually in Mailbox settings", autoRegisterTitle: "Auto Register ChatGPT", step1Title: "Choose Identity", step1Desc: "The self-managed Outlook/Hotmail mailbox pool is used first for email verification.", systemMailbox: "System Mailbox", systemMailboxPoolDisabled: "System mailbox pool is not enabled. Please enable the mailbox pool first.", smsConfigDisabled: "Please enable SMS settings on the SMS configuration page first.", registerStageUnavailable: "Please enable at least one mailbox registration method first.", googleMailboxDisabled: "Google mailbox is not enabled. Please enable the corresponding mailbox feature first.", microsoftMailboxDisabled: "Microsoft mailbox is not enabled. Please enable the corresponding mailbox feature first.", systemMailboxDesc: "Use mailbox pool to receive verification codes and complete registration", googleDesc: "Reserved identity; Google account integration will be added later", microsoftDesc: "Reserved identity; Microsoft account integration will be added later", step2Title: "Choose Execution Mode", step2Desc: "Background browser and visible browser automation are supported. Background mode runs without a window and is better for batches.", protocolMode: "Protocol Mode", protocolDesc: "Reserved; not selectable yet", protocolChallengeStrategy: "Browser challenge strategy", protocolNativeChallenge: "Native headless takeover", protocolNativeChallengeDesc: "Let the full background browser take over when a challenge is encountered", protocolSentinelChallenge: "Sentinel protocol runtime", protocolSentinelChallengeDesc: "Keep registration requests in protocol mode and use narrow Camoufox only for browser proofs", backgroundMode: "Background Browser", backgroundDesc: "Run headless without a visible window while still using an isolated incognito browser context", visibleMode: "Visible Browser", visibleDesc: "Open a browser window for easier challenge or page issue troubleshooting", registerCount: "Register Count", concurrency: "Concurrency", identityLabel: "Identity", modeLabel: "Execution Mode", registerAccounts: "Accounts", verifyStrategy: "Verification: automatically detect Outlook/Hotmail Graph API or IMAP/XOAUTH2 and read the code", step3Title: "Choose Registration Stage", step3Desc: "Control how far this task should run. Default only completes ChatGPT registration/login and Session storage.", registerOnly: "Register ChatGPT Only", registerOnlyDesc: "After register/login, only read and save ChatGPT Session info", codexPhoneBind: "Codex Phone Binding", codexPhoneBindDesc: "Continue phone verification with SMS settings and acquire Refresh Token", importReverseProxy: "Import Reverse Proxy", importReverseProxyDesc: "Import the account into configured sub2api after Session/RT is ready", agentIdentityReverseProxy: "Bypass SMS and Import Reverse Proxy", agentIdentityReverseProxyDesc: "Create Agent Identity from the Access Token after register/login, skip phone binding, and import directly into sub2api", stageLabel: "Stage", startAutoRegister: "Start Auto Register", proxyFallbackPrompt: "No enabled Register/Login proxy is configured. Continuing will run this task through the server system network.", proxyFallbackConfirm: "Continue", cancel: "Cancel", noMailbox: "No Mailboxes", noMailboxDesc: "Click 'Import Mailboxes' in the upper-right corner to add your Outlook/Hotmail mailbox pool.", inbox: "Inbox", fillOrChooseMailboxFile: "Please fill in or choose a mailbox file",
   sub2apiDesc: "Used by the 'Import Reverse Proxy' stage. After Base URL and Admin Key are configured, registration tasks can import GPT accounts with Session/RT into the platform.", baseURL: "Base URL", adminToken: "Admin Token", accountNamePrefix: "Account Name Prefix", targetGroup: "Target Group", targetGroupPlaceholder: "Select target groups", noGroupsFetch: "No groups yet. Click 'Fetch' on the right.", fetch: "Fetch", priority: "Priority", remoteProxy: "Remote Proxy", noRemoteProxy: "No remote proxy", loadFactor: "Load Factor", modelWhitelist: "Model Whitelist", importSub2API: "Import Proxy", importingSub2API: "Importing...", sub2NoSelection: "Select accounts to import", sub2ImportSummary: "Proxy import complete: {selected} selected, {uploaded} submitted, {confirmed} confirmed, {failed} failed, {skipped} skipped", sub2ImportDetails: "Proxy import details", check: "Check", configUnchanged: "Configuration unchanged", fillURLToken: "Please fill in Base URL and Admin Token first", fetchedGroups: "Fetched {count} target groups", fillURLTokenShort: "Please fill in URL and Token first", checking: "Checking...", checkPassedGroups: "Check passed, found {count} groups", checkFailed: "Check failed: {error}", lineFormatPhone: "+phone----https://sms-url", sessionJSON: "Auth Session", accessToken: "Access Token", mailboxAccountExport: "Mailbox Account", exportFormat: "Export Content", selectExportRows: "Please select accounts to export", tokenPreview: "Token Preview", sessionRefreshToken: "Refresh Token", secretKey: "Secret Key", allInfo: "All Info", exportSK: "Export SK", exportAT: "Export AT", exportSUB: "Export SUB", acquireRT: "Get", acquiringRT: "Getting RT", acquireRTDone: "RT acquired for {email}", acquireRTFailed: "Unable to acquire this account RT", acquireRTPhoneRequired: "This account has not completed phone verification. Complete phone verification before acquiring RT.", sessionFieldTitle: "View {field}", sessionFieldLoading: "Fetching {field}. Please wait...", sessionFieldEmpty: "This account has no {field}", updated: "Updated", groupFilter: "Group", atExpiresAt: "AT Expires", atInvalidOrExpired: "AT invalid or expired", atRenewalFailed: "AT renewal failed", atProbeFailed: "AT check failed", lastHealthCheckedAt: "Last Health Check", accountHealthCheckFailed: "Account health check failed", refreshAT: "Renew", refreshingAT: "Renewing...", updateAT: "Renew", refreshATDone: "AT renewed for {email}", refreshATSummary: "AT check complete: {valid} valid, {invalid} invalid, {failed} failed; renewal started for invalid accounts", refreshATNoSelection: "Select accounts to renew AT", stopRenewal: "Stop Renewal", stoppingRenewal: "Stopping...", stopRenewalTip: "Stop all AT renewal tasks that are running or waiting", stopRenewalRequested: "Renewal stop requested; closing the active renewal flow and skipping waiting accounts", stopRenewalFailed: "Failed to stop renewal task", closeRenewalProgress: "Close renewal progress", healthCheck: "Health Check", healthChecking: "Checking...", healthCheckSummary: "Health check complete: tested {total}, alive {alive}, banned {banned}, failed {failed}", healthAlive: "Account {email}: alive", healthBanned: "Account {email}: banned", currentATValid: "The current AT is valid; renewal is not required", currentATInvalid: "The current AT is invalid; AT renewal has started", atCheckFailed: "AT check failed: {error}", alreadyBanned: "This account status is not eligible for a health check", healthNoSelection: "Select accounts to check", failureDetails: "Failure details", maintenanceSettings: "Scheduled task settings", healthSchedule: "Scheduled account health check", atSchedule: "Scheduled AT check", scheduleTime: "Run time", scheduleFrequency: "Frequency (hours)", restartRequired: "Settings saved and will take effect after the next service restart", saveSettings: "Save settings",
   subscriptionCheck: "Subscription", subscriptionChecking: "Checking...", subscriptionNoSelection: "Select accounts to check subscription", subscriptionCheckSummary: "Subscription check complete: checked {total}, subscribed {subscribed}, not found {notSubscribed}, failed {failed}", subscriptionConfirmed: "Account {email}: Plus subscription confirmed", subscriptionNotFound: "Account {email}: no successful subscription email found", subscriptionCheckFailed: "Account {email}: subscription check failed",
-  trialEligibility: "Trial Eligibility", allTrialEligibility: "All Trial Eligibility", trialCheck: "Trial", trialChecking: "Checking...", trialEligible: "$0 Trial Available", trialIneligible: "No $0 Trial", trialUnknown: "Not Checked", trialEligibleCountries: "Trial", trialIneligibleCountries: "No trial", trialNoSelection: "Select accounts to check trial eligibility", trialUnavailable: "Only registered free-plan accounts support trial checks", trialCheckSummary: "Trial check complete: checked {total}, eligible {eligible}, ineligible {ineligible}, retried {retried}, skipped {skipped}, failed {failed}", trialEligibleResult: "Account {email}: trial eligibility check complete", trialIneligibleResult: "Account {email}: trial eligibility check complete", trialCheckFailed: "Account {email}: trial eligibility check failed", trialCountryTitle: "Select Trial Check Countries", trialCountryHint: "Choose the account-detection proxies to use for this trial check", trialCountryEmpty: "No enabled account-detection country proxies are available", trialCountryRequired: "Select at least one account-detection country", trialStart: "Start Check", paymentMethods: "Payment Methods",
+  trialEligibility: "Trial Eligibility", allTrialEligibility: "All trials", trialCheck: "Trial", trialChecking: "Checking...", trialEligible: "$0 Trial Available", trialIneligible: "No $0 Trial", trialUnknown: "Not Checked", trialEligibleCountries: "Trial", trialIneligibleCountries: "No trial", trialNoSelection: "Select accounts to check trial eligibility", trialUnavailable: "Only registered free-plan accounts support trial checks", trialCheckSummary: "Trial check complete: checked {total}, eligible {eligible}, ineligible {ineligible}, retried {retried}, skipped {skipped}, failed {failed}", trialEligibleResult: "Account {email}: trial eligibility check complete", trialIneligibleResult: "Account {email}: trial eligibility check complete", trialCheckFailed: "Account {email}: trial eligibility check failed", trialCountryTitle: "Select Trial Check Countries", trialCountryHint: "Choose the account-detection proxies to use for this trial check", trialCountryEmpty: "No enabled account-detection country proxies are available", trialCountryRequired: "Select at least one account-detection country", trialStart: "Start Check", paymentMethods: "Payment Methods",
   renewalSteps: { queued: "Waiting for renewal scheduling", preparing: "Preparing renewal", precheck_started: "Checking current Access Token concurrently", precheck_valid: "Current Access Token is valid; login skipped", precheck_invalid: "Current Access Token is confirmed invalid", precheck_unconfirmed: "Current Access Token status could not be confirmed", recovery_preparing: "Preparing invalid-account recovery", credentials_loaded: "Loading account credentials", refresh_token_ready: "Refresh Token ready", token_received: "New Access Token received", secondary_probe: "Validating the new Access Token", saving_session: "Saving validated Session", session_saved: "Validated Session saved", refresh_token_unavailable: "Refresh Token unavailable; switching to login flow", refresh_token_missing: "No Refresh Token; switching to login flow", mailbox_ready: "Mailbox credentials ready", protocol_login_started: "Starting protocol login and native challenge takeover", headless_login_started: "Starting background headless login", headless_login_fallback: "Protocol login incomplete; falling back to background headless login", sentinel_login_retry: "Authentication proof rejected; retrying with a fresh session", proxy_ready: "Proxy and network outlet ready", authentication_running: "Completing account authentication", session_reading: "Reading and updating Session", session_refreshed: "New Session read and validated", registered: "Registration completed", stopping: "Stopping renewal task", cancelled: "Renewal interrupted", completed: "Renewal succeeded", failed: "Renewal failed" },
   linkedMailboxConfig: "Uses Mailbox config", linkedPhoneConfig: "Uses SMS config", linkedReverseConfig: "Uses Reverse Proxy config", resourceReady: "Ready", resourceMissing: "Unavailable", usablePhones: "{count} usable phones", existingRTReady: "Selected accounts already have RT; SMS is not required", sub2apiReady: "sub2api configured", sub2apiMissing: "sub2api incomplete", stageDisabledTip: "The configuration required by this stage is unavailable. Complete the linked menu first.",
   statusLabels: { "未注册": "Unregistered", "已注册": "Registered", "registered": "Registered", "已接码": "Phone Bound", "phone_bound": "Phone Bound", "已反代": "Reverse Proxied", "reverse_proxied": "Reverse Proxied", "已封禁": "Banned", "需二验": "Needs 2FA", "注册中": "Registering", "登录刷新": "Refreshing Login", "失败": "Failed", "failed": "Failed", "禁用": "Disabled" },
@@ -1080,11 +910,8 @@ type SelectBoxOption = { value: string | number; label: React.ReactNode; searchT
 function SelectBox({ value, onChange, options, className, searchable = false, placeholder, searchPlaceholder = "Search...", noResultsLabel = "No results" }: { value: string | number; onChange: (v: string | number) => void; options: SelectBoxOption[]; className?: string; searchable?: boolean; placeholder?: string; searchPlaceholder?: string; noResultsLabel?: string }) {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const wrapRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const searchRef = useRef<HTMLInputElement | null>(null);
-  const [menuRect, setMenuRect] = useState<{ left: number; top: number; width: number; maxHeight: number; zIndex: number } | null>(null);
+  const menuId = useId();
   const active = options.find((x) => String(x.value) === String(value)) ?? (placeholder ? undefined : options[0]);
   const normalizedQuery = useDeferredValue(searchQuery).trim().toLocaleLowerCase();
   const filteredOptions = normalizedQuery
@@ -1093,70 +920,33 @@ function SelectBox({ value, onChange, options, className, searchable = false, pl
         return String(opt.searchText || `${opt.value} ${primitiveLabel}`).toLocaleLowerCase().includes(normalizedQuery);
       })
     : options;
-  const updateRect = () => {
-    const rect = wrapRef.current?.getBoundingClientRect();
-    if (rect) {
-      const desiredHeight = Math.min(320, options.length * 44 + (searchable ? 62 : 12));
-      const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 800;
-      const spaceBelow = viewportHeight - rect.bottom - 14;
-      const spaceAbove = rect.top - 14;
-      const openUp = spaceBelow < desiredHeight && spaceAbove > spaceBelow;
-      const maxHeight = Math.max(120, openUp ? spaceAbove - 8 : spaceBelow - 8);
-      setMenuRect({
-        left: rect.left,
-        top: openUp ? Math.max(12, rect.top - Math.min(desiredHeight, maxHeight) - 8) : rect.bottom + 8,
-        width: rect.width,
-        maxHeight,
-        zIndex: wrapRef.current?.closest(".sr-modal-mask") ? 600 : 220,
-      });
-    }
-  };
-  useEffect(() => {
-    if (!open) return;
-    updateRect();
-    const onMove = () => updateRect();
-    window.addEventListener("scroll", onMove, true);
-    window.addEventListener("resize", onMove);
-    return () => {
-      window.removeEventListener("scroll", onMove, true);
-      window.removeEventListener("resize", onMove);
-    };
-  }, [open, searchable, options.length]);
-  useEffect(() => {
-    if (!open || !searchable) return;
-    const frame = window.requestAnimationFrame(() => searchRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
-  }, [open, searchable]);
-  useEffect(() => {
-    if (!open) return;
-    const closeOnOutsideClick = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (!wrapRef.current?.contains(target) && !menuRef.current?.contains(target)) {
-        setOpen(false);
-        setSearchQuery("");
-      }
-    };
-    document.addEventListener("mousedown", closeOnOutsideClick);
-    return () => document.removeEventListener("mousedown", closeOnOutsideClick);
-  }, [open]);
   const closeMenu = () => {
     setOpen(false);
     setSearchQuery("");
   };
-  const menu = open && menuRect ? <PagePortal><div ref={menuRef} role="listbox" className={cn("sr-custom-select-menu sr-custom-select-menu-portal", searchable && "sr-custom-select-menu-searchable", className?.includes("sr-page-size-select") && "sr-page-size-select-menu", className?.includes("sr-mailbox-group-select") && "sr-mailbox-group-select-menu")} style={{ position: "fixed", left: menuRect.left, top: menuRect.top, width: menuRect.width, maxHeight: menuRect.maxHeight, overflowY: "auto", right: "auto", zIndex: menuRect.zIndex }}>
+  const choose = (next: string | number) => {
+    onChange(next);
+    closeMenu();
+    triggerRef.current?.focus({ preventScroll: true });
+  };
+  const menu = open && <FloatingPanel anchor={triggerRef} id={menuId} role="listbox" onClose={closeMenu}
+    label={String(placeholder || active?.searchText || active?.label || searchPlaceholder)}
+    className={cn("sr-custom-select-menu sr-custom-select-menu-portal", searchable && "sr-custom-select-menu-searchable", className?.includes("sr-page-size-select") && "sr-page-size-select-menu", className?.includes("sr-mailbox-group-select") && "sr-mailbox-group-select-menu")}>
       {searchable && <div className="sr-custom-select-search" onMouseDown={(event)=>event.stopPropagation()}>
         <Search className="h-4 w-4" aria-hidden="true"/>
-        <input ref={searchRef} value={searchQuery} onChange={(event)=>setSearchQuery(event.target.value)} placeholder={searchPlaceholder} aria-label={searchPlaceholder} onKeyDown={(event)=>{
-          if (event.key === "Escape") { closeMenu(); triggerRef.current?.focus(); }
-          if (event.key === "ArrowDown") { event.preventDefault(); menuRef.current?.querySelector<HTMLButtonElement>(".sr-custom-select-option")?.focus(); }
-          if (event.key === "Enter" && filteredOptions.length === 1) { event.preventDefault(); onChange(filteredOptions[0].value); closeMenu(); triggerRef.current?.focus(); }
+        <input type="search" value={searchQuery} onChange={(event)=>setSearchQuery(event.target.value)} placeholder={searchPlaceholder} aria-label={searchPlaceholder} onKeyDown={(event)=>{
+          if (event.key === "Enter" && !event.nativeEvent.isComposing && filteredOptions.length === 1) { event.preventDefault(); choose(filteredOptions[0].value); }
         }}/>
       </div>}
-      {filteredOptions.map((opt) => <button type="button" role="option" aria-selected={String(opt.value) === String(value)} key={String(opt.value)} className={cn("sr-custom-select-option", String(opt.value) === String(value) && "active")} onMouseDown={(e)=>e.preventDefault()} onClick={() => { onChange(opt.value); closeMenu(); }}>{opt.label}</button>)}
+      {filteredOptions.map((opt) => <button type="button" role="option" aria-selected={String(opt.value) === String(value)} key={String(opt.value)} className={cn("sr-custom-select-option", String(opt.value) === String(value) && "active")} onMouseDown={(e)=>e.preventDefault()} title={typeof opt.label === "string" ? opt.label : opt.searchText} onClick={() => choose(opt.value)}>{opt.label}</button>)}
       {searchable && filteredOptions.length === 0 && <div className="sr-custom-select-empty" role="status">{noResultsLabel}</div>}
-    </div></PagePortal> : null;
-  return <div ref={wrapRef} className={cn("sr-custom-select", className)}>
-    <button ref={triggerRef} type="button" aria-haspopup="listbox" aria-expanded={open} className={cn("sr-custom-select-trigger", open && "open")} onClick={() => { updateRect(); setSearchQuery(""); setOpen((v) => !v); }} onKeyDown={(event)=>{ if (event.key === "Escape" && open) closeMenu(); }}>
+    </FloatingPanel>;
+  return <div className={cn("sr-custom-select", className)}>
+    <button ref={triggerRef} type="button" aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? menuId : undefined}
+      title={typeof active?.label === "string" ? active.label : active?.searchText} className={cn("sr-custom-select-trigger", open && "open")}
+      onClick={() => { setSearchQuery(""); setOpen((v) => !v); }} onKeyDown={(event)=>{
+        if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {event.preventDefault(); setOpen(true);}
+      }}>
       <span>{active?.label ?? placeholder}</span><ChevronDown className={cn("h-4 w-4 transition-transform", open && "rotate-180")} />
     </button>
     {menu}
@@ -1246,24 +1036,18 @@ function CredentialPresenceFilterHeader({ label, value, onToggle, title, allLabe
 }
 function TrialCountryFilterHeader({ t, value, options, onChange }: { t: AnyObj; value: string[]; options: string[]; onChange: (value: string[]) => void }) {
   const [open,setOpen]=useState(false);
-  const rootRef=useRef<HTMLDivElement|null>(null);
+  const anchor=useRef<HTMLButtonElement>(null);
   const countries=Array.from(new Set([...options,...value].map((item)=>String(item).trim().toUpperCase()).filter(Boolean))).sort();
   const label=value.length===0?t.trialCountryFilterAll:value.length<=2?value.join(","):`${value.length}`;
-  useEffect(()=>{
-    if (!open) return;
-    const close=(event: MouseEvent)=>{if(rootRef.current&&!rootRef.current.contains(event.target as Node))setOpen(false)};
-    document.addEventListener("mousedown",close);
-    return ()=>document.removeEventListener("mousedown",close);
-  },[open]);
   const toggle=(country:string)=>onChange(value.includes(country)?value.filter((item)=>item!==country):[...value,country].sort());
-  return <div ref={rootRef} className="sr-trial-country-header">
+  return <div className="sr-trial-country-header">
     <span>{t.trialEligibility}</span>
-    <button type="button" className={cn("sr-login-secret-filter",value.length>0&&"active")} onClick={()=>setOpen((current)=>!current)} title={t.trialCountryFilterTitle} aria-expanded={open} aria-label={`${t.trialCountryFilterTitle}: ${label}`}><Filter className="h-3.5 w-3.5"/><span>{label}</span></button>
-    {open&&<div className="sr-trial-country-filter-menu">
+    <button ref={anchor} type="button" className={cn("sr-login-secret-filter",value.length>0&&"active")} onClick={()=>setOpen((current)=>!current)} title={t.trialCountryFilterTitle} aria-expanded={open} aria-label={`${t.trialCountryFilterTitle}: ${label}`}><Filter className="h-3.5 w-3.5"/><span>{label}</span></button>
+    {open&&<FloatingPanel anchor={anchor} align="center" label={t.trialCountryFilterTitle} width={260} className="sr-trial-country-filter-menu" onClose={()=>setOpen(false)}>
       <div className="sr-trial-country-filter-head"><strong>{t.trialCountryFilterTitle}</strong>{value.length>0&&<button type="button" onClick={()=>onChange([])}>{t.trialCountryFilterClear}</button>}</div>
       <div className="sr-trial-country-filter-options">{countries.length?countries.map((country)=><label key={country} className={cn("sr-trial-country-filter-option",value.includes(country)&&"is-selected")}><input type="checkbox" checked={value.includes(country)} onChange={()=>toggle(country)}/><span>{country}</span></label>):<span className="sr-trial-country-filter-empty">{t.trialCountryFilterEmpty}</span>}</div>
       <p>{t.trialCountryFilterAndHint}</p>
-    </div>}
+    </FloatingPanel>}
   </div>;
 }
 function SelectionSummary({ t, count, total, selectingAll, onSelectAll, onClear }: { t: typeof zh; count: number; total: number; selectingAll: boolean; onSelectAll: () => void; onClear: () => void }) {
@@ -1322,7 +1106,7 @@ function PaginationBar({ t, total, page, pageSize, setPage, setPageSize }: { t: 
       <button type="button" className="sr-page-nav" disabled={safePage<=1 || total <= 0} onClick={()=>setPage(safePage-1)} title={t.prev}>‹</button>
       {tokens.map((token, idx) => token === "..."
         ? <span key={`ellipsis-${idx}`} className="sr-page-ellipsis">...</span>
-        : <button key={token} type="button" className={cn("sr-page-number", token === safePage && "active")} onClick={()=>setPage(token)}>{token}</button>
+        : <button key={token} type="button" aria-current={token === safePage ? "page" : undefined} className={cn("sr-page-number", token === safePage && "active")} onClick={()=>setPage(token)}>{token}</button>
       )}
       <button type="button" className="sr-page-nav" disabled={safePage>=pages || total <= 0} onClick={()=>setPage(safePage+1)} title={t.next}>›</button>
     </div>
@@ -1364,26 +1148,30 @@ function localLog(message: string, level = "info"): LogEntry {
   return { id: `${Date.now()}-${Math.random()}`, time: new Date().toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }), level, module: logModule(message), message: logMessage(message), rawMessage: message, detail: {} };
 }
 function batchSeparatorLog(label: string): LogEntry {
-  return { id: `sep-${Date.now()}-${Math.random()}`, time: new Date().toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }), level: "separator", module: "绯荤粺", message: label, rawMessage: label, detail: { separator: true } };
+  return { id: `sep-${Date.now()}-${Math.random()}`, time: new Date().toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }), level: "separator", module: "系统", message: label, rawMessage: label, detail: { separator: true } };
 }
 
 export default function SunnyRegister() {
   const { language } = useI18n();
   const t = language === "en-US" ? en : zh;
   const location = useLocation();
-  const rootRef = useRef<HTMLDivElement | null>(null);
   const page = location.pathname.includes("mailbox") ? "mailbox" : location.pathname.includes("phone") ? "phone" : location.pathname.includes("sub2api") ? "sub2api" : location.pathname.includes("proxy") ? "proxy" : location.pathname.includes("session") ? "session" : "workbench";
   const visitedPages = useVisitedPageKeys(page);
-  useSunnyGsap(rootRef, page);
   const [toast, setToast] = useState<ToastState>(null);
-  const notify = (type: "ok" | "fail", text: string) => { setToast({ type, text }); };
-  return <div ref={rootRef} className="sunny-page"><Toast toast={toast} clear={() => setToast(null)} />
-    <CachedPage active={page === "workbench"} className="space-y-6">{visitedPages.has("workbench") && <><Hero t={t} /><Workbench t={t} notify={notify} /></>}</CachedPage>
-    <CachedPage active={page === "mailbox"} className="space-y-6">{visitedPages.has("mailbox") && <MailboxConfig t={t} notify={notify} />}</CachedPage>
-    <CachedPage active={page === "phone"} className="space-y-6">{visitedPages.has("phone") && <PhoneConfig t={t} notify={notify} />}</CachedPage>
-    <CachedPage active={page === "sub2api"} className="space-y-6">{visitedPages.has("sub2api") && <Sub2APIConfig t={t} notify={notify} />}</CachedPage>
-    <CachedPage active={page === "proxy"} className="space-y-6">{visitedPages.has("proxy") && <ProxyConfigPage t={t} notify={notify} />}</CachedPage>
-    <CachedPage active={page === "session"} className="space-y-6">{visitedPages.has("session") && <SessionManager t={t} notify={notify} />}</CachedPage>
+  // A toast or route change should not reconstruct hundreds of cached rows.
+  const views = useMemo(() => {
+    const notify = (type: "ok" | "fail", text: string) => setToast({ type, text });
+    return {
+      workbench: <><Hero t={t} /><Workbench t={t} notify={notify} /></>,
+      mailbox: <MailboxConfig t={t} notify={notify} />,
+      phone: <PhoneConfig t={t} notify={notify} />,
+      sub2api: <Sub2APIConfig t={t} notify={notify} />,
+      proxy: <ProxyConfigPage t={t} notify={notify} />,
+      session: <SessionManager t={t} notify={notify} />,
+    };
+  }, [t]);
+  return <div className="sunny-page"><Toast toast={toast} clear={() => setToast(null)} />
+    {Array.from(visitedPages, key => <CachedPage key={key} active={page === key} className="space-y-6">{views[key]}</CachedPage>)}
   </div>;
 }
 
@@ -1396,7 +1184,7 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
   const [selectingAll, setSelectingAll] = useState(false);
   const [selectedRowCache, setSelectedRowCache] = useCachedState<Record<string,AnyObj>>("workbench.selectedRows", {});
   const [query, setQuery] = useCachedState("workbench.query", "");
-  const debouncedQuery = useDebouncedValue(query);
+  const getList = useLatestList();
   const [status, setStatus] = useCachedState("workbench.status", "");
   const [planFilter, setPlanFilter] = useCachedState("workbench.planFilter", "");
   const [trialFilter, setTrialFilter] = useCachedState("workbench.trialFilter", "");
@@ -1433,16 +1221,20 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
   const resumedTaskIdsRef = useRef<Set<string>>(new Set());
   const stopAfterSubmitRef = useRef(false);
   useEffect(() => { taskEventCursorRef.current = taskEventCursor; }, [taskEventCursor]);
-  useEffect(() => () => { workbenchMountedRef.current = false; }, []);
+  useEffect(() => {
+    workbenchMountedRef.current = true;
+    return () => { workbenchMountedRef.current = false; };
+  }, []);
   const load = () => trackListLoad(async () => {
     const params = new URLSearchParams({ page: String(pageNo), page_size: String(pageSize), enabled: "true", sort_by: "status_changed_at", sort_order: timeSort });
     params.set("summary", "true");
-    if (debouncedQuery.trim()) params.set("q", debouncedQuery.trim());
+    if (query.trim()) params.set("q", query.trim());
     if (groupFilter) params.set("group_id", String(groupFilter));
     if (status) params.set("status", status);
     if (planFilter) params.set("plan_type", planFilter);
     if (trialFilter) params.set("trial_eligibility", trialFilter);
-    const m = await apiFetch(`/sunny/mailboxes?${params.toString()}`);
+    const m = await getList(`/sunny/mailboxes?${params.toString()}`);
+    if (!m) return;
     setMailboxes(m.items || []);
     setTotal(Number(m.total || 0));
   });
@@ -1458,7 +1250,7 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
     setSelectingAll(true);
     try {
       const params = new URLSearchParams({ enabled: "true", summary: "true", sort_by: "status_changed_at", sort_order: timeSort });
-      if (debouncedQuery.trim()) params.set("q", debouncedQuery.trim());
+      if (query.trim()) params.set("q", query.trim());
       if (groupFilter) params.set("group_id", String(groupFilter));
       if (status) params.set("status", status);
       if (planFilter) params.set("plan_type", planFilter);
@@ -1475,7 +1267,7 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
       setSelectingAll(false);
     }
   };
-  useEffect(() => { void load(); }, [pageNo, pageSize, debouncedQuery, status, planFilter, trialFilter, groupFilter, timeSort]);
+  const viewKey = useListView(pageNo, setPageNo, [pageSize, query, status, planFilter, trialFilter, groupFilter, timeSort], load, notify);
   useEffect(() => { void apiFetch("/sunny/mailbox-groups").then((g) => setGroups(sortMailboxGroups(g.items || []))).catch(() => {}); }, []);
   const rows: AnyObj[] = mailboxes
     .map((m: AnyObj) => ({ ...m, account: { id: Number(m.account_id || 0) } }) as AnyObj);
@@ -1496,7 +1288,6 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
       return changed ? next : old;
     });
   }, [mailboxes, selected]);
-  useEffect(()=>{setPageNo(1)},[query, status, planFilter, trialFilter, groupFilter, pageSize, timeSort]);
   useEffect(()=>{if (pageNo !== safePageNo) setPageNo(safePageNo)},[pageNo, safePageNo]);
   async function createRegisterTask(directIds?: number[], allowSystemProxyFallback = false) {
     if (busy || activeTaskId) { notify("fail", t.registerTaskRunning); return; }
@@ -1810,7 +1601,8 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
     }
   }
   const selectedRows = selected.map((id)=>selectedRowCache[String(id)] || rows.find((row)=>row.id===id)).filter(Boolean) as AnyObj[];
-  const allChecked = pagedRows.length > 0 && pagedRows.every((r) => selected.includes(r.id));
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const allChecked = pagedRows.length > 0 && pagedRows.every((r) => selectedIds.has(r.id));
   const selectRow = (row: AnyObj, checked: boolean) => {
     if (checked) {
       setSelected((old)=>Array.from(new Set([...old, Number(row.id)])));
@@ -1835,7 +1627,7 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
       <LogCard t={t} title={t.globalLogs} progressTitle={t.registrationTaskProgress} view={globalCardView} onView={setGlobalCardView} logs={globalLogs} busy={busy} onClear={()=>{ setGlobalLogs([]); if (!busy && !activeTaskId) { setRegistrationProgress(null); taskEventCursorRef.current = { taskId: "", last: 0 }; setTaskEventCursor(taskEventCursorRef.current); } }} progressContent={<TaskRegistrationProgress t={t} progress={registrationProgress}/>}/>
       <LogCard t={t} title={t.selectedLogs} progressTitle={t.accountRegistrationProgress} view={accountCardView} onView={setAccountCardView} logs={selectedLogs} busy={busy} onClear={()=>setSelectedLogs([])} progressContent={<AccountRegistrationProgressList t={t} progress={registrationProgress}/>}/>
     </div>
-    <Card className="sr-toolbar rounded-[18px] p-5">
+    <Card className="sr-toolbar sr-workbench-toolbar rounded-[18px] p-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4"><h2 className="text-2xl font-bold text-slate-950 dark:text-white">ChatGPT</h2><SelectionSummary t={t} count={selected.length} total={total} selectingAll={selectingAll} onSelectAll={selectAllFiltered} onClear={clearWorkbenchSelection}/></div>
         <div className="flex flex-wrap gap-2">
@@ -1848,21 +1640,21 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
         </div>
       </div>
       <div className="mt-5 border-t border-slate-100 pt-4 dark:border-white/10">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-1 flex-wrap gap-3">
-            <div className="sr-search-control relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><input className="sr-search" value={query} onChange={(e)=>setQuery(e.target.value)} placeholder={t.searchAccount} /></div>
+        <div className="sr-session-filters">
+          <div className="sr-search-refresh">
+            <div className="sr-search-control relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><ListSearchInput className="sr-search" value={query} onCommit={value=>{setQuery(value);setPageNo(1)}} placeholder={t.searchAccount} /></div>
+            <button className="sr-text-btn sr-action-refresh" title={t.refreshList} onClick={refreshList}><RefreshCw className="h-5 w-5"/></button>
+          </div>
             <SelectBox searchable searchPlaceholder={t.groupSearch} noResultsLabel={t.groupNoResults} className="sr-select-like" value={groupFilter} onChange={(v)=>setGroupFilter(Number(v))} options={[{value:0,label:t.allGroups,searchText:t.allGroups}, ...mailboxGroupOptions(t,groups)]} />
             <SelectBox className="sr-select-like" value={status} onChange={(v)=>setStatus(String(v))} options={[{value:"",label:t.allStatus}, ...MAILBOX_STATUSES.map((s)=>({value:s,label:t.statusLabels[s as keyof typeof t.statusLabels] || s}))]} />
             <SelectBox className="sr-select-like" value={planFilter} onChange={(v)=>setPlanFilter(String(v))} options={[{value:"",label:t.allPlanTypes}, ...PLAN_TYPE_OPTIONS.map((p)=>({value:p,label:formatPlanType(p)}))]} />
             <SelectBox className="sr-select-like" value={trialFilter} onChange={(v)=>setTrialFilter(String(v))} options={[{value:"",label:t.allTrialEligibility}, ...TRIAL_ELIGIBILITY_OPTIONS.map((value)=>({value,label:trialEligibilityLabel(t,value)}))]} />
-          </div>
-          <button className="sr-text-btn sr-action-refresh" title={t.refreshList} onClick={refreshList}><RefreshCw className="h-5 w-5"/></button>
         </div>
       </div>
     </Card>
     <Card className="sr-table-card overflow-hidden rounded-[18px] p-0" aria-busy={listLoading}>
       <ListLoadingOverlay loading={listLoading} label={t.loadingData}/>
-      <div className="sr-table-scroll"><ResizableDataTable tableKey="workbench" columns={DATA_TABLE_COLUMNS.workbench} headers={[<input type="checkbox" checked={allChecked} onChange={(e)=>selectCurrentPage(e.target.checked)}/>,t.email,t.rebindEmail,t.mailboxGroup,t.status,t.planType,t.trialEligibility,<SortTimeHeader label={t.statusChangedAt} order={timeSort} onToggle={()=>setTimeSort(nextSortOrder(timeSort))}/>,t.operation]}><tbody>{rows.length ? pagedRows.map((r) => <tr key={r.id}><td><input type="checkbox" checked={selected.includes(r.id)} onChange={(e)=>selectRow(r,e.target.checked)}/></td><td title={r.email}>{r.email}</td><td title={r.rebind_email || "-"}>{r.rebind_email || "-"}</td><td title={r.group_name || t.defaultGroup}>{r.group_name || t.defaultGroup}</td><td><StatusBadge t={t} status={r.status || "未注册"} /></td><td><PlanTypeBadge value={r.account?.plan_type || r.plan_type} /></td><td><TrialEligibilityBadge t={t} row={r}/></td><td>{formatDateTime(r.status_changed_at)}</td><td><button className="sr-link inline-flex items-center gap-1" title={t.refreshStatus} disabled={busy} onClick={()=>refreshAccountStatus(r)}><RefreshCw className="h-4 w-4"/>{t.refresh}</button></td></tr>) : <tr><td colSpan={9}><div className="sr-empty"><div className="sr-empty-icon"><Inbox className="h-7 w-7"/></div><div className="mt-3 text-base font-medium text-slate-900 dark:text-white">{t.noData}</div><p className="mt-2 text-sm text-slate-400">{t.noDataDesc}</p></div></td></tr>}</tbody></ResizableDataTable></div>
+      <ResizableDataTable label={t.email} tableKey="workbench" viewKey={viewKey} pinIdentity columns={DATA_TABLE_COLUMNS.workbench} headers={[<PageCheckbox checked={allChecked} disabled={!pagedRows.length} mixed={pagedRows.some(row=>selectedIds.has(row.id))} onChange={(e)=>selectCurrentPage(e.target.checked)}/>,t.email,t.rebindEmail,t.mailboxGroup,t.status,t.planType,t.trialEligibility,<SortTimeHeader label={t.statusChangedAt} order={timeSort} onToggle={()=>setTimeSort(nextSortOrder(timeSort))}/>,t.operation]}><tbody>{rows.length ? pagedRows.map((r) => <tr key={r.id}><td><input type="checkbox" aria-label={r.email} checked={selectedIds.has(r.id)} onChange={(e)=>selectRow(r,e.target.checked)}/></td><td title={r.email}>{r.email}</td><td title={r.rebind_email || "-"}>{r.rebind_email || "-"}</td><td title={r.group_name || t.defaultGroup}>{r.group_name || t.defaultGroup}</td><td><StatusBadge t={t} status={r.status || "未注册"} /></td><td><PlanTypeBadge value={r.account?.plan_type || r.plan_type} /></td><td><TrialEligibilityBadge t={t} row={r}/></td><td>{formatDateTime(r.status_changed_at)}</td><td><button className="sr-link inline-flex items-center gap-1" title={t.refreshStatus} disabled={busy} onClick={()=>refreshAccountStatus(r)}><RefreshCw className="h-4 w-4"/>{t.refresh}</button></td></tr>) : <tr><td colSpan={9}><div className="sr-empty"><div className="sr-empty-icon"><Inbox className="h-7 w-7"/></div><div className="mt-3 text-base font-medium text-slate-900 dark:text-white">{t.noData}</div><p className="mt-2 text-sm text-slate-400">{t.noDataDesc}</p></div></td></tr>}</tbody></ResizableDataTable>
       <PaginationBar t={t} total={total} page={safePageNo} pageSize={pageSize} setPage={setPageNo} setPageSize={setPageSize} />
     </Card>
     {autoOpen && <AutoRegisterModal t={t} busy={busy} selectedEmails={selectedRows.map((m)=>m.email)} selectedNeedPhone={selectedRows.some((m)=>m.has_openai_rt !== true)} concurrency={modalConcurrency} setConcurrency={setModalConcurrency} registerCount={modalRegisterCount} setRegisterCount={setModalRegisterCount} identity={identity} setIdentity={setIdentity} mode={mode} setMode={setMode} protocolChallengeStrategy={protocolChallengeStrategy} setProtocolChallengeStrategy={setProtocolChallengeStrategy} stage={stage} setStage={setStage} allTrafficProxyPool={allTrafficProxyPool} setAllTrafficProxyPool={setAllTrafficProxyPool} setupLoginSecret={setupLoginSecret} setSetupLoginSecret={setSetupLoginSecret} onClose={()=>setAutoOpen(false)} onStart={(allowSystemProxyFallback=false)=>createRegisterTask(undefined, allowSystemProxyFallback)} notify={notify} />}
@@ -1939,7 +1731,7 @@ function AutoRegisterModal({ t, busy, selectedEmails, selectedNeedPhone, concurr
     if (identity !== "system" && !((identity === "domain" && domainReady) || (identity === "remail" && remailReady) || (identity === "google" && googleMailboxReady) || (identity === "microsoft" && microsoftMailboxReady))) setIdentity(domainReady ? "domain" : remailReady ? "remail" : selectedEmails.length ? "system" : "google");
   }, [selectedEmails.length, remailReady, domainReady]);
   return <div className="sr-modal-mask"><div className="sr-modal sr-register-modal">
-    <div className="sr-modal-head"><h3>{t.autoRegisterTitle}</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-head"><h3>{t.autoRegisterTitle}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
     <div className="sr-modal-body">
       <div className="sr-step">{t.step} 1</div>
 		<h4>{t.step1Title}</h4><p>{mailboxVerificationDescription}</p>
@@ -2017,7 +1809,7 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
   const [mailboxTotal,setMailboxTotal]=useState(0);
   const [statusCounts,setStatusCounts]=useState<Record<string,number>>({});
   const [query,setQuery]=useCachedState("mailbox.query", "");
-  const debouncedQuery = useDebouncedValue(query);
+  const getList = useLatestList();
   const [groupFilter,setGroupFilter]=useCachedState("mailbox.groupFilter", 0);
   const [statusFilter,setStatusFilter]=useCachedState("mailbox.statusFilter", "");
   const [planFilter,setPlanFilter]=useCachedState("mailbox.planFilter", "");
@@ -2042,7 +1834,7 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
   const load=()=>trackListLoad(async()=>{
     const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
     params.set("summary", "true");
-    if (debouncedQuery.trim()) params.set("q", debouncedQuery.trim());
+    if (query.trim()) params.set("q", query.trim());
     if (groupFilter) params.set("group_id", String(groupFilter));
     if (statusFilter) params.set("status", statusFilter);
     if (planFilter) params.set("plan_type", planFilter);
@@ -2051,7 +1843,8 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
     if (twoFactorFilter) params.set("totp", twoFactorFilter);
     params.set("sort_by", sortBy);
     params.set("sort_order", timeSort);
-    const m=await apiFetch(`/sunny/mailboxes?${params.toString()}`);
+    const m=await getList(`/sunny/mailboxes?${params.toString()}`);
+    if (!m) return;
     setItems(m.items||[]);
     setTotal(m.total||0);
     setMailboxTotal(Number(m.mailbox_total || 0));
@@ -2061,7 +1854,7 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
     setSelectingAll(true);
     try {
       const params=new URLSearchParams({summary:"true",sort_by:sortBy,sort_order:timeSort});
-      if(debouncedQuery.trim()) params.set("q",debouncedQuery.trim());
+      if(query.trim()) params.set("q",query.trim());
       if(groupFilter) params.set("group_id",String(groupFilter));
       if(statusFilter) params.set("status",statusFilter);
       if(planFilter) params.set("plan_type",planFilter);
@@ -2075,13 +1868,12 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
     } catch(e:any) { notify("fail",e.message||String(e)); }
     finally { setSelectingAll(false); }
   };
-  useEffect(()=>{void load()},[page, debouncedQuery, groupFilter, statusFilter, planFilter, rebindEmailFilter, passwordFilter, twoFactorFilter, sortBy, timeSort, pageSize]);
+  const viewKey = useListView(page, setPage, [query, groupFilter, statusFilter, planFilter, rebindEmailFilter, passwordFilter, twoFactorFilter, sortBy, timeSort, pageSize], load, notify);
   const loadGroups=()=>apiFetch("/sunny/mailbox-groups").then((g)=>{const next=sortMailboxGroups(g.items||[]);setGroups(next);return next});
   useEffect(()=>{void loadGroups().catch(()=>{})},[]);
   useEffect(()=>{apiFetch("/sunny/mailboxes/config").then((cfg)=>setMailboxCfg(cfg || {pool_enabled:true})).catch(()=>{})},[]);
   useEffect(()=>{apiFetch("/sunny/remail/config").then((cfg)=>setRemailCfg(cfg || {})).catch(()=>{})},[]);
   useEffect(()=>{apiFetch("/sunny/domain-mail/config").then((cfg)=>setDomainCfg(cfg || {enabled:true})).catch(()=>{})},[]);
-  useEffect(()=>{setPage(1)},[query, groupFilter, statusFilter, planFilter, rebindEmailFilter, passwordFilter, twoFactorFilter, sortBy, timeSort, pageSize]);
   useEffect(()=>{const pages=pageCount(total,pageSize); if(page>pages) setPage(pages);},[total,pageSize,page]);
   async function run(label:string, fn:()=>Promise<any>){try{await fn();notify("ok",label);void load();void loadGroups().catch(()=>{})}catch(e:any){notify("fail",e.message||String(e))}}
   async function toggleMailboxCredential(m: AnyObj, field: "chatgpt_password" | "totp_secret") {
@@ -2152,7 +1944,8 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
       notify("ok", t.done);
     } catch(e:any) { notify("fail", e.message || String(e)); }
   }
-  const allChecked = items.length > 0 && items.every((m)=>selected.includes(m.id));
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const allChecked = items.length > 0 && items.every((m)=>selectedIds.has(m.id));
   const toggleSort = (field: string) => {
     if (sortBy === field) setTimeSort(nextSortOrder(timeSort));
     else { setSortBy(field); setTimeSort("desc"); }
@@ -2191,7 +1984,7 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
         <div className="sr-toolbar sr-toolbar-compact sr-mailbox-toolbar sr-mailbox-inner-toolbar rounded-[18px] p-4">
           <div className="sr-mailbox-toolbar-row gap-2">
             <div className="sr-mailbox-filters flex min-w-0 flex-nowrap gap-2">
-              <div className="sr-search-control sr-mailbox-search relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><input className="sr-search" value={query} onChange={(e)=>setQuery(e.target.value)} placeholder={t.queryMailbox}/></div>
+              <div className="sr-search-control sr-mailbox-search relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><ListSearchInput className="sr-search" value={query} onCommit={value=>{setQuery(value);setPage(1)}} placeholder={t.queryMailbox}/></div>
               <SelectBox searchable searchPlaceholder={t.groupSearch} noResultsLabel={t.groupNoResults} className="sr-select-like" value={groupFilter} onChange={(v)=>setGroupFilter(Number(v))} options={[{value:0,label:t.allGroups,searchText:t.allGroups}, ...mailboxGroupOptions(t,groups)]} />
               <SelectBox className="sr-select-like" value={statusFilter} onChange={(v)=>setStatusFilter(String(v))} options={[{value:"",label:t.allStatus}, ...MAILBOX_STATUSES.map((s)=>({value:s,label:t.statusLabels[s as keyof typeof t.statusLabels] || s}))]} />
               <SelectBox className="sr-select-like" value={planFilter} onChange={(v)=>setPlanFilter(String(v))} options={[{value:"",label:t.allPlanTypes}, ...PLAN_TYPE_OPTIONS.map((p)=>({value:p,label:formatPlanType(p)}))]} />
@@ -2201,9 +1994,9 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
         </div>
         <div className="sr-table-card sr-mailbox-table-panel overflow-hidden rounded-[18px] p-0" aria-busy={listLoading}>
           <ListLoadingOverlay loading={listLoading} label={t.loadingData}/>
-           <div className="sr-table-scroll"><ResizableDataTable tableKey="mailboxes" columns={DATA_TABLE_COLUMNS.mailboxes} className="sr-sticky-leading-columns" headers={[<input type="checkbox" checked={allChecked} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,...items.map((m)=>m.id)])) : selected.filter((id)=>!items.some((m)=>m.id===id)))}/>,t.mailbox,<RebindEmailFilterHeader t={t} value={rebindEmailFilter} onToggle={()=>setRebindEmailFilter((old)=>old===""?"present":old==="present"?"missing":"")}/>,t.mailboxGroup,t.status,t.planType,"AT","SK",<CredentialPresenceFilterHeader label={t.chatgptPasswordColumn} value={passwordFilter} onToggle={()=>setPasswordFilter((old)=>old===""?"present":old==="present"?"missing":"")} title={t.passwordFilterTitle} allLabel={t.passwordFilterAll} presentLabel={t.passwordFilterPresent} missingLabel={t.passwordFilterMissing}/>,<CredentialPresenceFilterHeader label={t.twoFactorColumn} value={twoFactorFilter} onToggle={()=>setTwoFactorFilter((old)=>old===""?"present":old==="present"?"missing":"")} title={t.twoFactorFilterTitle} allLabel={t.twoFactorFilterAll} presentLabel={t.twoFactorFilterPresent} missingLabel={t.twoFactorFilterMissing}/>,t.enabled,t.trafficUsage,<SortTimeHeader label={t.updatedAt} order={sortBy==="updated_at"?timeSort:"desc"} onToggle={()=>toggleSort("updated_at")}/>,t.actions]}>
+           <ResizableDataTable label={t.mailbox} tableKey="mailboxes" viewKey={viewKey} actions="compact" pinIdentity columns={DATA_TABLE_COLUMNS.mailboxes} headers={[<PageCheckbox checked={allChecked} disabled={!items.length} mixed={items.some(row=>selectedIds.has(row.id))} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,...items.map((m)=>m.id)])) : selected.filter((id)=>!items.some((m)=>m.id===id)))}/>,t.mailbox,<RebindEmailFilterHeader t={t} value={rebindEmailFilter} onToggle={()=>setRebindEmailFilter((old)=>old===""?"present":old==="present"?"missing":"")}/>,t.mailboxGroup,t.status,t.planType,"AT","SK",<CredentialPresenceFilterHeader label={t.chatgptPasswordColumn} value={passwordFilter} onToggle={()=>setPasswordFilter((old)=>old===""?"present":old==="present"?"missing":"")} title={t.passwordFilterTitle} allLabel={t.passwordFilterAll} presentLabel={t.passwordFilterPresent} missingLabel={t.passwordFilterMissing}/>,<CredentialPresenceFilterHeader label={t.twoFactorColumn} value={twoFactorFilter} onToggle={()=>setTwoFactorFilter((old)=>old===""?"present":old==="present"?"missing":"")} title={t.twoFactorFilterTitle} allLabel={t.twoFactorFilterAll} presentLabel={t.twoFactorFilterPresent} missingLabel={t.twoFactorFilterMissing}/>,t.enabled,t.trafficUsage,<SortTimeHeader label={t.updatedAt} order={sortBy==="updated_at"?timeSort:"desc"} onToggle={()=>toggleSort("updated_at")}/>,t.actions]}>
             <tbody>{items.length ? items.map((m)=><tr key={m.id}>
-              <td><input type="checkbox" checked={selected.includes(m.id)} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,m.id])) : selected.filter((id)=>id!==m.id))}/></td>
+              <td><input type="checkbox" aria-label={m.email} checked={selectedIds.has(m.id)} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,m.id])) : selected.filter((id)=>id!==m.id))}/></td>
               <td title={m.email}><div className="font-semibold">{m.email}</div></td>
               <td title={m.rebind_email || "-"}>{m.rebind_email || "-"}</td>
               <td title={m.group_name || t.defaultGroup}>{m.group_name || t.defaultGroup}</td>
@@ -2211,14 +2004,18 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
               <td><PlanTypeBadge value={m.plan_type} /></td>
               <td>{m.has_access_token ? <button className="sr-session-field-button" title={t.copy} disabled={fieldLoading[`${m.id}:access_token`]} onClick={()=>void copyMailboxField(m,"access_token")}>{fieldLoading[`${m.id}:access_token`] ? <Loader2 className="h-4 w-4 animate-spin"/> : "AT"}</button> : "-"}</td>
               <td>{m.has_secret_key ? <button className="sr-session-field-button" title={t.copy} disabled={fieldLoading[`${m.id}:secret_key`]} onClick={()=>void copyMailboxField(m,"secret_key")}>{fieldLoading[`${m.id}:secret_key`] ? <Loader2 className="h-4 w-4 animate-spin"/> : "SK"}</button> : "-"}</td>
-              <td>{m.has_chatgpt_password ? <span className="inline-flex items-center gap-1"><span className="text-xs font-mono">{credentialVisible[`${m.id}:chatgpt_password`] ? (credentialValues[`${m.id}:chatgpt_password`] || "-") : (m.chatgpt_password_preview || "••••••")}</span><button type="button" className="sr-icon-command" title={credentialVisible[`${m.id}:chatgpt_password`] ? t.hideCredential : t.showCredential} onClick={()=>void toggleMailboxCredential(m,"chatgpt_password")}>{fieldLoading[`${m.id}:chatgpt_password`] ? <Loader2 className="h-3.5 w-3.5 animate-spin"/> : credentialVisible[`${m.id}:chatgpt_password`] ? <EyeOff className="h-3.5 w-3.5"/> : <Eye className="h-3.5 w-3.5"/>}</button></span> : "-"}</td>
-              <td>{m.has_totp_secret ? <span className="inline-flex items-center gap-1"><span className="text-xs font-mono">{credentialVisible[`${m.id}:totp_secret`] ? (credentialValues[`${m.id}:totp_secret`] || "-") : (m.totp_secret_preview || "••••••")}</span><button type="button" className="sr-icon-command" title={credentialVisible[`${m.id}:totp_secret`] ? t.hideCredential : t.showCredential} onClick={()=>void toggleMailboxCredential(m,"totp_secret")}>{fieldLoading[`${m.id}:totp_secret`] ? <Loader2 className="h-3.5 w-3.5 animate-spin"/> : credentialVisible[`${m.id}:totp_secret`] ? <EyeOff className="h-3.5 w-3.5"/> : <Eye className="h-3.5 w-3.5"/>}</button></span> : "-"}</td>
+              <td>{m.has_chatgpt_password ? <span className="sr-credential-preview"><span className="text-xs font-mono">{credentialVisible[`${m.id}:chatgpt_password`] ? (credentialValues[`${m.id}:chatgpt_password`] || "-") : (m.chatgpt_password_preview || "••••••")}</span><button type="button" className="sr-icon-command" title={credentialVisible[`${m.id}:chatgpt_password`] ? t.hideCredential : t.showCredential} onClick={()=>void toggleMailboxCredential(m,"chatgpt_password")}>{fieldLoading[`${m.id}:chatgpt_password`] ? <Loader2 className="h-3.5 w-3.5 animate-spin"/> : credentialVisible[`${m.id}:chatgpt_password`] ? <EyeOff className="h-3.5 w-3.5"/> : <Eye className="h-3.5 w-3.5"/>}</button></span> : "-"}</td>
+              <td>{m.has_totp_secret ? <span className="sr-credential-preview"><span className="text-xs font-mono">{credentialVisible[`${m.id}:totp_secret`] ? (credentialValues[`${m.id}:totp_secret`] || "-") : (m.totp_secret_preview || "••••••")}</span><button type="button" className="sr-icon-command" title={credentialVisible[`${m.id}:totp_secret`] ? t.hideCredential : t.showCredential} onClick={()=>void toggleMailboxCredential(m,"totp_secret")}>{fieldLoading[`${m.id}:totp_secret`] ? <Loader2 className="h-3.5 w-3.5 animate-spin"/> : credentialVisible[`${m.id}:totp_secret`] ? <EyeOff className="h-3.5 w-3.5"/> : <Eye className="h-3.5 w-3.5"/>}</button></span> : "-"}</td>
               <td><button className={cn("sr-toggle", m.enabled && "on")} onClick={()=>run(t.done,()=>apiFetch(`/sunny/mailboxes/${m.id}`,{method:"PUT",body:JSON.stringify({enabled:!m.enabled})}))}>{m.enabled ? "ON" : "OFF"}</button></td>
               <td className="whitespace-nowrap text-xs tabular-nums" title={`${t.trafficUsageTip}: ${formatTrafficUsage(m)}`}>{formatTrafficUsage(m)}</td>
               <td>{formatDateTime(m.updated_at)}</td>
-              <td><div className="flex flex-wrap gap-2"><button className="sr-link" onClick={()=>void openMailboxMail(m)}>{t.queryMail}</button><button className="sr-link" onClick={()=>void openMailboxEditor(m)}>{t.edit}</button><ConfirmBubble message={t.confirmDeleteMailbox} detail={m.email || ""} onConfirm={()=>deleteMailbox(m)}><button className="sr-link text-red-500">{t.delete}</button></ConfirmBubble></div></td>
+              <td><RowActions label={m.email}>
+                <button className="sr-link" onClick={()=>void openMailboxMail(m)}>{t.queryMail}</button>
+                <button className="sr-link" onClick={()=>void openMailboxEditor(m)}>{t.edit}</button>
+                <ConfirmBubble message={t.confirmDeleteMailbox} detail={m.email || ""} onConfirm={()=>deleteMailbox(m)}><button className="sr-link text-red-500">{t.delete}</button></ConfirmBubble>
+              </RowActions></td>
             </tr>) : <tr><td colSpan={14}><div className="sr-empty"><div className="sr-empty-icon"><Inbox className="h-7 w-7"/></div><div className="mt-3 text-base font-medium text-slate-900 dark:text-white">{t.noMailbox}</div><p className="mt-2 text-sm text-slate-400">{emptyMailboxDescription}</p></div></td></tr>}</tbody>
-          </ResizableDataTable></div>
+          </ResizableDataTable>
           <PaginationBar t={t} total={total} page={page} pageSize={pageSize} setPage={setPage} setPageSize={setPageSize} />
         </div>
       </div>}
@@ -2433,7 +2230,7 @@ function MailboxEditModal({ t, mailbox, groups, onClose, onSaved, notify }: { t:
     } catch(e:any) { notify("fail", e.message || String(e)); }
   }
   return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal">
-    <div className="sr-modal-head"><h3>{t.edit} {t.mailbox}</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-head"><h3>{t.edit} {t.mailbox}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
     <div className="sr-modal-body space-y-4">
       <div className="grid gap-4 md:grid-cols-2">
       <div><Label>{t.mailboxName}</Label><Input type="email" value={form.email||""} onChange={(e)=>setForm({...form,email:e.target.value})}/></div>
@@ -2480,7 +2277,7 @@ function MailboxBatchEditModal({ t, selected, groups, onClose, onSaved, notify }
     }
   }
   return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal">
-    <div className="sr-modal-head"><h3>{t.batchEditMailboxTitle}</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-head"><h3>{t.batchEditMailboxTitle}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
     <div className="sr-modal-body space-y-4">
       <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm font-bold text-emerald-700 dark:border-emerald-400/20 dark:bg-emerald-400/10 dark:text-emerald-200">{t.selected}: {selected.length}</div>
       <div className="grid gap-4 md:grid-cols-2">
@@ -2634,7 +2431,7 @@ function MailboxMailModal({ t, mailbox, onClose, notify }: { t: typeof zh; mailb
         <span className="sr-mail-count-label">{t.mailFetchCount}</span>
         <SelectBox className="sr-mail-count-select" value={limit} onChange={(v)=>setLimit(Number(v))} options={[5,10,20,50].map((n)=>({value:n,label:`${n}${t.mailFetchCountSuffix}`}))} />
         <Button className="rounded-xl bg-black px-5 !text-white hover:bg-slate-800" onClick={load} disabled={loading}>{loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin"/> : <Inbox className="mr-2 h-4 w-4"/>}{t.getMail}</Button>
-        <button onClick={onClose}><X className="h-5 w-5"/></button>
+        <button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button>
       </div>
     </div>
     <div className="sr-mail-layout">
@@ -2729,9 +2526,9 @@ function MailboxImportModal({ t, groups, onGroupsChanged, onClose, onImported, n
     } catch(e:any) { notify("fail", e.message || String(e)); }
   }
   return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal">
-    <div className="sr-modal-head"><h3>{t.importMailboxes}</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-head"><h3>{t.importMailboxes}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
     <div className="sr-modal-body space-y-5">
-      <div className="grid gap-3 md:grid-cols-[minmax(220px,1fr)_180px_44px_44px]">
+      <div className="sr-import-group grid gap-3 md:grid-cols-[minmax(220px,1fr)_180px_44px_44px]">
         <div><Label>{t.importToGroup}</Label><SelectBox searchable searchPlaceholder={t.groupSearch} noResultsLabel={t.groupNoResults} className="sr-mailbox-group-select" value={groupId} onChange={(v)=>{setGroupId(Number(v));setRenaming(false);setAdding(false);setNewGroup("")}} options={groupOptions} /></div>
         <div className="flex items-end">{adding || renaming ? <Input autoFocus placeholder={t.enterGroup} value={newGroup} onChange={(e)=>setNewGroup(e.target.value)} onKeyDown={(e)=>{if(e.key==="Enter") void (adding?createGroup():renameGroup()); if(e.key==="Escape"){setAdding(false);setRenaming(false);setNewGroup("")}}}/> : <Button variant="outline" className="h-11 w-full rounded-xl" onClick={()=>{setAdding(true);setRenaming(false);setNewGroup("")}}><Plus className="mr-2 h-4 w-4"/>{t.addGroup}</Button>}</div>
         <div className="flex items-end"><button type="button" className="sr-group-action" title={t.editGroup} aria-label={t.editGroup} disabled={!selectedGroup || adding || renaming} onClick={()=>{setRenaming(true);setAdding(false);setNewGroup(String(selectedGroup?.name||""))}}><Pencil className="h-4 w-4"/></button></div>
@@ -2739,14 +2536,14 @@ function MailboxImportModal({ t, groups, onGroupsChanged, onClose, onImported, n
       </div>
       <div>
         <Label>{t.mailboxType}</Label>
-        <div className="sr-import-tabs mt-2"><button className={cn(mailboxType==="microsoft"&&"active")} onClick={()=>{setMailboxType("microsoft");setLines("")}}>{t.microsoftMailbox}</button><button className={cn(mailboxType==="apple"&&"active")} onClick={()=>{setMailboxType("apple");setLines("")}}>{t.appleMailbox}</button><button className={cn(mailboxType==="domain"&&"active")} onClick={()=>{setMailboxType("domain");setLines("")}}>{t.domainMailboxIdentity}</button><button className={cn(mailboxType==="remail"&&"active")} onClick={()=>{setMailboxType("remail");setLines("")}}>Remail</button></div>
+        <div className="sr-import-tabs sr-import-types mt-2"><button type="button" aria-pressed={mailboxType==="microsoft"} className={cn(mailboxType==="microsoft"&&"active")} onClick={()=>{setMailboxType("microsoft");setLines("")}}>{t.microsoftMailbox}</button><button type="button" aria-pressed={mailboxType==="apple"} className={cn(mailboxType==="apple"&&"active")} onClick={()=>{setMailboxType("apple");setLines("")}}>{t.appleMailbox}</button><button type="button" aria-pressed={mailboxType==="domain"} className={cn(mailboxType==="domain"&&"active")} onClick={()=>{setMailboxType("domain");setLines("")}}>{t.domainMailboxIdentity}</button><button type="button" aria-pressed={mailboxType==="remail"} className={cn(mailboxType==="remail"&&"active")} onClick={()=>{setMailboxType("remail");setLines("")}}>Remail</button></div>
       </div>
       {mailboxType==="apple" && <div title={mailboxChannel==="url_api" ? t.urlAPIChannelTip : t.xbovoChannelTip}><Label>{t.channelType}</Label><SelectBox className="mt-2" value={mailboxChannel} onChange={(value)=>{setMailboxChannel(String(value)==="url_api"?"url_api":"xbovo");setLines("")}} options={[{value:"xbovo",label:t.xbovoChannel},{value:"url_api",label:t.urlAPIChannel}]} /></div>}
-      <div className="sr-import-tabs"><button className={cn(mode==="manual"&&"active")} onClick={()=>setMode("manual")}>{t.manualImport}</button><button className={cn(mode==="file"&&"active")} onClick={()=>setMode("file")}>{t.fileImport}</button></div>
+      <div className="sr-import-tabs"><button type="button" aria-pressed={mode==="manual"} className={cn(mode==="manual"&&"active")} onClick={()=>setMode("manual")}>{t.manualImport}</button><button type="button" aria-pressed={mode==="file"} className={cn(mode==="file"&&"active")} onClick={()=>setMode("file")}>{t.fileImport}</button></div>
       {mode==="file" ? <label className={cn("sr-drop-zone", drag && "drag")} onDragOver={(e)=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={(e)=>{e.preventDefault();setDrag(false);void pick(e.dataTransfer.files?.[0])}}>
-        <Download className="h-8 w-8"/><span>{t.dragFile}</span><small>{lines ? `${validCount} valid line(s), ${errors.length} error(s)` : "TXT / CSV"}</small><input type="file" className="hidden" onChange={(e)=>pick(e.target.files?.[0])}/>
+        <Download className="h-8 w-8"/><span>{t.dragFile}</span><small>{lines ? t === zh ? `有效 ${validCount} 行，错误 ${errors.length} 行` : `${validCount} valid, ${errors.length} errors` : "TXT / CSV"}</small><input type="file" className="sr-only" onChange={(e)=>pick(e.target.files?.[0])}/>
       </label> : <Textarea className="min-h-56 rounded-2xl" value={lines} onChange={(e)=>setLines(e.target.value)} placeholder={mailboxType==="domain" ? 'email----{"base_url":"https://mail.example.com","auth_token":"..."}' : mailboxType==="remail" ? "email----serviceToken / 凭证" : mailboxType==="apple" ? (mailboxChannel==="url_api" ? "email----ChatGPT密码----https://收码URL----2FA密钥（后3段均可选）" : "icloud_email----key") : "email----password----client_id----refresh_token"} />}
-      {lines ? <div className={cn("sr-validation", errors.length ? "bad" : "ok")}><b>{errors.length ? t.validationFailed : t.validationOk}</b><span>{validCount} valid / {errors.length} error</span>{errors.slice(0,4).map((e)=><div key={e}>{e}</div>)}</div> : null}
+      {lines ? <div className={cn("sr-validation", errors.length ? "bad" : "ok")}><b>{errors.length ? t.validationFailed : t.validationOk}</b><span>{t === zh ? `有效 ${validCount} 行，错误 ${errors.length} 行` : `${validCount} valid, ${errors.length} errors`}</span>{errors.slice(0,4).map((e)=><div key={e}>{e}</div>)}</div> : null}
     </div>
     <div className="sr-modal-foot"><button onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={!lines.trim() || errors.length>0 || !groupId} onClick={submit}>{t.import}</Button></div>
   </div></div>;
@@ -2804,7 +2601,7 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
   const [items,setItems]=useCachedState<AnyObj[]>("phone.items",[]);
   const [total,setTotal]=useCachedState("phone.total",0);
   const [query,setQuery]=useCachedState("phone.query","");
-  const debouncedQuery = useDebouncedValue(query);
+  const getList = useLatestList();
   const [statusFilter,setStatusFilter]=useCachedState("phone.status","");
   const [countFilter,setCountFilter]=useCachedState("phone.count","all");
   const [timeSort,setTimeSort]=useCachedState<SortOrder>("phone.timeSort","desc");
@@ -2827,12 +2624,13 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
   const { loading: listLoading, track: trackListLoad } = useLoadingTracker();
   const load=()=>trackListLoad(async()=>{
     const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
-    if (debouncedQuery.trim()) params.set("q", debouncedQuery.trim());
+    if (query.trim()) params.set("q", query.trim());
     if (statusFilter) params.set("status", statusFilter);
     if (countFilter !== "all") params.set("count", countFilter);
     params.set("sort_by", "last_used_at");
     params.set("sort_order", timeSort);
-    const data = await apiFetch(`/sunny/phones?${params.toString()}`);
+    const data = await getList(`/sunny/phones?${params.toString()}`);
+    if (!data) return;
     setItems(data.items || []);
     setTotal(data.total || 0);
   });
@@ -2840,7 +2638,7 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
     setSelectingAll(true);
     try {
       const params=new URLSearchParams({sort_by:"last_used_at",sort_order:timeSort});
-      if(debouncedQuery.trim()) params.set("q",debouncedQuery.trim());
+      if(query.trim()) params.set("q",query.trim());
       if(statusFilter) params.set("status",statusFilter);
       if(countFilter!=="all") params.set("count",countFilter);
       const result=await apiFetch(`/sunny/phones?${allSelectionParams(params).toString()}`);
@@ -2850,9 +2648,8 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
     } catch(e:any) { notify("fail",e.message||String(e)); }
     finally { setSelectingAll(false); }
   };
-  useEffect(()=>{void load()},[page, debouncedQuery, statusFilter, countFilter, timeSort, pageSize]);
+  const viewKey = useListView(page, setPage, [query, statusFilter, countFilter, timeSort, pageSize], load, notify);
   useEffect(()=>{apiFetch("/sunny/phones/config").then((cfg)=>{ setPhoneCfg(cfg); setSavedPhoneCfg(cfg); }).catch(()=>{})},[]);
-  useEffect(()=>{setPage(1)},[query, statusFilter, countFilter, timeSort, pageSize]);
   useEffect(()=>{const pages=pageCount(total,pageSize); if(page>pages) setPage(pages);},[total,pageSize,page]);
   const optionsConfig = useDebouncedValue(JSON.stringify(Object.fromEntries(SMS_PROVIDERS.flatMap(({key})=>[
     [`${key}_enabled`,phoneCfg[`${key}_enabled`]], [`${key}_base_url`,phoneCfg[`${key}_base_url`]],
@@ -2974,7 +2771,8 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
       notify("fail",message);
     }
   }
-  const allChecked = items.length > 0 && items.every((p)=>selected.includes(p.id));
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const allChecked = items.length > 0 && items.every((p)=>selectedIds.has(p.id));
   const countOptions = [{value:"all",label:t.allCount}, ...[0,1,2,3].map((n)=>({value:String(n),label:`${n} ${t.usedCount}`}))];
   const poolEnabled = phoneCfg.pool_enabled !== false;
   return <div className="space-y-6">
@@ -3028,7 +2826,7 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
         <div className="sr-toolbar sr-toolbar-compact sr-phone-inner-toolbar rounded-[18px] p-4">
           <div className="sr-phone-inner-toolbar-row flex flex-nowrap items-center justify-between gap-3">
           <div className="sr-phone-inner-toolbar-filters flex min-w-0 flex-1 flex-nowrap gap-3">
-            <div className="sr-search-control relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><input className="sr-search" value={query} onChange={(e)=>setQuery(e.target.value)} placeholder={t.phoneSearch}/></div>
+            <div className="sr-search-control relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><ListSearchInput className="sr-search" value={query} onCommit={value=>{setQuery(value);setPage(1)}} placeholder={t.phoneSearch}/></div>
             <SelectBox className="sr-select-like" value={statusFilter} onChange={(v)=>setStatusFilter(String(v))} options={[{value:"",label:t.allStatus}, ...PHONE_STATUS_OPTIONS.map((s)=>({value:s,label:phoneStatusText(t,s)}))]} />
             <SelectBox className="sr-select-like" value={countFilter} onChange={(v)=>setCountFilter(String(v))} options={countOptions} />
           </div>
@@ -3042,17 +2840,20 @@ function PhoneConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail"
         </div>
         <div className="sr-table-card overflow-hidden rounded-[18px] p-0" aria-busy={listLoading}>
       <ListLoadingOverlay loading={listLoading} label={t.loadingData}/>
-      <div className="sr-table-scroll"><ResizableDataTable tableKey="phones" columns={DATA_TABLE_COLUMNS.phones} headers={[<input type="checkbox" checked={allChecked} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,...items.map((p)=>p.id)])) : selected.filter((id)=>!items.some((p)=>p.id===id)))}/>,t.phoneNumber,t.status,t.usedCount,t.smsLink,<SortTimeHeader label={t.lastUsedAt} order={timeSort} onToggle={()=>setTimeSort(nextSortOrder(timeSort))}/>,t.actions]}>
+      <ResizableDataTable label={t.phoneNumber} tableKey="phones" viewKey={viewKey} actions="compact" columns={DATA_TABLE_COLUMNS.phones} headers={[<PageCheckbox checked={allChecked} disabled={!items.length} mixed={items.some(row=>selectedIds.has(row.id))} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,...items.map((p)=>p.id)])) : selected.filter((id)=>!items.some((p)=>p.id===id)))}/>,t.phoneNumber,t.status,t.usedCount,t.smsLink,<SortTimeHeader label={t.lastUsedAt} order={timeSort} onToggle={()=>setTimeSort(nextSortOrder(timeSort))}/>,t.actions]}>
         <tbody>{items.length ? items.map((p)=><tr key={p.id}>
-          <td><input type="checkbox" checked={selected.includes(p.id)} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,p.id])) : selected.filter((id)=>id!==p.id))}/></td>
+          <td><input type="checkbox" aria-label={p.number} checked={selectedIds.has(p.id)} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,p.id])) : selected.filter((id)=>id!==p.id))}/></td>
           <td><button type="button" className="sr-copyable-value font-semibold" title={`${t.copy} ${t.phoneNumber}`} onClick={()=>void copyPhoneValue(p.number)}>{p.number}</button>{p.last_error ? <div className="mt-1 max-w-md truncate text-xs text-red-400">{p.last_error}</div> : null}</td>
           <td><span className={cn("sr-status", p.display_status === "disabled" ? "sr-status-gray" : "sr-status-green")}>{phoneStatusText(t, p.display_status || "enabled")}</span></td>
           <td>{p.success_count || 0}/{p.max_success || 3}</td>
           <td>{p.sms_url ? <button type="button" className="sr-copyable-value mx-auto block max-w-[520px] truncate text-left text-sm text-[var(--text-secondary)]" title={`${t.copy} ${t.smsLink}`} onClick={()=>void copyPhoneValue(p.sms_url)}>{p.sms_url}</button> : "-"}</td>
           <td>{formatDateTime(p.last_used_at)}</td>
-          <td><div className="flex flex-wrap justify-center gap-2"><button className="sr-link" onClick={()=>setEditing(p)}>{t.edit}</button><ConfirmBubble message={t.phoneConfirmDelete} detail={p.number || ""} onConfirm={()=>deletePhone(p)}><button className="sr-link text-red-500">{t.delete}</button></ConfirmBubble></div></td>
+          <td><RowActions label={p.number}>
+                <button className="sr-link" onClick={()=>setEditing(p)}>{t.edit}</button>
+                <ConfirmBubble message={t.phoneConfirmDelete} detail={p.number || ""} onConfirm={()=>deletePhone(p)}><button className="sr-link text-red-500">{t.delete}</button></ConfirmBubble>
+              </RowActions></td>
         </tr>) : <tr><td colSpan={7}><div className="sr-empty"><div className="sr-empty-icon"><Inbox className="h-7 w-7"/></div><div className="mt-3 text-base font-medium text-slate-900 dark:text-white">{t.noData}</div><p className="mt-2 text-sm text-slate-400">{t.phoneImportHelp}</p></div></td></tr>}</tbody>
-      </ResizableDataTable></div>
+      </ResizableDataTable>
       <PaginationBar t={t} total={total} page={page} pageSize={pageSize} setPage={setPage} setPageSize={setPageSize} />
         </div>
       </div> : null}
@@ -3080,12 +2881,12 @@ function PhoneImportModal({ t, onClose, onImported, notify }: { t: typeof zh; on
     } catch(e:any) { notify("fail", e.message || String(e)); }
   }
   return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal">
-    <div className="sr-modal-head"><h3>{t.importPhones}</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-head"><h3>{t.importPhones}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
     <div className="sr-modal-body space-y-5">
-      <p className="!mb-0 text-sm text-[var(--text-muted)]">{t.phoneImportHelp}</p>
-      <div className="sr-import-tabs"><button className={cn(mode==="file"&&"active")} onClick={()=>setMode("file")}>{t.fileImport}</button><button className={cn(mode==="manual"&&"active")} onClick={()=>setMode("manual")}>{t.manualImport}</button></div>
+      <p className="text-sm text-[var(--text-muted)]">{t.phoneImportHelp}</p>
+      <div className="sr-import-tabs"><button type="button" aria-pressed={mode==="file"} className={cn(mode==="file"&&"active")} onClick={()=>setMode("file")}>{t.fileImport}</button><button type="button" aria-pressed={mode==="manual"} className={cn(mode==="manual"&&"active")} onClick={()=>setMode("manual")}>{t.manualImport}</button></div>
       {mode==="file" ? <label className={cn("sr-drop-zone", drag && "drag")} onDragOver={(e)=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={(e)=>{e.preventDefault();setDrag(false);void pick(e.dataTransfer.files?.[0])}}>
-        <Download className="h-8 w-8"/><span>{t.dragFile}</span><small>{lines ? `${validCount} valid line(s), ${errors.length} error(s)` : "TXT / CSV"}</small><input type="file" className="hidden" onChange={(e)=>pick(e.target.files?.[0])}/>
+        <Download className="h-8 w-8"/><span>{t.dragPhoneFile}</span><small>{lines ? t === zh ? `有效 ${validCount} 行，错误 ${errors.length} 行` : `${validCount} valid, ${errors.length} errors` : "TXT / CSV"}</small><input type="file" className="sr-only" onChange={(e)=>pick(e.target.files?.[0])}/>
       </label> : <Textarea className="min-h-56 rounded-2xl" value={lines} onChange={(e)=>setLines(e.target.value)} placeholder={t.phoneImportPlaceholder}/>} 
       <div className={cn("sr-validation", errors.length ? "bad" : lines.trim() ? "ok" : "")}>{errors.length ? <><b>{t.validationFailed}</b>{errors.slice(0,3).join("；")}{errors.length>3?` ... +${errors.length-3}`:""}</> : lines.trim() ? <><b>{t.validationOk}</b>{validCount}</> : t.phoneImportPlaceholder}</div>
     </div>
@@ -3111,7 +2912,7 @@ function PhoneEditModal({ t, phone, onClose, onSaved, notify }: { t: typeof zh; 
     } catch(e:any) { notify("fail", e.message || String(e)); }
   }
   return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal">
-    <div className="sr-modal-head"><h3>{t.phoneEdit}</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-head"><h3>{t.phoneEdit}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
     <div className="sr-modal-body space-y-4">
       <div className="grid gap-4 md:grid-cols-2">
         <div><Label>{t.phoneNumber}</Label><Input value={form.number||""} onChange={(e)=>setForm({...form,number:e.target.value})}/></div>
@@ -3179,6 +2980,7 @@ function Sub2APIConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
   const [fetching,setFetching]=useCachedState("sub2api.fetchingGroups",false);
   const [checkStatus,setCheckStatus]=useCachedState<AnyObj|null>("sub2api.checkStatus",null);
   const [groupOpen,setGroupOpen]=useState(false);
+  const groupTrigger=useRef<HTMLButtonElement>(null);
   const selectedGroupIds = Array.isArray(cfg.group_ids) ? cfg.group_ids.map((x:any)=>String(x)) : String(cfg.group_ids||"").split(",").map((x)=>x.trim()).filter(Boolean);
   const savedGroupLabels = cfg.group_labels && typeof cfg.group_labels === "object" ? cfg.group_labels : {};
   const labelForGroupId = (id: string) => {
@@ -3307,14 +3109,14 @@ function Sub2APIConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
       <div>
         <Label>{t.targetGroup}</Label>
         <div className="sr-group-picker-row">
-          <div className="sr-group-picker" tabIndex={0} onBlur={() => window.setTimeout(()=>setGroupOpen(false), 120)}>
-            <button type="button" className={cn("sr-group-picker-trigger", groupOpen && "open")} onClick={()=>setGroupOpen((v)=>!v)}>
+          <div className="sr-group-picker">
+            <button ref={groupTrigger} aria-expanded={groupOpen} aria-haspopup="dialog" type="button" className={cn("sr-group-picker-trigger", groupOpen && "open")} onClick={()=>setGroupOpen((v)=>!v)}>
               <span className={cn("sr-group-picker-placeholder", selectedGroupIds.length && "has-value")}>
                 {selectedGroupIds.length ? selectedGroupIds.map(labelForGroupId).join(", ") : t.targetGroupPlaceholder}
               </span>
               <ChevronDown className={cn("h-4 w-4 transition-transform", groupOpen && "rotate-180")} />
             </button>
-            {groupOpen && <div className="sr-group-picker-menu">
+            {groupOpen && <FloatingPanel anchor={groupTrigger} label={t.targetGroup} className="sr-group-picker-menu" onClose={()=>setGroupOpen(false)}>
               {groups.length ? groups.map((g)=>{
                 const checked = selectedGroupIds.includes(String(g.id));
                 return <button type="button" key={String(g.id)} className={cn("sr-group-picker-option", checked && "selected")} onMouseDown={(e)=>e.preventDefault()} onClick={()=>toggleGroup(String(g.id))}>
@@ -3323,7 +3125,7 @@ function Sub2APIConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
                   <span className="sr-group-id">ID {g.id}</span>
                 </button>
               }) : <div className="sr-group-empty">{t.noGroupsFetch}</div>}
-            </div>}
+            </FloatingPanel>}
           </div>
           <Button variant="outline" className="h-11 rounded-xl" disabled={fetching} onClick={()=>fetchGroups(false)}>{fetching?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<RefreshCw className="mr-2 h-4 w-4"/>}{t.fetch}</Button>
         </div>
@@ -3368,7 +3170,7 @@ function ProxyConfigPage({ t, notify }: { t: typeof zh; notify: (type: "ok" | "f
   const [stats,setStats]=useCachedState<AnyObj>("proxy.stats",{total:0,enabled:0,available:0});
   const [countries,setCountries]=useCachedState<string[]>("proxy.countries",[]);
   const [query,setQuery]=useCachedState("proxy.query","");
-  const debouncedQuery = useDebouncedValue(query);
+  const getList = useLatestList();
   const [status,setStatus]=useCachedState("proxy.status","");
   const [country,setCountry]=useCachedState("proxy.country","");
   const [purpose,setPurpose]=useCachedState("proxy.purpose","");
@@ -3385,8 +3187,9 @@ function ProxyConfigPage({ t, notify }: { t: typeof zh; notify: (type: "ok" | "f
   const [proxyCfg,setProxyCfg]=useCachedState<AnyObj>("proxy.cfg",{proxy_enabled:true});
   const [proxySaving,setProxySaving]=useCachedState("proxy.savingCfg",false);
   const load = () => trackListLoad(async () => {
-    const qs = new URLSearchParams({page:String(page), page_size:String(pageSize), q:debouncedQuery, status, country, purpose, sort_by:"last_checked_at", sort_order:timeSort});
-    const res = await apiFetch(`/sunny/proxy-config/pool?${qs.toString()}`);
+    const qs = new URLSearchParams({page:String(page), page_size:String(pageSize), q:query, status, country, purpose, sort_by:"last_checked_at", sort_order:timeSort});
+    const res = await getList(`/sunny/proxy-config/pool?${qs.toString()}`);
+    if (!res) return;
     setItems(res.items || []);
     setStats(res.stats || {total:0,enabled:0,available:0});
     setCountries(res.countries || []);
@@ -3395,7 +3198,7 @@ function ProxyConfigPage({ t, notify }: { t: typeof zh; notify: (type: "ok" | "f
   const selectAllFiltered=async()=>{
     setSelectingAll(true);
     try {
-      const qs=new URLSearchParams({q:debouncedQuery,status,country,purpose,sort_by:"last_checked_at",sort_order:timeSort});
+      const qs=new URLSearchParams({q:query,status,country,purpose,sort_by:"last_checked_at",sort_order:timeSort});
       const result=await apiFetch(`/sunny/proxy-config/pool?${allSelectionParams(qs).toString()}`);
       const ids=selectionIDs(result);
       setSelected(ids);
@@ -3407,9 +3210,8 @@ function ProxyConfigPage({ t, notify }: { t: typeof zh; notify: (type: "ok" | "f
     const cfg = await apiFetch("/sunny/proxy-config");
     setProxyCfg(cfg || {proxy_enabled:true});
   };
-  useEffect(()=>{void load().catch((e:any)=>notify("fail", e.message || String(e)))},[page, pageSize, debouncedQuery, status, country, purpose, timeSort]);
+  const viewKey = useListView(page, setPage, [pageSize, query, status, country, purpose, timeSort], load, notify);
   useEffect(()=>{void loadConfig().catch((e:any)=>notify("fail", e.message || String(e)))},[]);
-  useEffect(()=>{setPage(1)},[query, status, country, purpose, timeSort, pageSize]);
   useEffect(()=>{const pages=pageCount(total,pageSize); if(page>pages) setPage(pages);},[total,pageSize,page]);
   const trafficProxyEnabled = proxyCfg.proxy_enabled !== false;
   async function toggleTrafficProxy(){
@@ -3474,7 +3276,8 @@ function ProxyConfigPage({ t, notify }: { t: typeof zh; notify: (type: "ok" | "f
   }
   const purposeOptions = [{value:"",label:t.proxyPurposeAll},{value:"register",label:t.proxyPurposeRegister},{value:"commerce",label:t.proxyPurposeCommerce},{value:"payment_probe",label:t.proxyPurposePayment}];
   const countryOptions = [{value:"",label:t.proxyAllCountry}, ...countries.map((c)=>({value:c,label:c}))];
-  const allChecked = items.length > 0 && items.every((p)=>selected.includes(Number(p.id)));
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const allChecked = items.length > 0 && items.every((p)=>selectedIds.has(Number(p.id)));
   const statusOptions = PROXY_STATUSES.map((s)=>({value:s,label:s==="启用"?t.proxyStatusEnabled:s==="停用"?t.proxyStatusDisabled:t.proxyStatusInvalid}));
   async function refreshProxyList(){
     try { await load(); notify("ok", t.refreshDone); }
@@ -3506,7 +3309,7 @@ function ProxyConfigPage({ t, notify }: { t: typeof zh; notify: (type: "ok" | "f
     <Card className="sr-toolbar sr-proxy-toolbar rounded-[18px] p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-wrap gap-3">
-          <div className="sr-search-control relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><input className="sr-search" value={query} onChange={(e)=>setQuery(e.target.value)} placeholder={t.proxySearch}/></div>
+          <div className="sr-search-control relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><ListSearchInput className="sr-search" value={query} onCommit={value=>{setQuery(value);setPage(1)}} placeholder={t.proxySearch}/></div>
           <SelectBox className="sr-select-like" value={status} onChange={(v)=>setStatus(String(v))} options={[{value:"",label:t.allStatus}, ...statusOptions]} />
           <SelectBox className="sr-select-like" value={country} onChange={(v)=>setCountry(String(v))} options={countryOptions} />
           <SelectBox className="sr-select-like" value={purpose} onChange={(v)=>setPurpose(String(v))} options={purposeOptions} />
@@ -3522,17 +3325,21 @@ function ProxyConfigPage({ t, notify }: { t: typeof zh; notify: (type: "ok" | "f
     </Card>
     <Card className="sr-table-card overflow-hidden rounded-[18px] p-0" aria-busy={listLoading}>
       <ListLoadingOverlay loading={listLoading} label={t.loadingData}/>
-      <div className="sr-table-scroll"><ResizableDataTable tableKey="proxies" columns={DATA_TABLE_COLUMNS.proxies} className="sr-proxy-table" headers={[<input type="checkbox" checked={allChecked} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,...items.map((p)=>Number(p.id))])) : selected.filter((id)=>!items.some((p)=>Number(p.id)===id)))}/>,t.proxyAddress,t.proxyCountry,t.proxyPurpose,t.status,<SortTimeHeader label={t.proxyLastChecked} order={timeSort} onToggle={()=>setTimeSort(nextSortOrder(timeSort))}/>,t.operation]}>
+      <ResizableDataTable label={t.proxyAddress} tableKey="proxies" viewKey={viewKey} actions="compact" columns={DATA_TABLE_COLUMNS.proxies} headers={[<PageCheckbox checked={allChecked} disabled={!items.length} mixed={items.some(row=>selectedIds.has(Number(row.id)))} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,...items.map((p)=>Number(p.id))])) : selected.filter((id)=>!items.some((p)=>Number(p.id)===id)))}/>,t.proxyAddress,t.proxyCountry,t.proxyPurpose,t.status,<SortTimeHeader label={t.proxyLastChecked} order={timeSort} onToggle={()=>setTimeSort(nextSortOrder(timeSort))}/>,t.operation]}>
         <tbody>{items.length ? items.map((p)=><tr key={p.id}>
-          <td><input type="checkbox" checked={selected.includes(Number(p.id))} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,Number(p.id)])) : selected.filter((id)=>id!==Number(p.id)))}/></td>
+          <td><input type="checkbox" aria-label={p.address} checked={selectedIds.has(Number(p.id))} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,Number(p.id)])) : selected.filter((id)=>id!==Number(p.id)))}/></td>
           <td title={p.address}><div className="font-semibold">{p.address}</div>{p.last_error ? <div className="mt-1 max-w-xl truncate text-xs text-red-400">{p.last_error}</div> : null}</td>
           <td>{p.country || "-"}</td>
-          <td>{Array.isArray(p.purpose_tags) && p.purpose_tags.length ? <div className="flex flex-wrap gap-1">{p.purpose_tags.map((tag:string)=><Badge key={tag} variant="secondary">{tag === "commerce" ? t.proxyPurposeCommerce : tag === "payment_probe" ? t.proxyPurposePayment : t.proxyPurposeRegister}</Badge>)}</div> : <span className="text-slate-400">-</span>}</td>
+          <td>{Array.isArray(p.purpose_tags) && p.purpose_tags.length ? <BadgeSummary labels={p.purpose_tags.map((tag:string)=>tag === "commerce" ? t.proxyPurposeCommerce : tag === "payment_probe" ? t.proxyPurposePayment : t.proxyPurposeRegister)}/> : <span className="text-slate-400">-</span>}</td>
           <td><ProxyStatusBadge t={t} status={p.status || "启用"} />{p.latency_ms ? <div className="mt-1 text-xs text-[var(--text-muted)]">{t.proxyLatency}: {p.latency_ms}ms</div> : null}</td>
           <td>{formatDateTime(p.last_checked_at)}</td>
-          <td><div className="flex flex-wrap justify-center gap-2"><button className="sr-link" disabled={loading} onClick={()=>checkOne(p)}>{t.refresh}</button><button className="sr-link" onClick={()=>setEditing(p)}>{t.edit}</button><ConfirmBubble message={t.proxyConfirmDelete} detail={p.address || ""} onConfirm={()=>deleteProxy(p)}><button className="sr-link text-red-500">{t.delete}</button></ConfirmBubble></div></td>
+          <td><RowActions label={p.address}>
+                <button className="sr-link" disabled={loading} onClick={()=>checkOne(p)}>{t.refresh}</button>
+                <button className="sr-link" onClick={()=>setEditing(p)}>{t.edit}</button>
+                <ConfirmBubble message={t.proxyConfirmDelete} detail={p.address || ""} onConfirm={()=>deleteProxy(p)}><button className="sr-link text-red-500">{t.delete}</button></ConfirmBubble>
+              </RowActions></td>
         </tr>) : <tr><td colSpan={7}><div className="sr-empty"><div className="sr-empty-icon"><Settings2 className="h-7 w-7"/></div><div className="mt-3 text-base font-medium text-slate-900 dark:text-white">{t.proxyNoData}</div><p className="mt-2 text-sm text-slate-400">{t.proxyNoDataDesc}</p></div></td></tr>}</tbody>
-      </ResizableDataTable></div>
+      </ResizableDataTable>
       <PaginationBar t={t} total={total} page={page} pageSize={pageSize} setPage={setPage} setPageSize={setPageSize} />
     </Card>
     {editing && <ProxyEditModal key={editing.id || "new"} t={t} proxy={editing} onClose={()=>setEditing(null)} onSaved={()=>{setEditing(null); notify("ok", t.done); void load();}} notify={notify}/>}
@@ -3563,7 +3370,7 @@ function ProxyEditModal({ t, proxy, onClose, onSaved, notify }: { t: typeof zh; 
     } catch(e:any) { notify("fail", e.message || String(e)); }
   }
   return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal">
-    <div className="sr-modal-head"><h3>{isNew ? t.proxyAdd : t.proxyEdit}</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-head"><h3>{isNew ? t.proxyAdd : t.proxyEdit}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
     <div className="sr-modal-body space-y-4">
       <div><Label>{t.proxyAddress}</Label>{isNew ? <Textarea className="min-h-40 rounded-[14px]" placeholder={t.proxyAddressPlaceholder} value={form.address||""} onChange={(e)=>setForm({...form,address:e.target.value})}/> : <Input placeholder={t.proxyAddressPlaceholder} value={form.address||""} onChange={(e)=>setForm({...form,address:e.target.value})}/>}</div>
       <div className="grid gap-4 md:grid-cols-2">
@@ -3578,7 +3385,7 @@ function ProxyEditModal({ t, proxy, onClose, onSaved, notify }: { t: typeof zh; 
 
 function ProxyBatchEditModal({ t, count, form, setForm, onClose, onSaved }: { t: typeof zh; count: number; form: AnyObj; setForm:(v:AnyObj)=>void; onClose:()=>void; onSaved:()=>void }) {
   return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal">
-    <div className="sr-modal-head"><h3>{t.proxyBatchEdit}</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-head"><h3>{t.proxyBatchEdit}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
     <div className="sr-modal-body space-y-4">
       <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm font-bold text-emerald-700 dark:border-emerald-400/20 dark:bg-emerald-400/10 dark:text-emerald-200">{t.selected}: {count}</div>
       <div className="grid gap-4 md:grid-cols-2">
@@ -3606,13 +3413,9 @@ function trialCheckable(row: AnyObj) {
 
 function TrialEligibilityBadge({ t, row }: { t: AnyObj; row: AnyObj }) {
   if (!trialCheckable(row)) return <span className="text-slate-400">-</span>;
-  const countryResults = row.trial_country_results && typeof row.trial_country_results === "object" ? row.trial_country_results as Record<string, string> : {};
-  const eligibleCountries = Object.entries(countryResults).filter(([, value])=>value === "eligible").map(([country])=>country).sort();
-  const ineligibleCountries = Object.entries(countryResults).filter(([, value])=>value === "ineligible").map(([country])=>country).sort();
-  if (eligibleCountries.length || ineligibleCountries.length) return <span className="inline-flex flex-col items-start gap-0.5 font-semibold leading-4 whitespace-nowrap"><span className={eligibleCountries.length ? "text-emerald-600 dark:text-emerald-400" : "hidden"}>{t.trialEligibleCountries || "Trial"}：{eligibleCountries.join(",")}</span><span className={ineligibleCountries.length ? "text-red-500" : "hidden"}>{t.trialIneligibleCountries || "No trial"}：{ineligibleCountries.join(",")}</span></span>;
-  if (row.trial_eligibility === "eligible") return <span className="font-semibold text-emerald-600 dark:text-emerald-400">{t.trialEligible}</span>;
-  if (row.trial_eligibility === "ineligible") return <span className="font-semibold text-red-500">{t.trialIneligible}</span>;
-  return <span className="text-slate-400">-</span>;
+  const fallback = row.trial_eligibility === "eligible" ? <span className="font-semibold text-emerald-600 dark:text-emerald-400">{t.trialEligible}</span>
+    : row.trial_eligibility === "ineligible" ? <span className="font-semibold text-red-500">{t.trialIneligible}</span> : <span className="text-slate-400">-</span>;
+  return <CountryValues results={row.trial_country_results} positive={t.trialEligibleCountries} negative={t.trialIneligibleCountries} fallback={fallback}/>;
 }
 const PAYMENT_METHOD_LABELS: Record<string,string> = {paypal:"PayPal",card:"Card",link:"Link",gcash:"GCash",gopay:"GoPay",kakao_pay:"Kakao Pay",nicepay:"Nicepay",ideal:"iDEAL",momo:"MoMo",twint:"TWINT",pix:"PIX",upi:"UPI",paynow:"PayNow",grabpay:"GrabPay",fpx:"FPX",promptpay:"PromptPay",paypay:"PayPay",konbini:"Konbini",boleto:"Boleto",blik:"BLIK",p24:"P24",mb_way:"MB WAY"};
 function paymentMethodLabel(value: any) {
@@ -3625,49 +3428,30 @@ function paymentProbeTitle(row: AnyObj) {
   return Array.from(new Set([summary,...countryDetails].filter(Boolean))).join("\n");
 }
 function PaymentMethodsBadge({ row }: { row: AnyObj }) {
-  if (!Array.isArray(row.payment_methods) || row.payment_methods.length === 0) return <span className="text-slate-400">-</span>;
-  const title=paymentProbeTitle(row);
-  return <div className="flex flex-wrap gap-1" title={title}>{row.payment_methods.map((method:string)=><Badge key={method} variant="secondary" className="whitespace-nowrap">{paymentMethodLabel(method)}</Badge>)}</div>;
+  if (!Array.isArray(row.payment_methods) || !row.payment_methods.length) return <span className="text-slate-400">-</span>;
+  return <BadgeSummary labels={row.payment_methods.map(paymentMethodLabel)} summary={paymentProbeTitle(row)}/>;
+}
+function BadgeSummary({ labels, summary }: { labels: string[]; summary?: string }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const title = [labels.join(", "), summary].filter(Boolean).join("\n");
+  return <>
+    <button type="button" ref={anchor} className="sr-methods-summary" title={title} aria-label={labels.join(", ")} aria-haspopup="dialog" aria-expanded={open} onClick={()=>setOpen(!open)}>
+      <span>{labels[0]}</span>{labels.length > 1 && <b>+{labels.length - 1}</b>}
+    </button>
+    {open && <FloatingPanel anchor={anchor} width={268} align="center" label={labels.join(", ")} className="sr-methods-popover" onClose={()=>setOpen(false)}>
+      <div>{labels.map(label=><Badge key={label} variant="secondary">{label}</Badge>)}</div>
+      {summary && <p>{summary}</p>}
+    </FloatingPanel>}
+  </>;
 }
 type PaymentProbeFilterValue = "" | "unknown";
 function PaymentMethodFilterHeader({t,value,status,options,onChange,onStatusChange}:{t:AnyObj;value:string[];status:PaymentProbeFilterValue;options:string[];onChange:(value:string[])=>void;onStatusChange:(value:PaymentProbeFilterValue)=>void}) {
   const [open,setOpen]=useState(false);
-  const [menuPosition,setMenuPosition]=useState<{left:number;top:number;maxHeight:number}|null>(null);
-  const rootRef=useRef<HTMLDivElement|null>(null);
-  const menuRef=useRef<HTMLDivElement|null>(null);
+  const anchor=useRef<HTMLButtonElement>(null);
   const methods=Array.from(new Set([...options,...value].map((item)=>String(item).trim().toLowerCase()).filter(Boolean))).sort((left,right)=>paymentMethodLabel(left).localeCompare(paymentMethodLabel(right)));
   const active=status==="unknown"||value.length>0;
   const label=status==="unknown"?t.paymentMethodFilterUnknown:value.length===0?t.paymentMethodFilterAll:value.length===1?paymentMethodLabel(value[0]):`${value.length}`;
-  const updateMenuPosition=useCallback(()=>{
-    const rect=rootRef.current?.getBoundingClientRect();
-    if(!rect) return;
-    const width=Math.min(270,Math.max(200,window.innerWidth-24));
-    const desiredHeight=Math.min(260,82+Math.ceil((methods.length+1)/2)*37);
-    const spaceBelow=window.innerHeight-rect.bottom-12;
-    const spaceAbove=rect.top-12;
-    const openUp=spaceBelow<desiredHeight&&spaceAbove>spaceBelow;
-    const maxHeight=Math.max(120,Math.min(desiredHeight,(openUp?spaceAbove:spaceBelow)-8));
-    const left=Math.max(12,Math.min(window.innerWidth-width-12,rect.left+rect.width/2-width/2));
-    const top=openUp?Math.max(12,rect.top-maxHeight-8):rect.bottom+8;
-    setMenuPosition({left,top,maxHeight});
-  },[methods.length]);
-  useEffect(()=>{
-    if (!open) return;
-    updateMenuPosition();
-    const reposition=()=>updateMenuPosition();
-    const close=(event:MouseEvent)=>{
-      const target=event.target as Node;
-      if(!rootRef.current?.contains(target)&&!menuRef.current?.contains(target))setOpen(false);
-    };
-    window.addEventListener("scroll",reposition,true);
-    window.addEventListener("resize",reposition);
-    document.addEventListener("mousedown",close);
-    return ()=>{
-      window.removeEventListener("scroll",reposition,true);
-      window.removeEventListener("resize",reposition);
-      document.removeEventListener("mousedown",close);
-    };
-  },[open,updateMenuPosition]);
   const toggle=(method:string)=>{
     onStatusChange("");
     onChange(value.includes(method)?value.filter((item)=>item!==method):[...value,method].sort());
@@ -3677,10 +3461,10 @@ function PaymentMethodFilterHeader({t,value,status,options,onChange,onStatusChan
     else { onChange([]); onStatusChange("unknown"); }
   };
   const clear=()=>{onChange([]);onStatusChange("")};
-  return <div ref={rootRef} className="sr-trial-country-header sr-payment-method-header">
+  return <div className="sr-trial-country-header sr-payment-method-header">
     <span>{t.paymentMethods}</span>
-    <button type="button" className={cn("sr-login-secret-filter",active&&"active")} onClick={()=>{updateMenuPosition();setOpen((current)=>!current)}} title={t.paymentMethodFilterTitle} aria-expanded={open} aria-label={`${t.paymentMethodFilterTitle}: ${label}`}><Filter className="h-3.5 w-3.5"/><span>{label}</span></button>
-    {open&&menuPosition&&<PagePortal><div ref={menuRef} className="sr-trial-country-filter-menu sr-payment-method-filter-menu sr-payment-method-filter-menu-portal" style={{left:menuPosition.left,top:menuPosition.top,maxHeight:menuPosition.maxHeight}}>
+    <button ref={anchor} type="button" className={cn("sr-login-secret-filter",active&&"active")} onClick={()=>setOpen((current)=>!current)} title={t.paymentMethodFilterTitle} aria-expanded={open} aria-label={`${t.paymentMethodFilterTitle}: ${label}`}><Filter className="h-3.5 w-3.5"/><span>{label}</span></button>
+    {open&&<FloatingPanel anchor={anchor} label={t.paymentMethodFilterTitle} align="center" width={288} className="sr-trial-country-filter-menu sr-payment-method-filter-menu" onClose={()=>setOpen(false)}>
       <div className="sr-trial-country-filter-head"><strong>{t.paymentMethodFilterTitle}</strong>{active&&<button type="button" onClick={clear}>{t.paymentMethodFilterClear}</button>}</div>
       <div className="sr-trial-country-filter-options sr-payment-method-filter-options">
         <label className={cn("sr-trial-country-filter-option sr-payment-method-filter-option",status==="unknown"&&"is-selected")}><input type="checkbox" checked={status==="unknown"} onChange={toggleUnknown}/><span>{t.paymentMethodFilterUnknown}</span></label>
@@ -3688,10 +3472,9 @@ function PaymentMethodFilterHeader({t,value,status,options,onChange,onStatusChan
         {!methods.length&&<span className="sr-trial-country-filter-empty">{t.paymentMethodFilterEmpty}</span>}
       </div>
       <p>{t.paymentMethodFilterAndHint}</p>
-    </div></PagePortal>}
+    </FloatingPanel>}
   </div>;
 }
-void PaymentMethodsBadge;
 type SessionFieldName = "access_token" | "refresh_token" | "secret_key" | "login_secret";
 const SESSION_FIELD_LABELS: Record<SessionFieldName, string> = { access_token: "AT", refresh_token: "RT", secret_key: "SK", login_secret: "LS" };
 
@@ -3763,7 +3546,7 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
   const [items,setItems]=useCachedState<AnyObj[]>("session.items",[]);
   const [fmt,setFmt]=useCachedState("session.fmt.v2","at");
   const [query,setQuery]=useCachedState("session.query","");
-  const debouncedQuery = useDebouncedValue(query);
+  const getList = useLatestList();
   const [status,setStatus]=useCachedState("session.status","");
   const [loginSecretFilter,setLoginSecretFilter]=useCachedState<LoginSecretFilterValue>("session.loginSecretFilter","");
   const [rebindEmailFilter,setRebindEmailFilter]=useCachedState<RebindEmailFilterValue>("session.rebindEmailFilter","");
@@ -3797,6 +3580,8 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
   const persistentTasks = usePersistentSessionTasks();
   const accountLogs = useAccountLogs();
   const [accountLogOpen,setAccountLogOpen]=useState(false);
+  const [batchExpanded,setBatchExpanded]=useState(false);
+  const batchControlsId=useId();
   const [accountLogKind,setAccountLogKind]=useState<AccountLogKind>("mail-query");
   const [terminatingAccountLog,setTerminatingAccountLog]=useState(false);
   const renewalTaskStateRef = useRef<Record<string, SessionTaskState>>({});
@@ -3861,7 +3646,7 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
   },[persistentTasks]);
   const load=()=>trackListLoad(async()=>{
     const qs = new URLSearchParams({ page:String(page), page_size:String(pageSize), sort_by:sortBy, sort_order:timeSort });
-    if (debouncedQuery.trim()) qs.set("q", debouncedQuery.trim());
+    if (query.trim()) qs.set("q", query.trim());
     if (status) qs.set("status", status);
     if (plan) qs.set("plan_type", plan);
     if (trialEligibility) qs.set("trial_eligibility", trialEligibility);
@@ -3871,7 +3656,8 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
     if (paymentMethods.length) qs.set("payment_methods", paymentMethods.join(","));
     if (paymentProbeFilter) qs.set("payment_probe_status", paymentProbeFilter);
     if (group) qs.set("group_id", group);
-    const res = await apiFetch(`/sunny/sessions?${qs.toString()}`);
+    const res = await getList(`/sunny/sessions?${qs.toString()}`);
+    if (!res) return;
     setItems(res.items||[]);
     setTotal(Number(res.total || 0));
     setAvailablePaymentMethods(Array.isArray(res.payment_method_options) ? res.payment_method_options.map(String) : []);
@@ -3890,7 +3676,7 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
     setSelectingAll(true);
     try {
       const qs=new URLSearchParams({sort_by:sortBy,sort_order:timeSort});
-      if(debouncedQuery.trim()) qs.set("q",debouncedQuery.trim());
+      if(query.trim()) qs.set("q",query.trim());
       if(status) qs.set("status",status);
       if(plan) qs.set("plan_type",plan);
       if(trialEligibility) qs.set("trial_eligibility",trialEligibility);
@@ -3907,13 +3693,13 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
     } catch(e:any) { notify("fail",e.message||String(e)); }
     finally { setSelectingAll(false); }
   };
-  useEffect(()=>{void load()},[sortBy, timeSort, page, pageSize, debouncedQuery, status, loginSecretFilter, rebindEmailFilter, plan, trialEligibility, trialCountryFilters, paymentMethods, paymentProbeFilter, group]);
-  useEffect(()=>{setPage(1)},[sortBy, timeSort, pageSize, query, status, loginSecretFilter, rebindEmailFilter, plan, trialEligibility, trialCountryFilters, paymentMethods, paymentProbeFilter, group]);
+  const viewKey = useListView(page, setPage, [sortBy, timeSort, pageSize, query, status, loginSecretFilter, rebindEmailFilter, plan, trialEligibility, trialCountryFilters, paymentMethods, paymentProbeFilter, group], load, notify);
   useEffect(()=>{if(sortBy==="rebind_email")setSortBy("last_health_checked_at")},[sortBy,setSortBy]);
   useEffect(()=>{apiFetch("/sunny/mailbox-groups").then((res)=>setGroups(sortMailboxGroups(res.items||[]))).catch(()=>setGroups([]));},[]);
   useEffect(()=>{const pages=pageCount(total,pageSize); if(page>pages) setPage(pages);},[total,pageSize,page]);
   const exportFormat = ["at", "ls", "sk", "sub"].includes(fmt) ? fmt : "at";
-  const allChecked = items.length > 0 && items.every((x)=>selected.includes(x.id));
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const allChecked = items.length > 0 && items.every((x)=>selectedIds.has(x.id));
   const paymentMethodOptions=Array.from(new Set([...availablePaymentMethods,...paymentMethods,...items.flatMap((item)=>Array.isArray(item.payment_methods)?item.payment_methods:[])])).map(String);
   async function exp(ids?: number[], format = exportFormat){
     const sessionIds = ids?.length ? ids : selected;
@@ -4260,40 +4046,50 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
       await load();
     } catch(e:any) { notify("fail",e.message||String(e)); }
   }
-  return <Card className="sr-session-panel relative rounded-[30px] p-5" aria-busy={listLoading}>
-    <ListLoadingOverlay loading={listLoading} label={t.loadingData}/>
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+  return <Card className="sr-session-panel relative" aria-busy={listLoading}>
+    <div className="sr-session-heading mb-4 flex flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-2"><h2 className="text-xl font-bold">{t.session}</h2><button type="button" className="sr-icon-command" title={t.maintenanceSettings} onClick={()=>setMaintenanceOpen(true)}><Settings2 className="h-4 w-4"/></button></div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="sr-session-exports flex flex-wrap items-center gap-2">
+        <button type="button" className="sr-log-toggle" title={t === zh ? "账户管理日志" : "Account logs"} aria-label={t === zh ? "账户管理日志" : "Account logs"} aria-expanded={accountLogOpen} onClick={()=>setAccountLogOpen(v=>!v)}><ScrollText size={16}/><span>{t === zh ? "日志" : "Logs"}</span></button>
         <SelectBox className="sr-select-like" value={exportFormat} onChange={(v)=>setFmt(String(v))} options={[{value:"at",label:t.exportAT},{value:"ls",label:t.exportLS},{value:"sk",label:t.exportSK},{value:"sub",label:t.exportSUB}]} />
         <Button className="rounded-full" onClick={()=>exp()}><Download className="mr-2 h-4 w-4"/>{t.export}</Button>
       </div>
     </div>
-    <div className="sr-toolbar sr-toolbar-compact mb-4 flex flex-wrap items-center gap-2 rounded-[18px] p-3">
-      <div className="sr-search-control relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><input className="sr-search" value={query} onChange={(e)=>setQuery(e.target.value)} placeholder={t.searchAccount} /></div>
-      <SelectBox searchable searchPlaceholder={t.groupSearch} noResultsLabel={t.groupNoResults} className="sr-select-like" value={group} onChange={(v)=>setGroup(String(v))} options={[{value:"",label:t.allGroups,searchText:t.allGroups}, ...mailboxGroupOptions(t,groups).map((item)=>({...item,value:String(item.value)}))]} />
-      <SelectBox className="sr-select-like" value={status} onChange={(v)=>setStatus(String(v))} options={[{value:"",label:t.allStatus}, ...SESSION_STATUS_OPTIONS.map((s)=>({value:s,label:t.statusLabels[s as keyof typeof t.statusLabels] || s}))]} />
-      <SelectBox className="sr-select-like" value={plan} onChange={(v)=>setPlan(String(v))} options={[{value:"",label:t.planType}, ...SESSION_PLAN_OPTIONS.map((p)=>({value:p,label:formatPlanType(p)}))]} />
-      <SelectBox className="sr-select-like" value={trialEligibility} onChange={(v)=>setTrialEligibility(String(v))} options={[{value:"",label:t.allTrialEligibility},{value:"eligible",label:t.trialEligible},{value:"ineligible",label:t.trialIneligible},{value:"unknown",label:t.trialUnknown}]} />
-      <SelectionSummary t={t} count={selected.length} total={total} selectingAll={selectingAll} onSelectAll={selectAllFiltered} onClear={()=>setSelected([])}/>
-      <div className="sr-batch-progress-slot" aria-live="polite">
-        {batchProgressItems.map(([label, value], index)=><BatchTaskProgress key={index} t={t} label={label} value={value}/>)}
+    <div className="sr-toolbar sr-session-toolbar mb-4">
+      <div className="sr-session-filters">
+        <div className="sr-search-refresh">
+          <div className="sr-search-control relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><ListSearchInput className="sr-search" value={query} onCommit={value=>{setQuery(value);setPage(1)}} placeholder={t.searchAccount} /></div>
+          <button className="sr-text-btn sr-action-refresh" disabled={healthBusy} onClick={refreshSessionList}><RefreshCw className="h-4 w-4"/>{t.refresh}</button>
+        </div>
+        <SelectBox searchable searchPlaceholder={t.groupSearch} noResultsLabel={t.groupNoResults} className="sr-select-like" value={group} onChange={(v)=>setGroup(String(v))} options={[{value:"",label:t.allGroups,searchText:t.allGroups}, ...mailboxGroupOptions(t,groups).map((item)=>({...item,value:String(item.value)}))]} />
+        <SelectBox className="sr-select-like" value={status} onChange={(v)=>setStatus(String(v))} options={[{value:"",label:t.allStatus}, ...SESSION_STATUS_OPTIONS.map((s)=>({value:s,label:t.statusLabels[s as keyof typeof t.statusLabels] || s}))]} />
+        <SelectBox className="sr-select-like" value={plan} onChange={(v)=>setPlan(String(v))} options={[{value:"",label:t.planType}, ...SESSION_PLAN_OPTIONS.map((p)=>({value:p,label:formatPlanType(p)}))]} />
+        <SelectBox className="sr-select-like" value={trialEligibility} onChange={(v)=>setTrialEligibility(String(v))} options={[{value:"",label:t.allTrialEligibility},{value:"eligible",label:t.trialEligible},{value:"ineligible",label:t.trialIneligible},{value:"unknown",label:t.trialUnknown}]} />
       </div>
-      <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
+      <div className="sr-session-commands">
+        <SelectionSummary t={t} count={selected.length} total={total} selectingAll={selectingAll} onSelectAll={selectAllFiltered} onClear={()=>setSelected([])}/>
+        <div className="sr-batch-progress-slot" aria-live="polite">
+          {batchProgressItems.map(([label, value], index)=><BatchTaskProgress key={index} t={t} label={label} value={value}/>)}
+        </div>
         {activeRenewalTasks.length > 0 && <button className={cn("sr-text-btn sr-action-danger",stoppingRenewal&&"is-running")} aria-busy={stoppingRenewal} disabled={stoppingRenewal} title={t.stopRenewalTip} onClick={()=>void stopRenewalTasks()}>{stoppingRenewal ? <Loader2 className="h-4 w-4 animate-spin"/> : <X className="h-4 w-4"/>}{stoppingRenewal ? t.stoppingRenewal : t.stopRenewal}</button>}
-        <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchRebindBusy&&"is-running")} aria-busy={batchRebindBusy} disabled={batchRebindBusy || selected.length===0} title="将选中账户换绑为自建域名邮箱" onClick={()=>void rebindAccounts(selected)}>{batchRebindBusy?<Loader2 className="h-4 w-4 animate-spin"/>:<RotateCw className="h-4 w-4"/>}{batchRebindBusy?"换绑中":"换绑"}</button></div>
-        <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchSub2Busy&&"is-running")} aria-busy={batchSub2Busy} disabled={batchSub2Busy || selected.length===0} title={selected.length===0?t.sub2NoSelection:t.importSub2API} onClick={()=>void importSub2API(selected)}>{batchSub2Busy?<Loader2 className="h-4 w-4 animate-spin"/>:<Upload className="h-4 w-4"/>}{batchSub2Busy?t.importingSub2API:"反代"}</button></div>
-        <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchTrialBusy&&"is-running")} aria-busy={batchTrialBusy} disabled={batchTrialBusy || selected.length === 0} title={selected.length === 0 ? t.trialNoSelection : t.trialCheck} onClick={()=>void openTrialCountryDialog(selected)}>{batchTrialBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <Sparkles className="h-4 w-4"/>}{batchTrialBusy ? t.trialChecking : t.trialCheck}</button></div>
-        <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchPaymentProbeBusy&&"is-running")} aria-busy={batchPaymentProbeBusy} disabled={batchPaymentProbeBusy || selected.length === 0} title={selected.length === 0 ? t.paymentProbeNoSelection : t.paymentProbe} onClick={()=>void openPaymentProbeDialog(selected)}>{batchPaymentProbeBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <CreditCard className="h-4 w-4"/>}{batchPaymentProbeBusy ? t.paymentProbing : t.paymentProbe}</button></div>
-        <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchLoginSecretBusy&&"is-running")} aria-busy={batchLoginSecretBusy} disabled={batchLoginSecretBusy || selected.length === 0} title={selected.length === 0 ? t.addLoginSecretNoSelection : t.addLoginSecret} onClick={()=>addLoginSecrets(selected)}>{batchLoginSecretBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <KeyRound className="h-4 w-4"/>}{batchLoginSecretBusy ? t.addingLoginSecret : t.addLoginSecret}</button></div>
-        <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchATCheckBusy&&"is-running")} aria-busy={batchATCheckBusy} disabled={batchATCheckBusy || selected.length === 0 || selected.some((id)=>atCheckingSessionIds.includes(id)||refreshingSessionIds.includes(id))} title={selected.length === 0 ? t.refreshATNoSelection : t.refreshAT} onClick={()=>refreshAccessTokens(selected)}>{batchATCheckBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}{batchATCheckBusy ? t.refreshingAT : t.refreshAT}</button></div>
-        <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-health",batchHealthBusy&&"is-running")} aria-busy={batchHealthBusy} disabled={healthBusy || selected.length === 0} title={selected.length === 0 ? t.healthNoSelection : t.healthCheck} onClick={()=>runHealthCheck(selected)}>{batchHealthBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <Activity className="h-4 w-4"/>}{batchHealthBusy ? t.healthChecking : t.healthCheck}</button></div>
-        <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-health",batchSubscriptionBusy&&"is-running")} aria-busy={batchSubscriptionBusy} disabled={subscriptionCheckingSessionIds.length > 0 || selected.length === 0} title={selected.length === 0 ? t.subscriptionNoSelection : t.subscriptionCheck} onClick={()=>runSubscriptionCheck(selected)}>{batchSubscriptionBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <Crown className="h-4 w-4"/>}{batchSubscriptionBusy ? t.subscriptionChecking : t.subscriptionCheck}</button></div>
-        <button className="sr-text-btn sr-action-refresh" disabled={healthBusy} onClick={refreshSessionList}><RefreshCw className="h-4 w-4"/>{t.refresh}</button>
+        <button type="button" className="sr-btn sr-batch-toggle" aria-expanded={batchExpanded} aria-controls={batchControlsId} onClick={()=>setBatchExpanded(v=>!v)}>
+          {t === zh ? "批量操作" : "Batch actions"}<ChevronDown className={cn("h-4 w-4",batchExpanded&&"rotate-180")}/>
+        </button>
+        <div id={batchControlsId} className="sr-batch-actions" data-expanded={batchExpanded}>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchRebindBusy&&"is-running")} aria-busy={batchRebindBusy} disabled={batchRebindBusy || selected.length===0} title="将选中账户换绑为自建域名邮箱" onClick={()=>void rebindAccounts(selected)}>{batchRebindBusy?<Loader2 className="h-4 w-4 animate-spin"/>:<RotateCw className="h-4 w-4"/>}{batchRebindBusy?"换绑中":"换绑"}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchSub2Busy&&"is-running")} aria-busy={batchSub2Busy} disabled={batchSub2Busy || selected.length===0} title={selected.length===0?t.sub2NoSelection:t.importSub2API} onClick={()=>void importSub2API(selected)}>{batchSub2Busy?<Loader2 className="h-4 w-4 animate-spin"/>:<Upload className="h-4 w-4"/>}{batchSub2Busy?t.importingSub2API:"反代"}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchTrialBusy&&"is-running")} aria-busy={batchTrialBusy} disabled={batchTrialBusy || selected.length === 0} title={selected.length === 0 ? t.trialNoSelection : t.trialCheck} onClick={()=>void openTrialCountryDialog(selected)}>{batchTrialBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <Sparkles className="h-4 w-4"/>}{batchTrialBusy ? t.trialChecking : t.trialCheck}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchPaymentProbeBusy&&"is-running")} aria-busy={batchPaymentProbeBusy} disabled={batchPaymentProbeBusy || selected.length === 0} title={selected.length === 0 ? t.paymentProbeNoSelection : t.paymentProbe} onClick={()=>void openPaymentProbeDialog(selected)}>{batchPaymentProbeBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <CreditCard className="h-4 w-4"/>}{batchPaymentProbeBusy ? t.paymentProbing : t.paymentProbe}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchLoginSecretBusy&&"is-running")} aria-busy={batchLoginSecretBusy} disabled={batchLoginSecretBusy || selected.length === 0} title={selected.length === 0 ? t.addLoginSecretNoSelection : t.addLoginSecret} onClick={()=>addLoginSecrets(selected)}>{batchLoginSecretBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <KeyRound className="h-4 w-4"/>}{batchLoginSecretBusy ? t.addingLoginSecret : t.addLoginSecret}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchATCheckBusy&&"is-running")} aria-busy={batchATCheckBusy} disabled={batchATCheckBusy || selected.length === 0 || selected.some((id)=>atCheckingSessionIds.includes(id)||refreshingSessionIds.includes(id))} title={selected.length === 0 ? t.refreshATNoSelection : t.refreshAT} onClick={()=>refreshAccessTokens(selected)}>{batchATCheckBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}{batchATCheckBusy ? t.refreshingAT : t.refreshAT}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-health",batchHealthBusy&&"is-running")} aria-busy={batchHealthBusy} disabled={healthBusy || selected.length === 0} title={selected.length === 0 ? t.healthNoSelection : t.healthCheck} onClick={()=>runHealthCheck(selected)}>{batchHealthBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <Activity className="h-4 w-4"/>}{batchHealthBusy ? t.healthChecking : t.healthCheck}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-health",batchSubscriptionBusy&&"is-running")} aria-busy={batchSubscriptionBusy} disabled={subscriptionCheckingSessionIds.length > 0 || selected.length === 0} title={selected.length === 0 ? t.subscriptionNoSelection : t.subscriptionCheck} onClick={()=>runSubscriptionCheck(selected)}>{batchSubscriptionBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <Crown className="h-4 w-4"/>}{batchSubscriptionBusy ? t.subscriptionChecking : t.subscriptionCheck}</button></div>
+        </div>
       </div>
     </div>
-    <div className="sr-table-scroll">
-      <ResizableDataTable tableKey="sessions-v2" columns={DATA_TABLE_COLUMNS.sessions} className="sr-session-table" headers={[<input type="checkbox" checked={allChecked} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected, ...items.map((x)=>x.id)])) : selected.filter((id)=>!items.some((x)=>x.id===id)))}/>,t.email,<RebindEmailFilterHeader t={t} value={rebindEmailFilter} onToggle={()=>setRebindEmailFilter((old)=>old===""?"present":old==="present"?"missing":"")}/>,t.groupFilter,t.status,t.planType,<LoginSecretFilterHeader t={t} value={loginSecretFilter} onToggle={()=>setLoginSecretFilter((old)=>old===""?"present":old==="present"?"missing":"")}/>,"SK","AT","RT",<TrialCountryFilterHeader t={t} value={trialCountryFilters} options={availableTrialCountries} onChange={setTrialCountryFilters}/>,<PaymentMethodFilterHeader t={t} value={paymentMethods} status={paymentProbeFilter} options={paymentMethodOptions} onChange={setPaymentMethods} onStatusChange={setPaymentProbeFilter}/>,<SortTimeHeader label={t.atExpiresAt} order={sortBy==="access_token_expires_at"?timeSort:"desc"} onToggle={()=>toggleTimeSort("access_token_expires_at")}/>,<SortTimeHeader label={t.lastHealthCheckedAt} order={sortBy==="last_health_checked_at"?timeSort:"desc"} onToggle={()=>toggleTimeSort("last_health_checked_at")}/>,t.operation]}>
+    <div className="relative">
+      <ListLoadingOverlay loading={listLoading} label={t.loadingData}/>
+      <ResizableDataTable label={t.session} tableKey="sessions-v2" viewKey={viewKey} actions="compact" pinIdentity columns={DATA_TABLE_COLUMNS.sessions} className="sr-session-table" headers={[<PageCheckbox checked={allChecked} disabled={!items.length} mixed={items.some(row=>selectedIds.has(row.id))} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected, ...items.map((x)=>x.id)])) : selected.filter((id)=>!items.some((x)=>x.id===id)))}/>,t.email,<RebindEmailFilterHeader t={t} value={rebindEmailFilter} onToggle={()=>setRebindEmailFilter((old)=>old===""?"present":old==="present"?"missing":"")}/>,t.groupFilter,t.status,t.planType,<LoginSecretFilterHeader t={t} value={loginSecretFilter} onToggle={()=>setLoginSecretFilter((old)=>old===""?"present":old==="present"?"missing":"")}/>,"SK","AT","RT",<TrialCountryFilterHeader t={t} value={trialCountryFilters} options={availableTrialCountries} onChange={setTrialCountryFilters}/>,<PaymentMethodFilterHeader t={t} value={paymentMethods} status={paymentProbeFilter} options={paymentMethodOptions} onChange={setPaymentMethods} onStatusChange={setPaymentProbeFilter}/>,<SortTimeHeader label={t.atExpiresAt} order={sortBy==="access_token_expires_at"?timeSort:"desc"} onToggle={()=>toggleTimeSort("access_token_expires_at")}/>,<SortTimeHeader label={t.lastHealthCheckedAt} order={sortBy==="last_health_checked_at"?timeSort:"desc"} onToggle={()=>toggleTimeSort("last_health_checked_at")}/>,t.operation]}>
         <tbody>{items.length ? items.map((s)=>{
           const refreshing=refreshingSessionIds.includes(s.id);
           const checkingAT=atCheckingSessionIds.includes(s.id);
@@ -4312,7 +4108,20 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
           const sub2ImportView=sub2ImportViewForSession(persistentTasks,s);
           const renewalView=renewalViewForSession(persistentTasks,s);
           return <Fragment key={s.id}>
-            <tr><td><input type="checkbox" checked={selected.includes(s.id)} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,s.id])) : selected.filter((id)=>id!==s.id))}/></td><td title={s.email}>{s.email}</td><td title={s.rebind_email || "-"}>{s.rebind_email || "-"}</td><td title={s.group_name || "-"}>{s.group_name || "-"}</td><td><StatusBadge t={t} status={s.status || "已注册"} /></td><td><PlanTypeBadge value={s.plan_type} /></td><td>{s.has_login_secret ? <button className="sr-session-field-button" disabled={lsLoading} onClick={()=>void copySessionField(s,"login_secret")}>{lsLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "LS"}</button> : "-"}</td><td>{s.has_secret_key ? <button className="sr-session-field-button" disabled={skLoading} onClick={()=>void copySessionField(s,"secret_key")}>{skLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "SK"}</button> : "-"}</td><td>{s.has_access_token ? <button className="sr-session-field-button" disabled={atLoading} onClick={()=>void copySessionField(s,"access_token")}>{atLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "AT"}</button> : "-"}</td><td>{s.has_refresh_token ? <button className="sr-session-field-button" disabled={rtLoading} onClick={()=>void copySessionField(s,"refresh_token")}>{rtLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "RT"}</button> : <button className="sr-session-field-button text-slate-400" disabled={acquiringRT} title={t.acquiringRT} onClick={()=>void acquireRefreshToken(s)}>{acquiringRT ? <Loader2 className="h-4 w-4 animate-spin"/> : t.acquireRT}</button>}</td><td><TrialEligibilityBadge t={t} row={s}/></td><td><PaymentMethodsBadge row={s}/></td><td>{s.access_token_status === "renewal_failed" ? <FailureState label={t.atRenewalFailed} detail={s.access_token_error} onOpen={setFailureDetail}/> : s.access_token_status === "invalid" ? <FailureState label={t.atInvalidOrExpired} detail={s.access_token_error} onOpen={setFailureDetail}/> : s.access_token_status === "probe_blocked" ? <FailureState label={t.atProbeBlocked} detail={s.access_token_error} onOpen={setFailureDetail}/> : s.access_token_status === "probe_failed" ? <FailureState label={t.atProbeFailed} detail={s.access_token_error} onOpen={setFailureDetail}/> : formatDateTime(s.access_token_expires_at)}</td><td>{s.health_check_status === "failed" ? <FailureState label={t.accountHealthCheckFailed} detail={s.health_check_error} onOpen={setFailureDetail}/> : formatDateTime(s.last_health_checked_at)}</td><td><div className="sr-session-actions flex flex-wrap gap-1"><button className="sr-link" onClick={()=>void openSessionMail(s)}>{t.queryMail}</button><button className="sr-link" onClick={()=>setEditing(s)}>{t.edit}</button><button className="sr-link inline-flex items-center gap-1" disabled={rebinding} onClick={()=>void rebindAccounts([s.id],s)}>{rebinding?<Loader2 className="h-4 w-4 animate-spin"/>:<RotateCw className="h-4 w-4"/>}{rebinding?"换绑中":"换绑"}</button><button className="sr-link" onClick={()=>exp([s.id],"sub")}>{t.export}</button><ConfirmBubble message={t.confirmDeleteMailbox} detail={s.email} onConfirm={()=>del(s)}><button className="sr-link text-red-500">{t.delete}</button></ConfirmBubble><button className="sr-link inline-flex items-center gap-1" disabled={importingSub2} onClick={()=>void importSub2API([s.id],s)}>{importingSub2?<Loader2 className="h-4 w-4 animate-spin"/>:<Upload className="h-4 w-4"/>}{importingSub2?t.importingSub2API:"反代"}</button><button className="sr-link inline-flex items-center gap-1" disabled={!trialCheckable(s) || checkingTrial} title={!trialCheckable(s) ? t.trialUnavailable : t.trialCheck} onClick={()=>runTrialCheck([s.id],s)}>{checkingTrial ? <Loader2 className="h-4 w-4 animate-spin"/> : <Sparkles className="h-4 w-4"/>}{checkingTrial ? t.trialChecking : t.trialCheck}</button><button className="sr-link inline-flex items-center gap-1" disabled={!s.has_access_token || probingPayment} title={!s.has_access_token?t.paymentProbeUnavailable:t.paymentProbe} onClick={()=>void openPaymentProbeDialog([s.id],s)}>{probingPayment?<Loader2 className="h-4 w-4 animate-spin"/>:<CreditCard className="h-4 w-4"/>}{probingPayment?t.paymentProbing:t.paymentProbe}</button><button className="sr-link inline-flex items-center gap-1" disabled={addingLoginSecretSessionIds.includes(Number(s.id))} title={t.addLoginSecret} onClick={()=>addLoginSecrets([s.id],s)}>{addingLoginSecretSessionIds.includes(Number(s.id))?<Loader2 className="h-4 w-4 animate-spin"/>:<KeyRound className="h-4 w-4"/>}{addingLoginSecretSessionIds.includes(Number(s.id))?t.addingLoginSecret:t.addLoginSecret}</button><button className="sr-link inline-flex items-center gap-1" disabled={refreshing || checkingAT} onClick={()=>refreshAccessTokens([s.id],s)}>{refreshing || checkingAT ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}{t.updateAT}</button><button className="sr-link inline-flex items-center gap-1" disabled={checkingHealth} onClick={()=>runHealthCheck([s.id],s)}>{checkingHealth ? <Loader2 className="inline h-4 w-4 animate-spin"/> : <Activity className="inline h-4 w-4"/>}{checkingHealth ? t.healthChecking : t.healthCheck}</button><button className="sr-link" disabled={subscriptionCheckingSessionIds.length > 0} onClick={()=>runSubscriptionCheck([s.id],s)}>{checkingSubscription ? <Loader2 className="inline h-4 w-4 animate-spin"/> : <Crown className="inline h-4 w-4"/>}{checkingSubscription ? t.subscriptionChecking : t.subscriptionCheck}</button></div></td></tr>
+            <tr><td><input type="checkbox" aria-label={s.email} checked={selectedIds.has(s.id)} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,s.id])) : selected.filter((id)=>id!==s.id))}/></td><td title={s.email}>{s.email}</td><td title={s.rebind_email || "-"}>{s.rebind_email || "-"}</td><td title={s.group_name || "-"}>{s.group_name || "-"}</td><td><StatusBadge t={t} status={s.status || "已注册"} /></td><td><PlanTypeBadge value={s.plan_type} /></td><td>{s.has_login_secret ? <button className="sr-session-field-button" disabled={lsLoading} onClick={()=>void copySessionField(s,"login_secret")}>{lsLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "LS"}</button> : "-"}</td><td>{s.has_secret_key ? <button className="sr-session-field-button" disabled={skLoading} onClick={()=>void copySessionField(s,"secret_key")}>{skLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "SK"}</button> : "-"}</td><td>{s.has_access_token ? <button className="sr-session-field-button" disabled={atLoading} onClick={()=>void copySessionField(s,"access_token")}>{atLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "AT"}</button> : "-"}</td><td>{s.has_refresh_token ? <button className="sr-session-field-button" disabled={rtLoading} onClick={()=>void copySessionField(s,"refresh_token")}>{rtLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "RT"}</button> : <button className="sr-session-field-button text-slate-400" disabled={acquiringRT} title={t.acquiringRT} onClick={()=>void acquireRefreshToken(s)}>{acquiringRT ? <Loader2 className="h-4 w-4 animate-spin"/> : t.acquireRT}</button>}</td><td><TrialEligibilityBadge t={t} row={s}/></td><td><PaymentMethodsBadge row={s}/></td><td>{s.access_token_status === "renewal_failed" ? <FailureState label={t.atRenewalFailed} detail={s.access_token_error} onOpen={setFailureDetail}/> : s.access_token_status === "invalid" ? <FailureState label={t.atInvalidOrExpired} detail={s.access_token_error} onOpen={setFailureDetail}/> : s.access_token_status === "probe_blocked" ? <FailureState label={t.atProbeBlocked} detail={s.access_token_error} onOpen={setFailureDetail}/> : s.access_token_status === "probe_failed" ? <FailureState label={t.atProbeFailed} detail={s.access_token_error} onOpen={setFailureDetail}/> : formatDateTime(s.access_token_expires_at)}</td><td>{s.health_check_status === "failed" ? <FailureState label={t.accountHealthCheckFailed} detail={s.health_check_error} onOpen={setFailureDetail}/> : formatDateTime(s.last_health_checked_at)}</td><td><RowActions label={s.email} busy={refreshing || checkingAT || checkingHealth || checkingSubscription || checkingTrial || probingPayment || importingSub2 || rebinding || addingLoginSecretSessionIds.includes(Number(s.id))}>
+                <button className="sr-link" onClick={()=>void openSessionMail(s)}>{t.queryMail}</button>
+                <button className="sr-link" onClick={()=>setEditing(s)}>{t.edit}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={rebinding} onClick={()=>void rebindAccounts([s.id],s)}>{rebinding?<Loader2 className="h-4 w-4 animate-spin"/>:<RotateCw className="h-4 w-4"/>}{rebinding?"换绑中":"换绑"}</button>
+                <button className="sr-link" onClick={()=>exp([s.id],"sub")}><Download size={16} aria-hidden="true"/>{t.export}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={importingSub2} onClick={()=>void importSub2API([s.id],s)}>{importingSub2?<Loader2 className="h-4 w-4 animate-spin"/>:<Upload className="h-4 w-4"/>}{importingSub2?t.importingSub2API:"反代"}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={!trialCheckable(s) || checkingTrial} title={!trialCheckable(s) ? t.trialUnavailable : t.trialCheck} onClick={()=>runTrialCheck([s.id],s)}>{checkingTrial ? <Loader2 className="h-4 w-4 animate-spin"/> : <Sparkles className="h-4 w-4"/>}{checkingTrial ? t.trialChecking : t.trialCheck}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={!s.has_access_token || probingPayment} title={!s.has_access_token?t.paymentProbeUnavailable:t.paymentProbe} onClick={()=>void openPaymentProbeDialog([s.id],s)}>{probingPayment?<Loader2 className="h-4 w-4 animate-spin"/>:<CreditCard className="h-4 w-4"/>}{probingPayment?t.paymentProbing:t.paymentProbe}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={addingLoginSecretSessionIds.includes(Number(s.id))} title={t.addLoginSecret} onClick={()=>addLoginSecrets([s.id],s)}>{addingLoginSecretSessionIds.includes(Number(s.id))?<Loader2 className="h-4 w-4 animate-spin"/>:<KeyRound className="h-4 w-4"/>}{addingLoginSecretSessionIds.includes(Number(s.id))?t.addingLoginSecret:t.addLoginSecret}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={refreshing || checkingAT} onClick={()=>refreshAccessTokens([s.id],s)}>{refreshing || checkingAT ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}{t.updateAT}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={checkingHealth} onClick={()=>runHealthCheck([s.id],s)}>{checkingHealth ? <Loader2 className="inline h-4 w-4 animate-spin"/> : <Activity className="inline h-4 w-4"/>}{checkingHealth ? t.healthChecking : t.healthCheck}</button>
+                <button className="sr-link" disabled={subscriptionCheckingSessionIds.length > 0} onClick={()=>runSubscriptionCheck([s.id],s)}>{checkingSubscription ? <Loader2 className="inline h-4 w-4 animate-spin"/> : <Crown className="inline h-4 w-4"/>}{checkingSubscription ? t.subscriptionChecking : t.subscriptionCheck}</button>
+                <ConfirmBubble message={t.confirmDeleteMailbox} detail={s.email} onConfirm={()=>del(s)}><button className="sr-link text-red-500"><Trash2 size={16} aria-hidden="true"/>{t.delete}</button></ConfirmBubble>
+              </RowActions></td></tr>
             {loginSecretView && <SessionInlineProgressRow view={loginSecretView} label={t.progressSteps?.[loginSecretView.progress.checkpoint] || loginSecretView.progress.checkpoint} closeTitle={t.closeLoginSecretProgress}/>}
             {sub2ImportView && <SessionInlineProgressRow view={sub2ImportView} label={t.progressSteps?.[sub2ImportView.progress.checkpoint] || sub2ImportView.progress.checkpoint} closeTitle={t.closeRenewalProgress}/>}
             {renewalView && <SessionInlineProgressRow view={renewalView} label={renewalStepLabel(t,renewalView.progress.checkpoint)} closeTitle={t.closeRenewalProgress}/>}
@@ -4393,33 +4202,26 @@ const ACCOUNT_LOG_LABELS: Record<AccountLogKind, string> = {
 };
 
 function AccountLogFloat({ t, open, kind, logs, canCancel, cancelling, onCancel, onToggle, onKindChange, onClear }: { t: typeof zh; open: boolean; kind: AccountLogKind; logs: AccountOperationLog[]; canCancel: boolean; cancelling: boolean; onCancel: () => void; onToggle: () => void; onKindChange: (kind: AccountLogKind) => void; onClear: () => void }) {
-  const [size, setSize] = useState({ width: 760, height: 560 });
+  const { size, resizeProps } = useLogSize({ width: 760, height: 560 }, { width: 360, height: 300 }, { width: 1200, height: 760 }, "sunnyregister.account-log.size");
   const processLogs = logs.filter((item) => item.phase === "process");
   const resultLogs = logs.filter((item) => item.phase === "result");
   const scrollProcess = useRef<HTMLDivElement | null>(null);
   const scrollResult = useRef<HTMLDivElement | null>(null);
   useEffect(() => { if (open) { if (scrollProcess.current) scrollProcess.current.scrollTop = scrollProcess.current.scrollHeight; if (scrollResult.current) scrollResult.current.scrollTop = scrollResult.current.scrollHeight; } }, [open, logs.length]);
-  function beginResize(event: ReactPointerEvent<HTMLButtonElement>) {
-    event.preventDefault();
-    const startX = event.clientX, startY = event.clientY, start = size;
-    const move = (current: PointerEvent) => setSize({ width: Math.max(360, Math.min(1200, start.width + startX - current.clientX)), height: Math.max(300, Math.min(760, start.height + startY - current.clientY)) });
-    const stop = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", stop); };
-    window.addEventListener("pointermove", move); window.addEventListener("pointerup", stop, { once: true });
-  }
   const renderLog = (item: AccountOperationLog, index: number) => {
     const message = String(item.message || "");
     const emailSuffix = item.email ? ` [${item.email}]` : "";
     const displayMessage = emailSuffix && message.endsWith(emailSuffix) ? message.slice(0, -emailSuffix.length) : message;
     return <div key={item.id || index} className="grid grid-cols-[62px_8px_minmax(0,1fr)] gap-2"><span className="text-[var(--text-muted)]">{String(item.createdAt || "").slice(11, 19) || "--:--:--"}</span><span className={item.level === "error" ? "text-red-400" : item.level === "warning" ? "text-amber-400" : "text-emerald-400"}>●</span><span className="break-words"><span className="text-[var(--text-muted)]">{item.email ? `[${item.email}] ` : ""}</span>{displayMessage}</span></div>;
   };
-  return <PagePortal><div className="sr-account-log-float fixed right-5 z-[500] flex flex-col items-end gap-2">
-    {open && <div className="relative flex max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-card)] shadow-2xl" style={{ width: size.width, height: size.height }}>
+  if (!open) return null;
+  return <PagePortal><div className="sr-account-log-float">
+    <div className="relative flex max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-card)] shadow-2xl" style={{ width: size.width, height: size.height }}>
       <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2.5"><div className="flex min-w-0 items-center gap-2"><ScrollText className="h-4 w-4 shrink-0 text-[var(--accent)]"/><span className="text-sm font-bold">账户管理日志</span><span className="truncate text-[11px] text-[var(--text-muted)]">{ACCOUNT_LOG_LABELS[kind]}</span></div><div className="flex items-center gap-1">{canCancel && <button className="round-tool h-7 w-7" title={cancelling ? t.terminatingTask : t.terminateTask} aria-label={cancelling ? t.terminatingTask : t.terminateTask} disabled={cancelling} onClick={onCancel}>{cancelling ? <Loader2 className="h-3.5 w-3.5 animate-spin"/> : <X className="h-3.5 w-3.5"/>}</button>}<button className="round-tool h-7 w-7" title="清除当前日志" onClick={onClear}><Trash2 className="h-3.5 w-3.5"/></button><button className="round-tool h-7 w-7" title="隐藏日志" onClick={onToggle}><ChevronDown className="h-3.5 w-3.5"/></button></div></div>
       <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--bg-main)] p-2">{ACCOUNT_LOG_KINDS.map((value) => <button key={value} type="button" className={cn("whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold", value === kind ? "bg-[var(--accent)] text-white" : "text-[var(--text-muted)] hover:bg-[var(--bg-card)]")} onClick={() => onKindChange(value)}>{ACCOUNT_LOG_LABELS[value]}</button>)}</div>
       <div className="grid min-h-0 flex-1 grid-rows-[1fr_0.72fr] divide-y divide-[var(--border)]"><section className="flex min-h-0 flex-col"><div className="flex items-center justify-between px-3 py-1.5 text-[11px] font-bold text-[var(--text-muted)]"><span>过程日志</span><span>{processLogs.length}</span></div><div ref={scrollProcess} className="min-h-0 flex-1 overflow-y-auto bg-[var(--bg-main)] px-3 pb-3 font-mono text-[11px] leading-5 text-[var(--text-secondary)]">{processLogs.length ? processLogs.map(renderLog) : <div className="flex h-full items-center justify-center text-[var(--text-muted)]">暂无过程日志</div>}</div></section><section className="flex min-h-0 flex-col"><div className="flex items-center justify-between px-3 py-1.5 text-[11px] font-bold text-[var(--text-muted)]"><span>结果日志</span><span>{resultLogs.length}</span></div><div ref={scrollResult} className="min-h-0 flex-1 overflow-y-auto bg-[var(--bg-main)] px-3 pb-3 font-mono text-[11px] leading-5 text-[var(--text-secondary)]">{resultLogs.length ? resultLogs.map(renderLog) : <div className="flex h-full items-center justify-center text-[var(--text-muted)]">暂无结果日志</div>}</div></section></div>
-      <button type="button" aria-label="调整日志窗口大小" title="拖动调整日志窗口大小" className="absolute left-0 top-0 h-4 w-4 cursor-nwse-resize opacity-60 hover:opacity-100" onPointerDown={beginResize}><span className="absolute left-1 top-1 h-2 w-2 border-l-2 border-t-2 border-[var(--accent)]"/></button>
-    </div>}
-    <button className="inline-flex h-10 items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-shell)] px-3 text-sm font-semibold shadow-lg hover:border-[var(--accent)]" title={open ? "隐藏账户管理日志" : "显示账户管理日志"} onClick={onToggle}><ScrollText className="h-4 w-4 text-[var(--accent)]"/>日志{open ? <ChevronDown className="h-4 w-4"/> : <ChevronUp className="h-4 w-4"/>}</button>
+      <button type="button" aria-label="调整日志窗口大小" title="拖动或按方向键调整大小，双击或按 Home 复原" className="sr-log-resize absolute left-0 top-0 h-5 w-5 cursor-nwse-resize opacity-60 hover:opacity-100" {...resizeProps}><span className="absolute left-1 top-1 h-2 w-2 border-l-2 border-t-2 border-[var(--accent)]"/></button>
+    </div>
   </div></PagePortal>;
 }
 
@@ -4428,7 +4230,7 @@ function FailureState({label,detail,onOpen}:{label:string;detail:string;onOpen:(
 }
 
 function FailureDetailModal({t,value,onClose}:{t:typeof zh;value:{title:string;content:string};onClose:()=>void}) {
-  return <PagePortal><div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal max-w-2xl"><div className="sr-modal-head"><h3>{t.failureDetails} · {value.title}</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div><div className="sr-modal-body"><pre className="sr-failure-detail-content">{value.content}</pre></div><div className="sr-modal-foot"><Button variant="outline" onClick={onClose}>{t.close}</Button></div></div></div></PagePortal>;
+  return <PagePortal><div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal max-w-2xl"><div className="sr-modal-head"><h3>{t.failureDetails} · {value.title}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div><div className="sr-modal-body"><pre className="sr-failure-detail-content">{value.content}</pre></div><div className="sr-modal-foot"><Button variant="outline" onClick={onClose}>{t.close}</Button></div></div></div></PagePortal>;
 }
 
 function MaintenanceSettingsModal({t,notify,onClose}:{t:typeof zh;notify:(type:"ok"|"fail",text:string)=>void;onClose:()=>void}) {
@@ -4453,7 +4255,7 @@ function MaintenanceSettingsModal({t,notify,onClose}:{t:typeof zh;notify:(type:"
     ["add_ls_concurrency",labels.addLSConcurrency,6],
     ["subscription_concurrency",labels.subscriptionConcurrency,12],
   ] as const;
-  return <PagePortal><div className="sr-modal-mask"><div className="sr-modal sr-feature-config-modal relative"><ListLoadingOverlay loading={loading} label={t.loadingData}/><div className="sr-modal-head"><h3>{t.maintenanceSettings}</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div><div className="sr-modal-body space-y-4">{scheduleSection("health",t.healthSchedule,"health_concurrency",16)}{scheduleSection("at",t.atSchedule,"at_concurrency",6)}<section className="sr-maintenance-section"><strong>{labels.concurrencySettings}</strong><div className="sr-feature-concurrency-grid mt-4">{concurrencyFields.map(([key,label,maximum])=><div key={key}><Label>{label}</Label><Input type="number" min={1} max={maximum} value={form[key]||1} onChange={(e)=>setNumber(key,e.target.value)}/></div>)}</div></section></div><div className="sr-modal-foot"><button onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={loading} onClick={save}><Save className="mr-2 h-4 w-4"/>{t.saveSettings}</Button></div></div></div></PagePortal>;
+  return <PagePortal><div className="sr-modal-mask"><div className="sr-modal sr-feature-config-modal relative"><ListLoadingOverlay loading={loading} label={t.loadingData}/><div className="sr-modal-head"><h3>{t.maintenanceSettings}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div><div className="sr-modal-body space-y-4">{scheduleSection("health",t.healthSchedule,"health_concurrency",16)}{scheduleSection("at",t.atSchedule,"at_concurrency",6)}<section className="sr-maintenance-section"><strong>{labels.concurrencySettings}</strong><div className="sr-feature-concurrency-grid mt-4">{concurrencyFields.map(([key,label,maximum])=><div key={key}><Label>{label}</Label><Input type="number" min={1} max={maximum} value={form[key]||1} onChange={(e)=>setNumber(key,e.target.value)}/></div>)}</div></section></div><div className="sr-modal-foot"><button onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={loading} onClick={save}><Save className="mr-2 h-4 w-4"/>{t.saveSettings}</Button></div></div></div></PagePortal>;
 }
 
 function SessionEditModal({ t, item, groups, onClose, onSaved, notify }: { t: typeof zh; item: AnyObj; groups: AnyObj[]; onClose:()=>void; onSaved:()=>void; notify:(type:"ok"|"fail", text:string)=>void }) {
@@ -4487,7 +4289,7 @@ function SessionEditModal({ t, item, groups, onClose, onSaved, notify }: { t: ty
   }
   return <PagePortal><div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal relative">
     <ListLoadingOverlay loading={loading} label={t.loadingData}/>
-    <div className="sr-modal-head"><h3>{t.edit} Session</h3><button onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-head"><h3>{t === zh ? "编辑账户" : "Edit account"}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
     <div className="sr-modal-body space-y-4">
       <div className="grid gap-4 md:grid-cols-2">
         <div><Label>{t.email}</Label><Input type="email" value={form.email || ""} onChange={(e)=>setForm({...form,email:e.target.value})} /></div>

@@ -1,14 +1,5 @@
 /* Dark-only corrections for operational modules. The light theme is intentionally untouched. */
 
-.dark .audit-page .audit-table th,
-.dark .audit-page .audit-table th:last-child {
-  background: var(--bg-elevated);
-  border-bottom-color: var(--border);
-  color: var(--text-secondary);
-}
-.dark .audit-page .audit-table tbody tr:hover,
-.dark .audit-page .audit-table tbody tr:hover td:last-child { background: var(--bg-hover); }
-.dark .audit-page .audit-table td:last-child { background: var(--bg-elevated); }
 .dark .audit-page .audit-selection button,
 .dark .audit-page .audit-icon-action,
 .dark .audit-page .audit-view,
@@ -42,14 +33,6 @@
 
 .dark .checkout-manager > section { color: var(--text-primary); }
 .dark .checkout-manager .checkout-filter-toolbar { background: var(--bg-pane); }
-.dark .checkout-manager .checkout-account-table th,
-.dark .checkout-manager .checkout-account-table th.checkout-sticky {
-  color: var(--text-secondary);
-  background: var(--bg-elevated);
-  border-color: var(--border);
-}
-.dark .checkout-manager .checkout-account-table td.checkout-sticky { background: var(--bg-card); }
-.dark .checkout-manager .checkout-account-table tbody tr:hover > td.checkout-sticky { background: var(--bg-hover); }
 .dark .checkout-manager .checkout-manager-muted,
 .dark .checkout-manager .text-slate-400,
 .dark .checkout-manager .text-slate-500 { color: var(--text-muted) !important; }
@@ -66,10 +49,4 @@
 }
 .dark .checkout-manager [class*="bg-slate-100"][class*="animate-pulse"] {
   background: var(--bg-pane) !important;
-}
-
-@media (max-width: 767px) {
-  .dark .checkout-manager .checkout-account-table .checkout-sticky {
-    background: transparent;
-  }
 }

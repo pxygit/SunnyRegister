@@ -1,6 +1,6 @@
-import { cloneElement, isValidElement, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactElement, ReactNode } from 'react'
-import { createPortal } from 'react-dom'
+import { PagePortal } from '@/lib/page-cache'
 
 type ConfirmBubbleProps = {
   message: ReactNode
@@ -29,6 +29,13 @@ export function ConfirmBubble({
   const ref = useRef<HTMLSpanElement | null>(null)
   const bubbleRef = useRef<HTMLSpanElement | null>(null)
 
+  const titleId = useId()
+  const detailId = useId()
+  const dismiss = useCallback(() => {
+    setOpen(false)
+    ref.current?.querySelector<HTMLElement>('[aria-haspopup="dialog"]')?.focus({ preventScroll: true })
+  }, [])
+
   const updatePosition = useCallback(() => {
     const trigger = ref.current
     const bubble = bubbleRef.current
@@ -54,27 +61,46 @@ export function ConfirmBubble({
     if (open) updatePosition()
   }, [open, updatePosition])
 
+  const ready = open && position !== null
+  useLayoutEffect(() => {
+    if (ready) bubbleRef.current?.querySelector<HTMLButtonElement>('.confirm-bubble-cancel')?.focus({ preventScroll: true })
+  }, [ready])
+
   useEffect(() => {
     if (!open) return
-    const close = (event: MouseEvent) => {
+    const close = (event: Event) => {
       const target = event.target as Node
       if (!ref.current?.contains(target) && !bubbleRef.current?.contains(target)) setOpen(false)
     }
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault()
+        dismiss()
+      }
     }
-    const reposition = () => updatePosition()
-    document.addEventListener('mousedown', close)
+    let frame = 0
+    const reposition = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; updatePosition() })
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) setOpen(false)
+    })
+    if (ref.current) observer.observe(ref.current)
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('focusin', close)
     document.addEventListener('keydown', closeOnEscape)
     window.addEventListener('resize', reposition)
     window.addEventListener('scroll', reposition, true)
     return () => {
-      document.removeEventListener('mousedown', close)
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('focusin', close)
       document.removeEventListener('keydown', closeOnEscape)
       window.removeEventListener('resize', reposition)
       window.removeEventListener('scroll', reposition, true)
     }
-  }, [open, updatePosition])
+  }, [open, dismiss, updatePosition])
 
   const trigger = isValidElement(children)
     ? cloneElement(children as ReactElement<any>, {
@@ -101,11 +127,13 @@ export function ConfirmBubble({
   }
 
   const bubble = open && typeof document !== 'undefined'
-    ? createPortal(
+    ? <PagePortal>
         <span
           ref={bubbleRef}
           role="alertdialog"
           aria-modal="false"
+          aria-labelledby={titleId}
+          aria-describedby={detail ? detailId : undefined}
           className={`confirm-bubble confirm-bubble-${align} confirm-bubble-${position?.placement || 'bottom'}`}
           style={{
             top: position?.top ?? 0,
@@ -114,19 +142,18 @@ export function ConfirmBubble({
             '--confirm-anchor-x': `${position?.anchorX ?? 24}px`,
           } as CSSProperties}
         >
-          <span className="confirm-bubble-title">{message}</span>
-          {detail ? <span className="confirm-bubble-detail">{detail}</span> : null}
+          <span id={titleId} className="confirm-bubble-title">{message}</span>
+          {detail ? <span id={detailId} className="confirm-bubble-detail">{detail}</span> : null}
           <span className="confirm-bubble-actions">
-            <button type="button" className="confirm-bubble-cancel" onClick={() => setOpen(false)} disabled={loading}>
+            <button type="button" className="confirm-bubble-cancel" onClick={dismiss} disabled={loading}>
               {cancelLabel}
             </button>
             <button type="button" className="confirm-bubble-ok" onClick={confirm} disabled={loading}>
               {loading ? '...' : confirmLabel}
             </button>
           </span>
-        </span>,
-        document.body,
-      )
+        </span>
+      </PagePortal>
     : null
 
   return (
