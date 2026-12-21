@@ -71,21 +71,22 @@ def env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def env_int(name: str, default: int, min_value: int, max_value: int) -> int:
+def env_int(name: str, default: int, min_value: int, max_value: int | None = None) -> int:
     raw = os.getenv(name, "")
     try:
         value = int(raw)
     except Exception:
         value = default
-    return max(min_value, min(value, max_value))
+    value = max(min_value, value)
+    return min(value, max_value) if max_value is not None else value
 
 
 PRODUCTION_MODE = env_bool("PAYPAL_WEB_PRODUCTION", False)
 MAX_LOG_LINES = env_int("PAYPAL_WEB_MAX_LOG_LINES", 300, 50, 2000)
 MAX_TOTAL_JOBS = env_int("PAYPAL_WEB_MAX_TOTAL_JOBS", 200, 10, 5000)
-MAX_ACTIVE_JOBS = env_int("PAYPAL_WEB_MAX_ACTIVE_JOBS", 20, 1, 100)
+MAX_ACTIVE_JOBS = env_int("PAYPAL_WEB_MAX_ACTIVE_JOBS", 20, 1)
 MAX_QUEUED_JOBS = env_int("PAYPAL_WEB_MAX_QUEUED_JOBS", 50, 5, 1000)
-MAX_ACTIVE_JOBS_PER_DEVICE = env_int("PAYPAL_WEB_MAX_ACTIVE_JOBS_PER_DEVICE", 2, 1, 20)
+MAX_ACTIVE_JOBS_PER_DEVICE = env_int("PAYPAL_WEB_MAX_ACTIVE_JOBS_PER_DEVICE", 2, 1)
 PROXY_PROBE_LIMIT = env_int("PAYPAL_WEB_PROXY_PROBE_LIMIT", 8, 1, 30)
 JOB_RETENTION_SECONDS = env_int("PAYPAL_WEB_JOB_RETENTION_SECONDS", 24 * 60 * 60, 60, 30 * 24 * 60 * 60)
 OTP_INPUT_TIMEOUT_SECONDS = env_int("PAYPAL_WEB_OTP_TIMEOUT_SECONDS", 30 * 60, 60, 24 * 60 * 60)

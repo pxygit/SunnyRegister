@@ -18,7 +18,7 @@ from paypal.proxy import ProxyConfig
 
 _DISPLAY_COUNTER = itertools.count(120)
 _DISPLAY_LOCK = threading.Lock()
-_BROWSER_LIMIT = max(1, min(int(os.getenv("PAYPAL_MANUAL_BROWSER_LIMIT", "2") or 2), 4))
+_BROWSER_LIMIT = max(1, int(os.getenv("PAYPAL_MANUAL_BROWSER_LIMIT", "2") or 2))
 _BROWSER_SEMAPHORE = threading.BoundedSemaphore(_BROWSER_LIMIT)
 
 

@@ -83,7 +83,7 @@ function hasBilling(value?: Row) {
   return Boolean(value?.name && value?.line1 && value?.city && value?.postal_code && value?.country);
 }
 
-async function fetchBillingBatch(items: DirectAccount[]) {
+async function fetchBillingBatch(items: DirectAccount[], concurrency: number) {
   const results = new Map<string, Row>();
   let cursor = 0;
   async function worker() {
@@ -93,7 +93,7 @@ async function fetchBillingBatch(items: DirectAccount[]) {
       results.set(account.id, response.billing || {});
     }
   }
-  await Promise.all(Array.from({ length: Math.min(8, items.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, Math.trunc(concurrency) || 1), items.length) }, worker));
   return results;
 }
 
@@ -132,7 +132,7 @@ export default function DirectCardPayment() {
   const [importText, setImportText] = useState("");
   const [bindProxies, setBindProxies] = useState(String(settings.bindProxies || ""));
   const [promoProxies, setPromoProxies] = useState(String(settings.promoProxies || ""));
-  const [concurrency, setConcurrency] = useState(Math.max(1, Math.min(50, Math.trunc(Number(settings.concurrency) || 1))));
+  const [concurrency, setConcurrency] = useState(Math.max(1, Math.trunc(Number(settings.concurrency) || 1)));
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [cardReady, setCardReady] = useState(false);
@@ -188,7 +188,7 @@ export default function DirectCardPayment() {
         return profile ? { ...item, email: profile.email || item.email, fingerprint: profile.fingerprint || "", fingerprintId: profile.fingerprint_id || "", stage: profile.ok ? "环境已就绪" : "指纹分配失败", error: profile.ok ? "" : String(profile.error || "指纹分配失败") } : item;
       }));
       if (cardReady) {
-        const billing = await fetchBillingBatch(additions);
+        const billing = await fetchBillingBatch(additions, concurrency);
         setAccounts((current) => current.map((item) => billing.has(item.id) ? { ...item, billing: billing.get(item.id), stage: "环境与账单地址已就绪" } : item));
       }
       setMessage(`已导入 ${additions.length} 个账号`);
@@ -210,7 +210,7 @@ export default function DirectCardPayment() {
       const [StripeFactory, preflight, billing] = await Promise.all([
         ensureStripe(),
         api("/preflight", { access_token: selected[0].token, bind_proxy_pool: [bindPool[0]], promo_proxy_pool: [promoPool[0]] }),
-        fetchBillingBatch(missingBilling),
+        fetchBillingBatch(missingBilling, concurrency),
       ]);
       setAccounts((current) => current.map((item) => billing.has(item.id) ? { ...item, billing: billing.get(item.id), stage: "环境与账单地址已就绪" } : item));
       stripeRef.current = StripeFactory(String(preflight.publishable_key));
@@ -301,7 +301,7 @@ export default function DirectCardPayment() {
       <section className="gopay-panel"><header><h3>导入账号</h3><span className="direct-card-count">{accounts.length} 个账号</span></header><textarea className="direct-card-import" value={importText} onChange={(event) => setImportText(event.target.value)} rows={5} spellCheck={false} placeholder="每行一个 Access Token" /><div className="gopay-row-actions"><Button size="sm" onClick={() => void importAccounts(importText)} disabled={!importText.trim() || busy}><UserRound className="mr-1 h-3.5 w-3.5" />导入列表</Button><label className="direct-card-file"><FileUp />从文件导入<input type="file" accept=".txt,.json" onChange={(event) => void handleFile(event)} /></label></div></section>
     </div>
     <section className="gopay-panel"><header><h3>双代理池</h3><span className="direct-card-count">绑卡 {bindPool.length} · 提链 {promoPool.length}</span></header><div className="direct-card-proxies"><label><span>绑卡与支付 · US 节点</span><textarea value={bindProxies} onChange={(event) => setBindProxies(event.target.value)} rows={4} placeholder="每行一个 HTTP、HTTPS 或 SOCKS 代理" /></label><label><span>提链 · 优惠地区节点</span><textarea value={promoProxies} onChange={(event) => setPromoProxies(event.target.value)} rows={4} placeholder="每行一个 HTTP、HTTPS 或 SOCKS 代理" /></label></div></section>
-    <div className="direct-card-toolbar"><label><span>并发</span><input type="number" min={1} max={50} value={concurrency} onChange={(event) => setConcurrency(Math.max(1, Math.min(50, Math.trunc(Number(event.target.value) || 1))))} /></label><Button onClick={() => void run("full")} disabled={busy}><Play className="mr-1 h-4 w-4" />提链 + 绑卡 + 提链 + 支付</Button><Button variant="outline" onClick={() => void run("bind_only")} disabled={busy}>提链 + 绑卡</Button><Button variant="outline" onClick={() => void run("link_pay")} disabled={busy}>提链 + 支付</Button><Button variant="outline" onClick={() => void run("link_only")} disabled={busy}>仅提链</Button><Button variant="outline" onClick={stop} disabled={!busy || stopping}><Square className="mr-1 h-3.5 w-3.5" />停止</Button></div>
+    <div className="direct-card-toolbar"><label><span>并发</span><input type="number" min={1} value={concurrency} onChange={(event) => setConcurrency(Math.max(1, Math.trunc(Number(event.target.value) || 1)))} /></label><Button onClick={() => void run("full")} disabled={busy}><Play className="mr-1 h-4 w-4" />提链 + 绑卡 + 提链 + 支付</Button><Button variant="outline" onClick={() => void run("bind_only")} disabled={busy}>提链 + 绑卡</Button><Button variant="outline" onClick={() => void run("link_pay")} disabled={busy}>提链 + 支付</Button><Button variant="outline" onClick={() => void run("link_only")} disabled={busy}>仅提链</Button><Button variant="outline" onClick={stop} disabled={!busy || stopping}><Square className="mr-1 h-3.5 w-3.5" />停止</Button></div>
     <div className={cn("direct-card-message", busy && "is-running")}>{busy && <Loader2 className="animate-spin" />}<span>{message}</span></div>
     <section className="gopay-panel"><header><h3>账号任务 · {accounts.length}</h3><div className="gopay-row-actions"><Button size="sm" variant="outline" onClick={exportCsv} disabled={!accounts.length}><Download className="mr-1 h-3.5 w-3.5" />导出 CSV</Button><Button size="sm" variant="outline" onClick={() => setAccounts((current) => current.filter((item) => !item.selected))} disabled={busy || !selected.length}><Trash2 className="mr-1 h-3.5 w-3.5" />删除选中</Button><Button size="sm" variant="outline" onClick={() => { if (window.confirm("确定清空直卡协议账号列表吗？")) setAccounts([]); }} disabled={busy || !accounts.length}>清空列表</Button><Button size="sm" variant="outline" onClick={() => void refreshJobs()}><RefreshCw className="mr-1 h-3.5 w-3.5" />刷新</Button></div></header><div className="gopay-table-wrap"><ResizableDataTable label="账号列表" tableKey="direct-card" actions="none" pinIdentity
         columns={[

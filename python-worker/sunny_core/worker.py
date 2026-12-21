@@ -2760,7 +2760,7 @@ def _refresh_sessions_isolated(
 def _refresh_sessions(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[str], list[dict[str, Any]]]:
     accounts = db.fetch_accounts(_ids(payload.get("account_ids")) or None)
     requested = int(payload.get("concurrency") or os.getenv("SUNNY_AT_RENEWAL_CONCURRENCY") or 3)
-    concurrency = max(1, min(requested, 6, len(accounts)))
+    concurrency = max(1, min(requested, len(accounts)))
     if not accounts:
         return 0, [], []
     candidates = _proxy_pool_candidates(payload) if payload.get("proxy_enabled") is not False else []
@@ -3016,7 +3016,7 @@ def _acquire_refresh_tokens(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, 
     if not accounts:
         return 0, [], []
     requested = int(payload.get("concurrency") or os.getenv("SUNNY_RT_ACQUIRE_CONCURRENCY") or 3)
-    concurrency = max(1, min(requested, 6, len(accounts)))
+    concurrency = max(1, min(requested, len(accounts)))
     candidates = _proxy_pool_candidates(payload) if payload.get("proxy_enabled") is not False else []
     scheduler = TaskProxyScheduler(candidates, lambda proxy: proxy_target_tls_check(proxy, timeout=10))
     specs: list[dict[str, Any]] = []
@@ -3251,7 +3251,7 @@ def _sub2_import(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[str], 
         raise RuntimeError("未找到需要导入的账户")
     requested = int(payload.get("concurrency") or 0)
     default_concurrency = max(1, (int(os.cpu_count() or 1) * 3 + 1) // 2)
-    concurrency = max(1, min(requested or default_concurrency, 6, len(accounts)))
+    concurrency = max(1, min(requested or default_concurrency, len(accounts)))
     db.event(
         f"[系统] 反代导入并发数：{concurrency}（CPU {int(os.cpu_count() or 1)} 核，默认并发 {default_concurrency}）",
         detail={"scope": "global", "concurrency": concurrency, "total": len(accounts), "operation": "sub2_import"},

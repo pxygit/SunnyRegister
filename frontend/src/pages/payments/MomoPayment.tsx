@@ -231,7 +231,7 @@ export default function MomoPayment() {
   const [selected, setSelected] = useState<number[]>(initialSelected);
   const [plan, setPlan] = useState(["plus", "pro", "team", "codex_low"].includes(String(savedPreferences.plan)) ? String(savedPreferences.plan) : "plus");
   const [retryCount, setRetryCount] = useState(() => clampNumber(savedPreferences.retryCount, 10, 0, 50));
-  const [concurrency, setConcurrency] = useState(() => clampNumber(savedPreferences.concurrency, 3, 1, 100));
+  const [concurrency, setConcurrency] = useState(() => { const value = Number(savedPreferences.concurrency); return Number.isFinite(value) && value >= 1 ? Math.trunc(value) : 3; });
   const [usePromo, setUsePromo] = useState(savedPreferences.usePromo ?? true);
   const [promoCampaign, setPromoCampaign] = useState(String(savedPreferences.promoCampaign || "plus-1-month-free"));
   const [workspaceName, setWorkspaceName] = useState(String(savedPreferences.workspaceName || "MOMO Workspace"));
@@ -687,7 +687,7 @@ export default function MomoPayment() {
         <header><h3>任务配置</h3><span className="momo-region-badge">VN · VND</span></header>
         <div className="momo-config-grid">
           <label><span>订阅套餐</span><select value={plan} onChange={(event) => setPlan(event.target.value)} disabled={configBusy}><option value="plus">ChatGPT Plus</option><option value="pro">ChatGPT Pro</option><option value="team">ChatGPT Team</option><option value="codex_low">Codex 空间</option></select></label>
-          <label><span>提链并发</span><input type="number" min={1} max={100} value={concurrency} onChange={(event) => setConcurrency(clampNumber(event.target.value, 1, 1, 100))} disabled={configBusy} /></label>
+          <label><span>提链并发</span><input type="number" min={1} value={concurrency} onChange={(event) => setConcurrency(Math.max(1, Math.trunc(Number(event.target.value) || 1)))} disabled={configBusy} /></label>
           <label><span>失败重试</span><input type="number" min={0} max={50} value={retryCount} onChange={(event) => setRetryCount(clampNumber(event.target.value, 0, 0, 50))} disabled={configBusy} /></label>
           <label className="momo-promo-field"><span>Plus 优惠活动</span><input value={promoCampaign} onChange={(event) => setPromoCampaign(event.target.value)} disabled={configBusy || plan !== "plus" || !usePromo} /></label>
           <label className={cn("gopay-check momo-promo-toggle", (configBusy || plan !== "plus") && "is-disabled")}><input type="checkbox" checked={plan === "plus" && usePromo} disabled={configBusy || plan !== "plus"} onChange={(event) => setUsePromo(event.target.checked)} /><span><strong>应用 Plus 优惠</strong><small>协议流程会校验最终 VND 金额</small></span></label>

@@ -52,14 +52,14 @@ func TestSunnyTrialCheckAPIResponses(t *testing.T) {
 	}
 }
 
-func TestSunnyTrialConcurrencyDefaultsAndLimits(t *testing.T) {
+func TestSunnyTrialConcurrencyIsUserConfigurable(t *testing.T) {
 	s := &Server{maintenance: map[string]any{"trial_concurrency": 4}}
 	if got := s.sunnyTrialConcurrency(); got != 4 {
 		t.Fatalf("configured trial concurrency = %d, want 4", got)
 	}
 	s.maintenance["trial_concurrency"] = 99
-	if got := s.sunnyTrialConcurrency(); got != 16 {
-		t.Fatalf("maximum trial concurrency = %d, want 16", got)
+	if got := s.sunnyTrialConcurrency(); got != 99 {
+		t.Fatalf("configured trial concurrency = %d, want 99", got)
 	}
 	s.maintenance["trial_concurrency"] = 1
 	if got := s.sunnyTrialConcurrency(); got != 1 {

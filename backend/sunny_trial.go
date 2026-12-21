@@ -420,7 +420,7 @@ func checkSunnyTrialEligibility(ctx context.Context, accessToken string, proxyUR
 }
 
 func (s *Server) sunnyTrialConcurrency() int {
-	return s.sunnyConfiguredConcurrency("trial_concurrency", "SUNNY_TRIAL_CONCURRENCY", 16)
+	return s.sunnyConfiguredConcurrency("trial_concurrency", "SUNNY_TRIAL_CONCURRENCY")
 }
 
 func checkSunnyTrialWithRetry(ctx context.Context, accessToken string) (sunnyTrialProbeResult, bool) {

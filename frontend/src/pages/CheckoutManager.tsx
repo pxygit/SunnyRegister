@@ -416,7 +416,7 @@ export default function CheckoutManager() {
   const [country, setCountry] = useState(savedPreferences.country ?? "US");
   const [currency, setCurrency] = useState(savedPreferences.currency ?? "USD");
   const [retryCount, setRetryCount] = useState(() => savedNumber(savedPreferences.retryCount, 10, 0, 50));
-  const [concurrency, setConcurrency] = useState(() => savedNumber(savedPreferences.concurrency, 3, 1, 100));
+  const [concurrency, setConcurrency] = useState(() => { const value = Number(savedPreferences.concurrency); return Number.isFinite(value) && value >= 1 ? Math.trunc(value) : 3; });
   const [usePromo, setUsePromo] = useState(savedPreferences.usePromo ?? true);
   const [promoCampaign, setPromoCampaign] = useState(savedPreferences.promoCampaign ?? "plus-1-month-free");
   const [promoCode, setPromoCode] = useState(savedPreferences.promoCode ?? "");
@@ -882,7 +882,7 @@ export default function CheckoutManager() {
         <label className="w-64 max-w-full"><span className="mb-1 flex h-5 items-center gap-2 text-xs text-[var(--text-muted)]"><span>优惠配置</span><button type="button" className={`sr-switch-only scale-90 ${usePromo ? "on" : ""}`} aria-label="启用优惠配置" onClick={(event) => { event.preventDefault(); setUsePromo(!usePromo); }}><span /></button></span><input className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={promoCampaign} onChange={(e) => setPromoCampaign(e.target.value)} disabled={!usePromo || plan !== "plus"} placeholder="Plus Campaign" /></label>
         <label className="w-52 max-w-full"><span className="mb-1 flex h-5 items-center text-xs text-[var(--text-muted)]">优惠码（Team）</span><input className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={promoCode} onChange={(e) => setPromoCode(e.target.value)} disabled={plan !== "team"} placeholder="选填" /></label>
         <label><span className="mb-1 flex h-5 items-center text-xs text-[var(--text-muted)]">失败重试次数</span><input className="h-10 w-24 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" type="number" min={0} max={50} value={retryCount} onChange={(e) => setRetryCount(Number(e.target.value))} /></label>
-        <label><span className="mb-1 flex h-5 items-center text-xs text-[var(--text-muted)]">提链并发</span><input className="h-10 w-24 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" type="number" min={1} max={100} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} /></label>
+        <label><span className="mb-1 flex h-5 items-center text-xs text-[var(--text-muted)]">提链并发</span><input className="h-10 w-24 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" type="number" min={1} value={concurrency} onChange={(e) => setConcurrency(Math.max(1, Math.trunc(Number(e.target.value) || 1)))} /></label>
         <Button variant="outline" disabled={precheckBusy || selectedCount === 0} onClick={() => void precheck()}>{precheckBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{precheckBusy ? "检测中..." : "检测试用资格"}</Button>
         <Button className="ml-auto" disabled={checkoutBusy || selectedCount === 0} onClick={() => void start()}>{checkoutBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Play className="mr-2 h-4 w-4" />}{checkoutBusy ? "提链中..." : "开始提链"}</Button>
       </div>

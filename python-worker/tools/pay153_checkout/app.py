@@ -1736,7 +1736,7 @@ def select_paypal_exit_proxy(
     rejected: list[str] = []
     expected = str(expected_country or "").strip().upper()
     fallback: tuple[str, dict[str, str]] | None = None
-    executor = ThreadPoolExecutor(max_workers=min(6, len(candidates)), thread_name_prefix="paypal-geo")
+    executor = ThreadPoolExecutor(max_workers=len(candidates), thread_name_prefix="paypal-geo")
     future_map = {executor.submit(proxy_geo_cached, proxy): proxy for proxy in candidates}
     try:
         for future in as_completed(future_map):

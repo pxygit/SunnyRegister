@@ -230,11 +230,11 @@ func probeSunnyPaymentMethodsViaWorker(ctx context.Context, accessToken, country
 }
 
 func (s *Server) sunnyPaymentProbeConcurrency() int {
-	return s.sunnyConfiguredConcurrency("payment_probe_concurrency", "SUNNY_PAYMENT_PROBE_CONCURRENCY", 8)
+	return s.sunnyConfiguredConcurrency("payment_probe_concurrency", "SUNNY_PAYMENT_PROBE_CONCURRENCY")
 }
 
 func (s *Server) sunnyPaymentCountryConcurrency() int {
-	return s.sunnyConfiguredConcurrency("payment_country_concurrency", "SUNNY_PAYMENT_PROBE_COUNTRY_CONCURRENCY", 8)
+	return s.sunnyConfiguredConcurrency("payment_country_concurrency", "SUNNY_PAYMENT_PROBE_COUNTRY_CONCURRENCY")
 }
 
 func (s *Server) sunnyPaymentProbeCandidates(ids []uint) ([]sunnyPaymentProbeCandidate, error) {

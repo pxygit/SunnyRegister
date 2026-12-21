@@ -93,31 +93,27 @@ func (s *Server) filterActiveSunnyRenewalAccounts(accountIDs []uint) []uint {
 type sunnyConcurrencyConfigSpec struct {
 	Key    string
 	EnvKey string
-	Max    int
 }
 
 var sunnyConcurrencyConfigSpecs = []sunnyConcurrencyConfigSpec{
-	{Key: "rebind_concurrency", Max: 6},
-	{Key: "sub2_import_concurrency", Max: 6},
-	{Key: "trial_concurrency", EnvKey: "SUNNY_TRIAL_CONCURRENCY", Max: 16},
-	{Key: "payment_probe_concurrency", EnvKey: "SUNNY_PAYMENT_PROBE_CONCURRENCY", Max: 8},
-	{Key: "payment_country_concurrency", EnvKey: "SUNNY_PAYMENT_PROBE_COUNTRY_CONCURRENCY", Max: 8},
-	{Key: "add_ls_concurrency", Max: 6},
-	{Key: "at_concurrency", EnvKey: "SUNNY_AT_RENEWAL_CONCURRENCY", Max: 6},
-	{Key: "health_concurrency", EnvKey: "SUNNY_HEALTHCHECK_CONCURRENCY", Max: 16},
-	{Key: "subscription_concurrency", EnvKey: "SUNNY_SUBSCRIPTION_CONCURRENCY", Max: 12},
+	{Key: "rebind_concurrency"},
+	{Key: "sub2_import_concurrency"},
+	{Key: "trial_concurrency", EnvKey: "SUNNY_TRIAL_CONCURRENCY"},
+	{Key: "payment_probe_concurrency", EnvKey: "SUNNY_PAYMENT_PROBE_CONCURRENCY"},
+	{Key: "payment_country_concurrency", EnvKey: "SUNNY_PAYMENT_PROBE_COUNTRY_CONCURRENCY"},
+	{Key: "add_ls_concurrency"},
+	{Key: "at_concurrency", EnvKey: "SUNNY_AT_RENEWAL_CONCURRENCY"},
+	{Key: "health_concurrency", EnvKey: "SUNNY_HEALTHCHECK_CONCURRENCY"},
+	{Key: "subscription_concurrency", EnvKey: "SUNNY_SUBSCRIPTION_CONCURRENCY"},
 }
 
-func sunnyScaledConcurrency(cpu, numerator, denominator, maximum int) int {
+func sunnyScaledConcurrency(cpu, numerator, denominator int) int {
 	if cpu < 1 {
 		cpu = 1
 	}
 	value := (cpu*numerator + denominator - 1) / denominator
 	if value < 1 {
 		value = 1
-	}
-	if maximum > 0 && value > maximum {
-		value = maximum
 	}
 	return value
 }
@@ -130,15 +126,15 @@ func defaultSunnyMaintenanceConfigForCPU(cpu int) map[string]any {
 		"at_enabled":                  true,
 		"at_time":                     "06:30",
 		"at_frequency_hours":          24,
-		"rebind_concurrency":          sunnyScaledConcurrency(cpu, 3, 4, 6),
-		"sub2_import_concurrency":     sunnyScaledConcurrency(cpu, 1, 1, 6),
-		"trial_concurrency":           sunnyScaledConcurrency(cpu, 1, 1, 16),
-		"payment_probe_concurrency":   sunnyScaledConcurrency(cpu, 1, 2, 8),
-		"payment_country_concurrency": sunnyScaledConcurrency(cpu, 1, 2, 8),
-		"add_ls_concurrency":          sunnyScaledConcurrency(cpu, 3, 4, 6),
-		"at_concurrency":              sunnyScaledConcurrency(cpu, 1, 2, 6),
-		"health_concurrency":          sunnyScaledConcurrency(cpu, 1, 1, 16),
-		"subscription_concurrency":    sunnyScaledConcurrency(cpu, 3, 4, 12),
+		"rebind_concurrency":          sunnyScaledConcurrency(cpu, 3, 4),
+		"sub2_import_concurrency":     sunnyScaledConcurrency(cpu, 1, 1),
+		"trial_concurrency":           sunnyScaledConcurrency(cpu, 1, 1),
+		"payment_probe_concurrency":   sunnyScaledConcurrency(cpu, 1, 2),
+		"payment_country_concurrency": sunnyScaledConcurrency(cpu, 1, 2),
+		"add_ls_concurrency":          sunnyScaledConcurrency(cpu, 3, 4),
+		"at_concurrency":              sunnyScaledConcurrency(cpu, 1, 2),
+		"health_concurrency":          sunnyScaledConcurrency(cpu, 1, 1),
+		"subscription_concurrency":    sunnyScaledConcurrency(cpu, 3, 4),
 	}
 }
 
@@ -167,8 +163,8 @@ func normalizeSunnyMaintenanceConfig(value map[string]any) (map[string]any, erro
 	config["at_enabled"] = boolValue(config["at_enabled"], true)
 	for _, spec := range sunnyConcurrencyConfigSpecs {
 		concurrency := intValue(config[spec.Key], intValue(defaultSunnyMaintenanceConfig()[spec.Key], 1))
-		if concurrency < 1 || concurrency > spec.Max {
-			return nil, fmt.Errorf("%s 必须在 1 到 %d 之间", spec.Key, spec.Max)
+		if concurrency < 1 {
+			return nil, fmt.Errorf("%s 必须是大于 0 的整数", spec.Key)
 		}
 		config[spec.Key] = concurrency
 	}
@@ -190,35 +186,35 @@ func (s *Server) sunnyMaintenanceSnapshot() map[string]any {
 	return mergeConfig(defaultSunnyMaintenanceConfig(), s.maintenance)
 }
 
-func (s *Server) sunnyConfiguredConcurrency(key, envKey string, maximum int) int {
+func (s *Server) sunnyConfiguredConcurrency(key, envKey string) int {
 	s.maintenanceMu.RLock()
 	raw, configured := s.maintenance[key]
 	s.maintenanceMu.RUnlock()
 	if configured {
-		return max(1, min(intValue(raw, 1), maximum))
+		return max(1, intValue(raw, 1))
 	}
 	if envKey != "" {
 		if rawEnv := strings.TrimSpace(os.Getenv(envKey)); rawEnv != "" {
-			return max(1, min(intValue(rawEnv, 1), maximum))
+			return max(1, intValue(rawEnv, 1))
 		}
 	}
-	return max(1, min(intValue(defaultSunnyMaintenanceConfig()[key], 1), maximum))
+	return max(1, intValue(defaultSunnyMaintenanceConfig()[key], 1))
 }
 
 func (s *Server) sunnyATConcurrency() int {
-	return s.sunnyConfiguredConcurrency("at_concurrency", "SUNNY_AT_RENEWAL_CONCURRENCY", 6)
+	return s.sunnyConfiguredConcurrency("at_concurrency", "SUNNY_AT_RENEWAL_CONCURRENCY")
 }
 
 func (s *Server) sunnyAddLSConcurrency() int {
-	return s.sunnyConfiguredConcurrency("add_ls_concurrency", "", 6)
+	return s.sunnyConfiguredConcurrency("add_ls_concurrency", "")
 }
 
 func (s *Server) sunnyRebindConcurrency() int {
-	return s.sunnyConfiguredConcurrency("rebind_concurrency", "", 6)
+	return s.sunnyConfiguredConcurrency("rebind_concurrency", "")
 }
 
 func (s *Server) sunnySub2ImportConcurrency() int {
-	return s.sunnyConfiguredConcurrency("sub2_import_concurrency", "", 6)
+	return s.sunnyConfiguredConcurrency("sub2_import_concurrency", "")
 }
 
 func (s *Server) sunnyMaintenanceConfigHandler(w http.ResponseWriter, r *http.Request) {
@@ -428,7 +424,7 @@ func compactATProbeDetail(status int, payload map[string]any, body []byte) strin
 }
 
 func (s *Server) sunnyAccessTokenCheckConcurrency() int {
-	return s.sunnyConfiguredConcurrency("at_concurrency", "SUNNY_ATCHECK_CONCURRENCY", 6)
+	return s.sunnyConfiguredConcurrency("at_concurrency", "SUNNY_ATCHECK_CONCURRENCY")
 }
 
 func (s *Server) sunnyAccessTokenCandidates(ids []uint, scheduled bool) ([]sunnyAccessTokenCandidate, int, error) {

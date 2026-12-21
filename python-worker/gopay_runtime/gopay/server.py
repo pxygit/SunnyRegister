@@ -113,7 +113,7 @@ def _check_proxy_pool(proxies):
 
     if not proxies:
         return {"total": 0, "available": 0, "unavailable": 0, "healthy": [], "results": []}
-    with ThreadPoolExecutor(max_workers=min(10, len(proxies))) as executor:
+    with ThreadPoolExecutor(max_workers=len(proxies)) as executor:
         results = list(executor.map(check, enumerate(proxies)))
     healthy = [row["proxy"] for row in results if row["ok"]]
     public_results = [
@@ -445,7 +445,7 @@ class Handler(BaseHTTPRequestHandler):
                 if source not in {"pool", "smsbower", "smspool"}:
                     raise ValueError("号码来源无效")
                 count = min(500, max(1, int(data.get("count") or 1)))
-                workers = min(50, max(1, int(data.get("workers") or 1)))
+                workers = max(1, int(data.get("workers") or 1))
                 pin = str(data.get("pin") or "").strip()
                 if not re.fullmatch(r"\d{6}", pin):
                     raise ValueError("PIN 必须是 6 位数字")

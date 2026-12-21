@@ -57,7 +57,7 @@ type sunnyHealthResult struct {
 }
 
 func (s *Server) sunnyHealthCheckConcurrency() int {
-	return s.sunnyConfiguredConcurrency("health_concurrency", "SUNNY_HEALTHCHECK_CONCURRENCY", 16)
+	return s.sunnyConfiguredConcurrency("health_concurrency", "SUNNY_HEALTHCHECK_CONCURRENCY")
 }
 
 func sunnyHealthStatus(status string) string {

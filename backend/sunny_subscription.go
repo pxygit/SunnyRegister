@@ -225,7 +225,7 @@ func (s *Server) detectSunnySubscriptionMail(candidate sunnySubscriptionCandidat
 }
 
 func (s *Server) sunnySubscriptionConcurrency() int {
-	return s.sunnyConfiguredConcurrency("subscription_concurrency", "SUNNY_SUBSCRIPTION_CONCURRENCY", 12)
+	return s.sunnyConfiguredConcurrency("subscription_concurrency", "SUNNY_SUBSCRIPTION_CONCURRENCY")
 }
 
 func (s *Server) sunnySubscriptionCandidates(ids []uint) ([]sunnySubscriptionCandidate, error) {

@@ -99,13 +99,13 @@ func TestFetchOutlookMailSubjectsFallsBackToIMAP(t *testing.T) {
 	}
 }
 
-func TestSunnyHealthCheckConcurrencyDefaultsAndBounds(t *testing.T) {
+func TestSunnyHealthCheckConcurrencyIsUserConfigurable(t *testing.T) {
 	server := &Server{maintenance: map[string]any{"health_concurrency": 4}}
 	if got := server.sunnyHealthCheckConcurrency(); got != 4 {
 		t.Fatalf("configured concurrency = %d, want 4", got)
 	}
 	server.maintenance["health_concurrency"] = 99
-	if got := server.sunnyHealthCheckConcurrency(); got != 16 {
-		t.Fatalf("max concurrency = %d, want 16", got)
+	if got := server.sunnyHealthCheckConcurrency(); got != 99 {
+		t.Fatalf("configured concurrency = %d, want 99", got)
 	}
 }

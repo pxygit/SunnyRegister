@@ -203,7 +203,7 @@ function RegisterView({ jobs, busy, run, refresh, onLogs }: { jobs: Row[]; busy:
       <label><span>号码来源</span><select name="source"><option value="pool">号码池</option><option value="smsbower">SMSBower</option><option value="smspool">SMSPool</option></select></label>
       <label><span>任务模式</span><select value={mode} onChange={(e) => { setMode(e.target.value); setChangePin(false); }}><option value="register">注册新号</option><option value="login">登录已有号</option></select></label>
       <label><span>数量</span><input name="count" type="number" min="1" max="500" defaultValue="1" /></label>
-      <label><span>线程数</span><input name="workers" type="number" min="1" max="50" defaultValue="2" /></label>
+      <label><span>线程数</span><input name="workers" type="number" min="1" defaultValue="2" /></label>
       <label><span>{mode === "login" ? "原 PIN" : "设置新 PIN"}</span><input name="pin" type="password" inputMode="numeric" maxLength={6} autoComplete="off" placeholder="6 位数字" /></label>
       {mode === "login" && <label className="gopay-check wide"><input type="checkbox" checked={changePin} onChange={(e) => setChangePin(e.target.checked)} /><span><strong>登录后修改已有 PIN</strong><small>仅适用于已知原 PIN 的账号</small></span></label>}
       {mode === "login" && changePin && <><label><span>新 PIN</span><input name="new_pin" type="password" inputMode="numeric" maxLength={6} autoComplete="off" /></label><label><span>确认新 PIN</span><input name="confirm_pin" type="password" inputMode="numeric" maxLength={6} autoComplete="off" /></label></>}
