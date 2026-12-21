@@ -228,9 +228,7 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 					}
 				}
 			}
-		} else if candidate.MailboxType == "apple" && candidate.Channel == "xbovo" {
-			subjects, fetchErr = fetchXbovoHealthMailEvidence(candidate.Email, candidate.AccessKey, 5, proxyURL)
-		} else if candidate.MailboxType == "apple" && candidate.Channel == "url_api" {
+		} else if candidate.MailboxType == "apple" {
 			subjects, fetchErr = fetchURLAPIMailSubjects(candidate.Email, candidate.AccessKey, 5, proxyURL)
 		} else if strings.TrimSpace(proxyURL) != "" {
 			var token string

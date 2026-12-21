@@ -8,38 +8,21 @@ import (
 )
 
 func TestParseSunnyMailboxLineForURLAPI(t *testing.T) {
-	const secret = "JBSWY3DPEHPK3PXP"
-	tests := []struct {
-		line, password, url, totp string
-	}{
-		{"alias@icloud.com", "", "", ""},
-		{"alias@icloud.com----chatgpt-password", "chatgpt-password", "", ""},
-		{"alias@icloud.com----https://mail.example.test/latest", "", "https://mail.example.test/latest", ""},
-		{"alias@icloud.com----chatgpt-password----" + secret, "chatgpt-password", "", secret},
-		{"alias@icloud.com----chatgpt-password----https://mail.example.test/latest", "chatgpt-password", "https://mail.example.test/latest", ""},
-		{"alias@icloud.com----chatgpt-password----https://mail.example.test/latest----" + secret, "chatgpt-password", "https://mail.example.test/latest", secret},
-		{"alias@icloud.com----https://mail.example.test/latest----" + secret, "", "https://mail.example.test/latest", secret},
+	valid := "alias@icloud.com----https://mail.example.test/latest"
+	parsed, err := parseSunnyMailboxLineForProvider(valid, "apple", "url_api")
+	if err != nil {
+		t.Fatalf("parse %q: %v", valid, err)
 	}
-	for _, test := range tests {
-		parsed, err := parseSunnyMailboxLineForProvider(test.line, "apple", "url_api")
-		if err != nil {
-			t.Fatalf("parse %q: %v", test.line, err)
-		}
-		if parsed["email"] != "alias@icloud.com" || parsed["chatgpt_password"] != test.password || parsed["access_key"] != test.url || parsed["totp_secret"] != test.totp {
-			t.Fatalf("unexpected parsed mailbox for %q: %#v", test.line, parsed)
-		}
-		wantCredential := parsed["email"]
-		if parsed["access_key"] != "" {
-			wantCredential += "----" + parsed["access_key"]
-		}
-		if got := sunnyURLAPIRaw(parsed["email"], parsed["access_key"]); got != wantCredential {
-			t.Fatalf("canonical credential mismatch: got %q want %q", got, wantCredential)
-		}
+	if parsed["email"] != "alias@icloud.com" || parsed["access_key"] != "https://mail.example.test/latest" {
+		t.Fatalf("unexpected parsed mailbox: %#v", parsed)
+	}
+	if got := sunnyURLAPIRaw(parsed["email"], parsed["access_key"]); got != valid {
+		t.Fatalf("canonical credential mismatch: got %q want %q", got, valid)
 	}
 	for _, invalid := range []string{
-		"alias@icloud.com----password----not-base32",
+		"alias@icloud.com",
+		"alias@icloud.com----password",
 		"alias@icloud.com----https://one.example.test----https://two.example.test",
-		"alias@icloud.com----password----https://mail.example.test--------" + secret,
 	} {
 		if _, err := parseSunnyMailboxLineForProvider(invalid, "apple", "url_api"); err == nil {
 			t.Fatalf("expected %q to fail", invalid)

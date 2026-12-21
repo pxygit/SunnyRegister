@@ -458,35 +458,3 @@ func TestSunnySubscriptionRouteCreatesLocalTask(t *testing.T) {
 		t.Fatalf("subscription task was not local: type=%q local=%v", task.Type, sunnyGoTaskType(task.Type))
 	}
 }
-
-func TestFetchXbovoMailSubjectsDoesNotFetchBodies(t *testing.T) {
-	rawRequests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/messages":
-			fmt.Fprint(w, `{"ok":true,"messages":[{"id":12,"subject":"ChatGPT - Your new plan","preview":"Access has been deactivated"}]}`)
-		case "/api/v1/message/raw":
-			rawRequests++
-			fmt.Fprint(w, `{"ok":true,"text":"Manage subscription"}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	previousURL := xbovoAPIBaseURL
-	xbovoAPIBaseURL = server.URL
-	t.Cleanup(func() { xbovoAPIBaseURL = previousURL })
-
-	subjects, err := fetchXbovoMailSubjects("user@icloud.com", "key", 5, "")
-	if err != nil || strings.Join(subjects, "|") != "ChatGPT - Your new plan" {
-		t.Fatalf("subjects=%#v err=%v", subjects, err)
-	}
-	if rawRequests != 0 {
-		t.Fatalf("subject-only query fetched %d message bodies", rawRequests)
-	}
-	evidence, err := fetchXbovoHealthMailEvidence("user@icloud.com", "key", 5, "")
-	if err != nil || strings.Join(evidence, "|") != "ChatGPT - Your new plan\nAccess has been deactivated" {
-		t.Fatalf("health evidence=%#v err=%v", evidence, err)
-	}
-}

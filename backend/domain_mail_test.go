@@ -20,8 +20,8 @@ func TestDomainMailboxCredentialAndTypeHelpers(t *testing.T) {
 	if base != "https://mail.example" || token != "token-1" {
 		t.Fatalf("unexpected credential values: %q %q", base, token)
 	}
-	parsed, err := parseSunnyMailboxLineForProvider("user@example.com----"+credential, "自建域名邮箱", "outlook")
-	if err != nil || parsed["access_key"] != credential {
+	parsed, err := parseSunnyMailboxLineForProvider("user@example.com----https://sunny.example/pickup?email=user%40example.com&token=pickup-token", "自建域名邮箱", "outlook")
+	if err != nil || parsed["access_key"] != "https://sunny.example/pickup?email=user%40example.com&token=pickup-token" {
 		t.Fatalf("parse domain mailbox line: %#v, %v", parsed, err)
 	}
 	if normalizeSunnyMailboxType("自建域名邮箱") != "domain" || normalizeSunnyMailboxChannel("domain", "outlook") != "domain_api" {

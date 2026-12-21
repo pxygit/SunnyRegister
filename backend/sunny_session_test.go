@@ -785,9 +785,9 @@ func TestSunnyMailboxRebindFieldsAreIndependentAndAPIAcceptsCustomCredentials(t 
 		},
 		{
 			name:            "custom complete credential",
-			body:            map[string]any{"rebind_email": "rebound@example.com", "rebind_mailbox_api": "custom-provider::mailbox-token"},
-			wantRebindEmail: "rebound@example.com", wantRebindAPI: "custom-provider::mailbox-token",
-			wantMailboxType: "domain", wantMailboxChannel: "domain_api", wantAccessKey: "custom-provider::mailbox-token",
+			body:            map[string]any{"rebind_email": "rebound@example.com", "rebind_mailbox_api": "https://sunny.example/pickup?email=rebound%40example.com&token=pickup-token"},
+			wantRebindEmail: "rebound@example.com", wantRebindAPI: "https://sunny.example/pickup?email=rebound%40example.com&token=pickup-token",
+			wantMailboxType: "domain", wantMailboxChannel: "domain_api", wantAccessKey: "https://sunny.example/pickup?email=rebound%40example.com&token=pickup-token",
 		},
 	}
 	for _, test := range tests {
@@ -834,7 +834,7 @@ func TestSunnyURLAPIMailboxEditPreservesBothCustomFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const codeValue = "  custom:取码凭证 / draft  "
+	const codeValue = "  https://mail.example.test/messages/key  "
 	const rebindValue = "https://mail.example.test/api/sunny/domain-mail/pickup?email=rebound%40example.com&token=dmsk_test"
 	mailboxID := strconv.FormatUint(uint64(mailbox.ID), 10)
 	path := "/api/sunny/mailboxes/" + mailboxID

@@ -10,11 +10,11 @@ import (
 )
 
 func TestRemailMailboxCredentialHelpers(t *testing.T) {
-	parsed, err := parseSunnyMailboxLineForProvider("user@example.com----service-token", "remail", "remail_api")
+	parsed, err := parseSunnyMailboxLineForProvider("user@example.com----https://remail.example/v1/pickup?email=user@example.com&token=service-token", "remail", "remail_api")
 	if err != nil {
 		t.Fatalf("parse remail credential: %v", err)
 	}
-	if parsed["email"] != "user@example.com" || parsed["access_key"] != "service-token" {
+	if parsed["email"] != "user@example.com" || parsed["access_key"] != "https://remail.example/v1/pickup?email=user@example.com&token=service-token" {
 		t.Fatalf("unexpected parsed remail credential: %#v", parsed)
 	}
 	if normalizeSunnyMailboxType("Remail邮箱") != "remail" || normalizeSunnyMailboxChannel("remail", "outlook") != "remail_api" {

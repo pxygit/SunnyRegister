@@ -172,7 +172,7 @@ func sunnySubscriptionPayloadConfirmed(payload map[string]any) (bool, string) {
 func detectSunnySubscriptionMail(candidate sunnySubscriptionCandidate, proxyURL string) (bool, string, error) {
 	var payload map[string]any
 	var err error
-	if candidate.MailboxType == "apple" && candidate.Channel == "url_api" {
+	if candidate.MailboxType == "apple" {
 		payload, err = fetchURLAPILatestMail(candidate.Email, candidate.AccessKey, 5, proxyURL)
 		if err != nil {
 			return false, "", err
@@ -182,11 +182,7 @@ func detectSunnySubscriptionMail(candidate sunnySubscriptionCandidate, proxyURL 
 	}
 
 	var subjects []string
-	if candidate.MailboxType == "apple" && candidate.Channel == "xbovo" {
-		subjects, err = fetchXbovoMailSubjects(candidate.Email, candidate.AccessKey, 5, proxyURL)
-	} else {
-		subjects, err = sunnyFetchOutlookMailSubjects(candidate.Email, candidate.ClientID, candidate.RefreshToken, 5, proxyURL)
-	}
+	subjects, err = sunnyFetchOutlookMailSubjects(candidate.Email, candidate.ClientID, candidate.RefreshToken, 5, proxyURL)
 	if err != nil {
 		return false, "", err
 	}
@@ -201,7 +197,7 @@ func detectSunnySubscriptionMail(candidate sunnySubscriptionCandidate, proxyURL 
 		return false, "", nil
 	}
 	if candidate.MailboxType == "apple" {
-		payload, err = fetchXbovoLatestMail(candidate.Email, candidate.AccessKey, 5, proxyURL)
+		payload, err = fetchURLAPILatestMail(candidate.Email, candidate.AccessKey, 5, proxyURL)
 	} else {
 		payload, err = fetchOutlookLatestMail(candidate.Email, candidate.ClientID, candidate.RefreshToken, 5, proxyURL)
 	}

@@ -394,7 +394,6 @@ func sunnyEmailRenameConflict(tx *gorm.DB, email string) error {
 func sunnyMailboxRawForEmail(mailbox SunnyMailbox, email string) string {
 	email = strings.TrimSpace(email)
 	mailboxType := normalizeSunnyMailboxType(mailbox.MailboxType)
-	mailboxChannel := normalizeSunnyMailboxChannel(mailbox.MailboxType, mailbox.MailboxChannel)
 	if mailboxType == "remail" {
 		if strings.TrimSpace(mailbox.AccessKey) != "" {
 			return strings.Join([]string{email, strings.TrimSpace(mailbox.AccessKey)}, "----")
@@ -412,10 +411,8 @@ func sunnyMailboxRawForEmail(mailbox SunnyMailbox, email string) string {
 			return strings.Join([]string{credentialEmail, accessKey}, "----")
 		}
 	} else if mailboxType == "apple" {
-		if mailboxChannel == "url_api" || mailboxChannel == "xbovo" {
-			if strings.TrimSpace(mailbox.AccessKey) != "" {
-				return strings.Join([]string{email, strings.TrimSpace(mailbox.AccessKey)}, "----")
-			}
+		if strings.TrimSpace(mailbox.AccessKey) != "" {
+			return strings.Join([]string{email, strings.TrimSpace(mailbox.AccessKey)}, "----")
 		}
 	} else if strings.TrimSpace(mailbox.Password) != "" && strings.TrimSpace(mailbox.ClientID) != "" && strings.TrimSpace(mailbox.RefreshToken) != "" {
 		return sunnyMicrosoftRaw(email, mailbox.Password, mailbox.ClientID, mailbox.RefreshToken)
@@ -968,8 +965,6 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 		if len(parts) == 1 && r.Method == http.MethodPut {
 			body, _ := parseBody(r)
 			originalEmail := m.Email
-			originalAccessKey := m.AccessKey
-			wasDomainMailbox := normalizeSunnyMailboxType(m.MailboxType) == "domain"
 			requestedEmail := ""
 			emailProvided := false
 			rebindEmailProvided := false
@@ -1088,7 +1083,7 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 				}
 			}
 			if mailboxType == "remail" {
-				if strings.TrimSpace(m.AccessKey) == "" {
+				if !isSunnyHTTPURL(m.AccessKey) {
 					writeError(w, http.StatusUnprocessableEntity, sunnyMailboxFormatHint(mailboxType, mailboxChannel))
 					return
 				}
@@ -1098,7 +1093,7 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 				if completeRebindCredential {
 					m.AccessKey = m.RebindMailboxAPI
 				}
-				if mailboxChannel != "domain_api" || strings.TrimSpace(m.AccessKey) == "" {
+				if mailboxChannel != "domain_api" || !isSunnyHTTPURL(m.AccessKey) {
 					writeError(w, http.StatusUnprocessableEntity, sunnyMailboxFormatHint(mailboxType, mailboxChannel))
 					return
 				}
@@ -1106,21 +1101,10 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 				if m.RebindEmail != "" {
 					credentialEmail = m.RebindEmail
 				}
-				// An existing key may have come from a manually entered rebind credential.
-				if !completeRebindCredential && (!wasDomainMailbox || strings.TrimSpace(m.AccessKey) != strings.TrimSpace(originalAccessKey)) {
-					if err := validateDomainMailboxAccessKey(m.AccessKey, credentialEmail); err != nil {
-						writeError(w, http.StatusUnprocessableEntity, sunnyMailboxFormatHint(mailboxType, mailboxChannel))
-						return
-					}
-				}
 				m.PickupTokenHash = domainMailboxTokenHashFromCredential(m.AccessKey, credentialEmail)
 				m.Password, m.ClientID, m.RefreshToken = "", "", ""
 				m.Raw = strings.Join([]string{strings.TrimSpace(credentialEmail), strings.TrimSpace(m.AccessKey)}, "----")
 			} else if mailboxType == "apple" {
-				if mailboxChannel != "xbovo" && mailboxChannel != "url_api" {
-					writeError(w, http.StatusUnprocessableEntity, "暂不支持该 iCloud 邮箱渠道")
-					return
-				}
 				m.Password, m.ClientID, m.RefreshToken = "", "", ""
 				if isURLAPI {
 					if accessKeyProvided {
@@ -1304,26 +1288,16 @@ func (s *Server) sunnyMailboxFromBody(body map[string]any) (SunnyMailbox, error)
 			raw = sunnyMicrosoftRaw(email, password, clientID, refreshToken)
 		}
 	}
-	if email == "" || !strings.Contains(email, "@") || (mailboxType == "apple" && mailboxChannel != "url_api" && accessKey == "") || (mailboxType == "microsoft" && (clientID == "" || refreshToken == "")) || ((mailboxType == "remail" || mailboxType == "domain") && accessKey == "") {
+	if email == "" || !strings.Contains(email, "@") || (mailboxType == "apple" && mailboxChannel != "url_api" && accessKey == "") || (mailboxType == "microsoft" && (clientID == "" || refreshToken == "")) || ((mailboxType == "remail" || mailboxType == "domain") && !isSunnyHTTPURL(accessKey)) {
 		return SunnyMailbox{}, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, mailboxChannel))
 	}
 	if mailboxType == "apple" {
-		if mailboxChannel != "xbovo" && mailboxChannel != "url_api" {
-			return SunnyMailbox{}, fmt.Errorf("暂不支持该 iCloud 邮箱渠道")
-		}
-		if mailboxChannel == "url_api" && accessKey != "" {
-			if _, err := validateURLAPIMailAddress(accessKey); err != nil {
-				return SunnyMailbox{}, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, mailboxChannel))
-			}
-		}
-	}
-	if mailboxType == "domain" {
-		if mailboxChannel != "domain_api" {
-			return SunnyMailbox{}, fmt.Errorf("自建域名邮箱渠道必须为 domain_api")
-		}
-		if err := validateDomainMailboxAccessKey(accessKey, email); err != nil {
+		if _, err := validateURLAPIMailAddress(accessKey); err != nil {
 			return SunnyMailbox{}, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, mailboxChannel))
 		}
+	}
+	if mailboxType == "domain" && (mailboxChannel != "domain_api" || !isSunnyHTTPURL(accessKey)) {
+		return SunnyMailbox{}, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, mailboxChannel))
 	}
 	gid := uint(intValue(body["group_id"], 0))
 	if gid == 0 {
@@ -1351,39 +1325,29 @@ func normalizeSunnyMailboxType(value string) string {
 }
 
 func normalizeSunnyMailboxChannel(mailboxType, value string) string {
-	if normalizeSunnyMailboxType(mailboxType) == "remail" {
+	switch normalizeSunnyMailboxType(mailboxType) {
+	case "remail":
 		return "remail_api"
-	}
-	if normalizeSunnyMailboxType(mailboxType) == "apple" {
-		normalized := strings.ToLower(strings.TrimSpace(value))
-		if normalized == "xbovo" || normalized == "" {
-			return "xbovo"
-		}
-		if normalized == "url_api" || normalized == "url-api" {
-			return "url_api"
-		}
-		return normalized
-	}
-	if normalizeSunnyMailboxType(mailboxType) == "domain" {
+	case "apple":
+		return "url_api"
+	case "domain":
 		return "domain_api"
+	default:
+		return "outlook"
 	}
-	return "outlook"
 }
 
 func sunnyMailboxFormatHint(mailboxType, channel string) string {
-	if normalizeSunnyMailboxType(mailboxType) == "remail" {
-		return "Remail 邮箱凭证格式必须为 email----serviceToken 或 email----Remail 凭证 JSON"
+	switch normalizeSunnyMailboxType(mailboxType) {
+	case "remail":
+		return "Remail 邮箱凭证格式必须为 email----邮件取件URL"
+	case "apple":
+		return "苹果 iCloud 邮箱凭证格式必须为 email----邮件取件URL"
+	case "domain":
+		return "域名邮箱凭证格式必须为 email----邮件取件URL"
+	default:
+		return "微软邮箱凭证格式必须为 email----password----client_id----refresh_token"
 	}
-	if normalizeSunnyMailboxType(mailboxType) == "apple" {
-		if normalizeSunnyMailboxChannel(mailboxType, channel) == "url_api" {
-			return "url_api 苹果邮箱凭证支持 邮箱、邮箱----密码、邮箱----取码URL，以及可选的备用取码URL和2FA密钥"
-		}
-		return "苹果邮箱凭证格式必须为 icloud_email----key"
-	}
-	if normalizeSunnyMailboxType(mailboxType) == "domain" {
-		return "自建域名邮箱凭证格式必须为 email----独立取件URL（旧版 API 凭证 JSON 仍兼容）"
-	}
-	return "微软邮箱凭证格式必须为 email----password----client_id----refresh_token"
 }
 
 func normalizeSunnyMailboxStatus(status string) string {
@@ -1559,53 +1523,18 @@ func isSunnyHTTPURL(value string) bool {
 
 func parseSunnyURLAPIMailboxLine(raw string) (map[string]string, error) {
 	parts := strings.Split(strings.TrimSpace(raw), "----")
-	if len(parts) < 1 || len(parts) > 4 {
-		return nil, fmt.Errorf("url_api 邮箱凭证格式错误")
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("苹果 iCloud 邮箱凭证格式必须为 email----邮件取件URL")
 	}
-	for index := range parts {
-		parts[index] = strings.TrimSpace(parts[index])
+	email := strings.TrimSpace(parts[0])
+	accessKey := strings.TrimSpace(parts[1])
+	if email == "" || !strings.Contains(email, "@") || accessKey == "" {
+		return nil, fmt.Errorf("苹果 iCloud 邮箱凭证格式必须为 email----邮件取件URL")
 	}
-	email := parts[0]
-	if email == "" || !strings.Contains(email, "@") {
-		return nil, fmt.Errorf("url_api 邮箱地址格式错误")
+	if _, err := validateURLAPIMailAddress(accessKey); err != nil {
+		return nil, err
 	}
-	out := map[string]string{"email": email, "password": "", "chatgpt_password": "", "totp_secret": "", "client_id": "", "refresh_token": "", "access_key": "", "openai_rt": ""}
-	remaining := parts[1:]
-	if len(remaining) > 0 && remaining[0] != "" {
-		if isSunnyHTTPURL(remaining[0]) {
-			out["access_key"] = remaining[0]
-		} else {
-			out["chatgpt_password"] = remaining[0]
-		}
-	}
-	if len(remaining) > 1 {
-		for _, value := range remaining[1:] {
-			if value == "" {
-				return nil, fmt.Errorf("url_api 邮箱凭证包含空字段")
-			}
-			if isSunnyHTTPURL(value) {
-				if out["access_key"] != "" {
-					return nil, fmt.Errorf("url_api 邮箱凭证只能包含一个收码 URL")
-				}
-				out["access_key"] = value
-				continue
-			}
-			if out["totp_secret"] != "" {
-				return nil, fmt.Errorf("url_api 邮箱凭证包含无法识别的字段")
-			}
-			secret, err := normalizeSunnyTOTPSecret(value)
-			if err != nil {
-				return nil, err
-			}
-			out["totp_secret"] = secret
-		}
-	}
-	if out["access_key"] != "" {
-		if _, err := validateURLAPIMailAddress(out["access_key"]); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	return map[string]string{"email": email, "password": "", "chatgpt_password": "", "totp_secret": "", "client_id": "", "refresh_token": "", "access_key": accessKey, "openai_rt": ""}, nil
 }
 
 func sunnyURLAPIRaw(email, accessKey string) string {
@@ -1733,42 +1662,22 @@ func sunnySub2NotesWithConfig(mailbox SunnyMailbox, secretKey string, cfg map[st
 }
 
 func parseSunnyMailboxLineForProvider(raw, mailboxType, channel string) (map[string]string, error) {
-	if normalizeSunnyMailboxType(mailboxType) == "remail" {
+	if normalizeSunnyMailboxType(mailboxType) == "remail" || normalizeSunnyMailboxType(mailboxType) == "domain" {
 		parts := strings.Split(strings.TrimSpace(raw), "----")
-		if len(parts) < 2 || strings.TrimSpace(parts[0]) == "" || !strings.Contains(parts[0], "@") || strings.TrimSpace(parts[1]) == "" {
-			return nil, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, channel))
-		}
-		return map[string]string{"email": strings.TrimSpace(parts[0]), "password": "", "chatgpt_password": "", "totp_secret": "", "client_id": "", "refresh_token": "", "access_key": strings.TrimSpace(strings.Join(parts[1:], "----")), "openai_rt": ""}, nil
-	}
-	if normalizeSunnyMailboxType(mailboxType) == "domain" {
-		parts := strings.SplitN(strings.TrimSpace(raw), "----", 2)
 		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || !strings.Contains(parts[0], "@") || strings.TrimSpace(parts[1]) == "" {
 			return nil, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, channel))
 		}
-		if err := validateDomainMailboxAccessKey(strings.TrimSpace(parts[1]), strings.TrimSpace(parts[0])); err != nil {
+		email := strings.TrimSpace(parts[0])
+		accessKey := strings.TrimSpace(parts[1])
+		if _, err := url.ParseRequestURI(accessKey); err != nil || !isSunnyHTTPURL(accessKey) {
 			return nil, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, channel))
 		}
-		return map[string]string{"email": strings.TrimSpace(parts[0]), "password": "", "chatgpt_password": "", "totp_secret": "", "client_id": "", "refresh_token": "", "access_key": strings.TrimSpace(parts[1]), "openai_rt": ""}, nil
+		return map[string]string{"email": email, "password": "", "chatgpt_password": "", "totp_secret": "", "client_id": "", "refresh_token": "", "access_key": accessKey, "openai_rt": ""}, nil
 	}
 	if normalizeSunnyMailboxType(mailboxType) != "apple" {
 		return parseSunnyMailboxLine(raw)
 	}
-	normalizedChannel := normalizeSunnyMailboxChannel(mailboxType, channel)
-	if normalizedChannel != "xbovo" && normalizedChannel != "url_api" {
-		return nil, fmt.Errorf("暂不支持该苹果邮箱渠道")
-	}
-	if normalizedChannel == "url_api" {
-		return parseSunnyURLAPIMailboxLine(raw)
-	}
-	parts := strings.Split(strings.TrimSpace(raw), "----")
-	if len(parts) != 2 {
-		return nil, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, channel))
-	}
-	email, accessKey := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-	if email == "" || !strings.Contains(email, "@") || accessKey == "" {
-		return nil, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, channel))
-	}
-	return map[string]string{"email": email, "password": "", "chatgpt_password": "", "totp_secret": "", "client_id": "", "refresh_token": "", "access_key": accessKey, "openai_rt": ""}, nil
+	return parseSunnyURLAPIMailboxLine(raw)
 }
 
 func (s *Server) sunnyImportMailboxes(w http.ResponseWriter, r *http.Request) {
@@ -1892,18 +1801,11 @@ func (s *Server) sunnyLatestMail(w http.ResponseWriter, r *http.Request, m *Sunn
 	} else if normalizeSunnyMailboxType(m.MailboxType) == "domain" {
 		payload, err = s.domainMailLatestMail(mailAccessKey, mailEmail, limit)
 	} else if normalizeSunnyMailboxType(m.MailboxType) == "apple" {
-		switch normalizeSunnyMailboxChannel(m.MailboxType, m.MailboxChannel) {
-		case "url_api":
-			if strings.TrimSpace(m.AccessKey) == "" {
-				writeError(w, http.StatusUnprocessableEntity, "该账号未配置 url_api 邮件收码接口")
-				return
-			}
-			payload, err = fetchURLAPILatestMail(m.Email, m.AccessKey, limit, proxyURL)
-		case "xbovo":
-			payload, err = fetchXbovoLatestMail(m.Email, m.AccessKey, limit, proxyURL)
-		default:
-			err = &outlookMailError{Code: "mailbox_channel_unsupported", Category: "format", HTTPStatus: http.StatusUnprocessableEntity, UserMessage: "暂不支持该 iCloud 邮箱渠道", Terminal: true}
+		if strings.TrimSpace(m.AccessKey) == "" {
+			writeError(w, http.StatusUnprocessableEntity, "该账号未配置 iCloud 邮件取件 URL")
+			return
 		}
+		payload, err = fetchURLAPILatestMail(m.Email, m.AccessKey, limit, proxyURL)
 	} else {
 		payload, err = fetchOutlookLatestMail(m.Email, m.ClientID, m.RefreshToken, limit, proxyURL)
 	}

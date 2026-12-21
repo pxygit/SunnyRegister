@@ -27,7 +27,7 @@ func TestSunnyURLAPIReimportUpdatesCredentialsAndPreservesLifecycle(t *testing.T
 	const secret = "JBSWY3DPEHPK3PXP"
 	body := map[string]any{
 		"mailbox_type": "apple", "mailbox_channel": "url_api",
-		"lines": "session@example.com----new-chat-password----https://mail.example.test/latest----" + secret,
+		"lines": "session@example.com----https://mail.example.test/latest",
 	}
 	raw, _ := json.Marshal(body)
 	recorder := httptest.NewRecorder()
@@ -40,7 +40,7 @@ func TestSunnyURLAPIReimportUpdatesCredentialsAndPreservesLifecycle(t *testing.T
 	if err := s.db.First(&updated, mailbox.ID).Error; err != nil {
 		t.Fatalf("reload mailbox: %v", err)
 	}
-	if updated.MailboxType != "apple" || updated.MailboxChannel != "url_api" || updated.ChatGPTPassword != "new-chat-password" || updated.AccessKey != "https://mail.example.test/latest" || updated.TOTPSecret != secret {
+	if updated.MailboxType != "apple" || updated.MailboxChannel != "url_api" || updated.ChatGPTPassword != "" || updated.AccessKey != "https://mail.example.test/latest" || updated.TOTPSecret != "" {
 		t.Fatalf("credentials not updated: %#v", updated)
 	}
 	if updated.Status != "已注册" || updated.TrialEligibility != "eligible" || !updated.RegisteredAt.Valid || updated.RegisteredAt.Time.Unix() != registeredAt.Unix() || updated.TrialCheckedAt == nil || updated.TrialCheckedAt.Unix() != trialCheckedAt.Unix() {
@@ -52,7 +52,7 @@ func TestSunnyURLAPIReimportUpdatesCredentialsAndPreservesLifecycle(t *testing.T
 	}
 
 	summary := serializeSunnyMailboxList(updated, s.sunnyGroupMap(), "plus", "access-token", 1, "eligible", true)
-	if summary["has_chatgpt_password"] != true || summary["has_totp_secret"] != true {
+	if summary["has_chatgpt_password"] != false || summary["has_totp_secret"] != false {
 		t.Fatalf("credential flags missing: %#v", summary)
 	}
 	for _, key := range []string{"password", "chatgpt_password", "totp_secret", "client_id", "refresh_token", "access_key", "raw"} {
@@ -66,7 +66,7 @@ func TestSunnyURLAPIReimportUpdatesCredentialsAndPreservesLifecycle(t *testing.T
 	if updated.Raw != "session@example.com----https://mail.example.test/latest" {
 		t.Fatalf("stored mailbox credential=%q", updated.Raw)
 	}
-	if got := sunnySub2Notes(updated, sunnyMailboxCredentialLine(updated)); got != "邮箱凭证：session@example.com----https://mail.example.test/latest\n密码2FA：session@example.com----new-chat-password----"+secret {
+	if got := sunnySub2Notes(updated, sunnyMailboxCredentialLine(updated)); got != "邮箱凭证：session@example.com----https://mail.example.test/latest" {
 		t.Fatalf("sub2api notes=%q", got)
 	}
 
@@ -82,10 +82,10 @@ func TestSunnyURLAPIReimportUpdatesCredentialsAndPreservesLifecycle(t *testing.T
 		t.Fatalf("decode summary list: items=%d err=%v body=%s", len(listPayload.Items), err, listRecorder.Body.String())
 	}
 	listed := listPayload.Items[0]
-	if listed["has_chatgpt_password"] != true || listed["has_totp_secret"] != true || listed["has_login_secret"] != true {
+	if listed["has_chatgpt_password"] != false || listed["has_totp_secret"] != false || listed["has_login_secret"] != false {
 		t.Fatalf("summary endpoint omitted credential flags: %#v", listed)
 	}
-	if listed["chatgpt_password_preview"] != "new-••••••" || listed["totp_secret_preview"] != "JBSW••••••" {
+	if listed["chatgpt_password_preview"] != "" || listed["totp_secret_preview"] != "" {
 		t.Fatalf("summary endpoint returned unexpected previews: %#v", listed)
 	}
 	for _, key := range []string{"chatgpt_password", "totp_secret"} {
@@ -127,17 +127,17 @@ func TestSunnyMailboxCredentialEditRequiresExplicitClear(t *testing.T) {
 	}
 }
 
-func TestSunnyXbovoMailboxCredentialEditPreservesPasswordAndTOTP(t *testing.T) {
+func TestSunnyURLAPIMailboxCredentialEditPreservesPasswordAndTOTP(t *testing.T) {
 	s := newSunnySessionTestServer(t)
 	var mailbox SunnyMailbox
 	if err := s.db.Where("email = ?", "session@example.com").First(&mailbox).Error; err != nil {
 		t.Fatalf("load mailbox: %v", err)
 	}
 	if err := s.db.Model(&mailbox).Updates(map[string]any{
-		"mailbox_type": "apple", "mailbox_channel": "xbovo", "access_key": "xbovo-key",
+		"mailbox_type": "apple", "mailbox_channel": "url_api", "access_key": "https://mail.example.test/latest",
 		"chat_gpt_password": "old-password", "totp_secret": "JBSWY3DPEHPK3PXP",
 	}).Error; err != nil {
-		t.Fatalf("prepare xbovo mailbox: %v", err)
+		t.Fatalf("prepare URL API mailbox: %v", err)
 	}
 	update := func(payload map[string]any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(payload)
@@ -146,22 +146,22 @@ func TestSunnyXbovoMailboxCredentialEditPreservesPasswordAndTOTP(t *testing.T) {
 		return recorder
 	}
 	if recorder := update(map[string]any{
-		"mailbox_type": "apple", "mailbox_channel": "xbovo", "access_key": "xbovo-key",
+		"mailbox_type": "apple", "mailbox_channel": "url_api", "access_key": "https://mail.example.test/latest",
 		"chatgpt_password": "new-password", "totp_secret": "MZXW6YTBMZXW6YTB",
 	}); recorder.Code != http.StatusOK {
 		t.Fatalf("credential edit status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
-	if err := s.db.First(&mailbox, mailbox.ID).Error; err != nil || mailbox.ChatGPTPassword != "new-password" || mailbox.TOTPSecret != "MZXW6YTBMZXW6YTB" || mailbox.Raw != "session@example.com----xbovo-key" {
-		t.Fatalf("xbovo credentials not saved: %#v err=%v", mailbox, err)
+	if err := s.db.First(&mailbox, mailbox.ID).Error; err != nil || mailbox.ChatGPTPassword != "new-password" || mailbox.TOTPSecret != "MZXW6YTBMZXW6YTB" || mailbox.Raw != "session@example.com----https://mail.example.test/latest" {
+		t.Fatalf("URL API credentials not saved: %#v err=%v", mailbox, err)
 	}
 	if recorder := update(map[string]any{
-		"mailbox_type": "apple", "mailbox_channel": "xbovo", "access_key": "xbovo-key",
+		"mailbox_type": "apple", "mailbox_channel": "url_api", "access_key": "https://mail.example.test/latest",
 		"chatgpt_password": "", "totp_secret": "",
 	}); recorder.Code != http.StatusOK {
 		t.Fatalf("empty credential edit status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 	if err := s.db.First(&mailbox, mailbox.ID).Error; err != nil || mailbox.ChatGPTPassword != "new-password" || mailbox.TOTPSecret != "MZXW6YTBMZXW6YTB" {
-		t.Fatalf("empty xbovo edit changed credentials: %#v err=%v", mailbox, err)
+		t.Fatalf("empty URL API edit changed credentials: %#v err=%v", mailbox, err)
 	}
 }
 
