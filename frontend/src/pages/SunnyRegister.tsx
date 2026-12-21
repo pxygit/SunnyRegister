@@ -98,10 +98,10 @@ function createRegistrationTaskProgress(taskId: string, stage: RegisterStage, em
 }
 
 type PersistentSessionTaskKind = "refresh-at" | "acquire-rt" | "add-ls" | "trial-check" | "payment-probe" | "access-token-check" | "health-check" | "subscription-check" | "sub2-import" | "rebind";
-type AccountLogKind = PersistentSessionTaskKind | "mail-query" | "edit" | "export" | "delete" | "reverse-proxy";
+type AccountLogKind = PersistentSessionTaskKind;
 type AccountOperationLog = { id: string; kind: AccountLogKind; phase: "process" | "result"; createdAt: string; level: string; message: string; email?: string; detail?: AnyObj };
 type AccountLogSnapshot = Record<AccountLogKind, AccountOperationLog[]>;
-const ACCOUNT_LOG_KINDS: AccountLogKind[] = ["mail-query", "edit", "export", "delete", "reverse-proxy", "sub2-import", "trial-check", "payment-probe", "add-ls", "access-token-check", "refresh-at", "health-check", "subscription-check", "rebind"];
+const ACCOUNT_LOG_KINDS: AccountLogKind[] = ["health-check", "access-token-check", "refresh-at", "trial-check", "payment-probe", "subscription-check", "add-ls", "rebind", "sub2-import"];
 const ACCOUNT_LOG_STORAGE_KEY = "sunnyregister.account-operation-logs";
 // Account task streams can emit thousands of lines. Keep only a bounded, recent window
 // and avoid retaining large API responses in the browser log state.
@@ -3561,9 +3561,7 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
   const [groups,setGroups]=useState<AnyObj[]>([]);
   const [selected,setSelected]=useCachedState<number[]>("session.selected",[]);
   const [selectingAll,setSelectingAll]=useState(false);
-  const [editing,setEditing]=useCachedState<AnyObj|null>("session.editing",null);
   const [fieldLoading,setFieldLoading]=useState<Record<string,boolean>>({});
-  const [mailboxForMail,setMailboxForMail]=useState<AnyObj|null>(null);
   const [maintenanceOpen,setMaintenanceOpen]=useState(false);
   const [failureDetail,setFailureDetail]=useState<{title:string;content:string}|null>(null);
   const [trialCountryPreference,setTrialCountryPreference]=useCachedState<string[]|null>("session.trialCheckCountries",null);
@@ -3582,7 +3580,7 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
   const [accountLogOpen,setAccountLogOpen]=useState(false);
   const [batchExpanded,setBatchExpanded]=useState(false);
   const batchControlsId=useId();
-  const [accountLogKind,setAccountLogKind]=useState<AccountLogKind>("mail-query");
+  const [accountLogKind,setAccountLogKind]=useState<AccountLogKind>("health-check");
   const [terminatingAccountLog,setTerminatingAccountLog]=useState(false);
   const renewalTaskStateRef = useRef<Record<string, SessionTaskState>>({});
   const activeSessionTasks = persistentTasks.filter((task)=>task.state === "running");
@@ -3704,15 +3702,12 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
   async function exp(ids?: number[], format = exportFormat){
     const sessionIds = ids?.length ? ids : selected;
     if (!sessionIds.length) { notify("fail", t.selectExportRows); return; }
-    appendAccountOperationLog("export", "process", `开始导出 ${sessionIds.length} 个账户（${format.toUpperCase()}）`, "info");
     try{const {blob,filename}=await apiDownload("/sunny/sessions/export",{method:"POST",body:JSON.stringify({format, session_ids: sessionIds})});triggerBrowserDownload(blob,filename);notify("ok",t.done)}
-    catch(e:any){appendAccountOperationLog("export", "result", `导出失败：${e.message||String(e)}`, "error");notify("fail",e.message||String(e))}
-    finally { appendAccountOperationLog("export", "result", "导出操作结束"); }
+    catch(e:any){notify("fail",e.message||String(e))}
   }
   async function del(row: AnyObj) {
-    appendAccountOperationLog("delete", "process", `开始删除账户：${row.email || row.id}`, "info", row.email);
-    try { await apiFetch(`/sunny/sessions/${row.id}`, { method:"DELETE" }); appendAccountOperationLog("delete", "result", `删除完成：${row.email || row.id}`, "info", row.email); notify("ok", t.done); setSelected((old)=>old.filter((id)=>id!==row.id)); void load(); }
-    catch(e:any){ appendAccountOperationLog("delete", "result", `删除失败：${e.message || String(e)}`, "error", row.email); notify("fail", e.message || String(e)); }
+    try { await apiFetch(`/sunny/sessions/${row.id}`, { method:"DELETE" }); notify("ok", t.done); setSelected((old)=>old.filter((id)=>id!==row.id)); void load(); }
+    catch(e:any){ notify("fail", e.message || String(e)); }
   }
   async function refreshSessionList() {
     try { await load(); notify("ok", t.refreshDone); }
@@ -3911,12 +3906,6 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
     if (sortBy === field) setTimeSort(nextSortOrder(timeSort));
     else { setSortBy(field); setTimeSort("desc"); }
   }
-  async function openSessionMail(row: AnyObj) {
-    if (!row.mailbox_id) { notify("fail", t.noMailbox); return; }
-    appendAccountOperationLog("mail-query", "process", `开始查询邮件：${row.email || "未知邮箱"}`, "info", row.email);
-    try { setMailboxForMail(await apiFetch(`/sunny/mailboxes/${row.mailbox_id}`)); appendAccountOperationLog("mail-query", "result", `邮件查询完成：${row.email || "未知邮箱"}`, "info", row.email); }
-    catch(e:any) { appendAccountOperationLog("mail-query", "result", `邮件查询失败：${e.message || String(e)}`, "error", row.email); notify("fail", e.message || String(e)); }
-  }
   async function copySessionField(row: AnyObj, field: SessionFieldName) {
     const key = `${row.id}:${field}`;
     if (fieldLoading[key]) return;
@@ -4076,14 +4065,14 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
           {t === zh ? "批量操作" : "Batch actions"}<ChevronDown className={cn("h-4 w-4",batchExpanded&&"rotate-180")}/>
         </button>
         <div id={batchControlsId} className="sr-batch-actions" data-expanded={batchExpanded}>
-          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchRebindBusy&&"is-running")} aria-busy={batchRebindBusy} disabled={batchRebindBusy || selected.length===0} title="将选中账户换绑为自建域名邮箱" onClick={()=>void rebindAccounts(selected)}>{batchRebindBusy?<Loader2 className="h-4 w-4 animate-spin"/>:<RotateCw className="h-4 w-4"/>}{batchRebindBusy?"换绑中":"换绑"}</button></div>
-          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchSub2Busy&&"is-running")} aria-busy={batchSub2Busy} disabled={batchSub2Busy || selected.length===0} title={selected.length===0?t.sub2NoSelection:t.importSub2API} onClick={()=>void importSub2API(selected)}>{batchSub2Busy?<Loader2 className="h-4 w-4 animate-spin"/>:<Upload className="h-4 w-4"/>}{batchSub2Busy?t.importingSub2API:"反代"}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-health",batchHealthBusy&&"is-running")} aria-busy={batchHealthBusy} disabled={healthBusy || selected.length === 0} title={selected.length === 0 ? t.healthNoSelection : t.healthCheck} onClick={()=>runHealthCheck(selected)}>{batchHealthBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <Activity className="h-4 w-4"/>}{batchHealthBusy ? t.healthChecking : t.healthCheck}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchATCheckBusy&&"is-running")} aria-busy={batchATCheckBusy} disabled={batchATCheckBusy || selected.length === 0 || selected.some((id)=>atCheckingSessionIds.includes(id)||refreshingSessionIds.includes(id))} title={selected.length === 0 ? t.refreshATNoSelection : t.refreshAT} onClick={()=>refreshAccessTokens(selected)}>{batchATCheckBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}{batchATCheckBusy ? t.refreshingAT : t.refreshAT}</button></div>
           <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchTrialBusy&&"is-running")} aria-busy={batchTrialBusy} disabled={batchTrialBusy || selected.length === 0} title={selected.length === 0 ? t.trialNoSelection : t.trialCheck} onClick={()=>void openTrialCountryDialog(selected)}>{batchTrialBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <Sparkles className="h-4 w-4"/>}{batchTrialBusy ? t.trialChecking : t.trialCheck}</button></div>
           <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchPaymentProbeBusy&&"is-running")} aria-busy={batchPaymentProbeBusy} disabled={batchPaymentProbeBusy || selected.length === 0} title={selected.length === 0 ? t.paymentProbeNoSelection : t.paymentProbe} onClick={()=>void openPaymentProbeDialog(selected)}>{batchPaymentProbeBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <CreditCard className="h-4 w-4"/>}{batchPaymentProbeBusy ? t.paymentProbing : t.paymentProbe}</button></div>
-          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchLoginSecretBusy&&"is-running")} aria-busy={batchLoginSecretBusy} disabled={batchLoginSecretBusy || selected.length === 0} title={selected.length === 0 ? t.addLoginSecretNoSelection : t.addLoginSecret} onClick={()=>addLoginSecrets(selected)}>{batchLoginSecretBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <KeyRound className="h-4 w-4"/>}{batchLoginSecretBusy ? t.addingLoginSecret : t.addLoginSecret}</button></div>
-          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchATCheckBusy&&"is-running")} aria-busy={batchATCheckBusy} disabled={batchATCheckBusy || selected.length === 0 || selected.some((id)=>atCheckingSessionIds.includes(id)||refreshingSessionIds.includes(id))} title={selected.length === 0 ? t.refreshATNoSelection : t.refreshAT} onClick={()=>refreshAccessTokens(selected)}>{batchATCheckBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}{batchATCheckBusy ? t.refreshingAT : t.refreshAT}</button></div>
-          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-health",batchHealthBusy&&"is-running")} aria-busy={batchHealthBusy} disabled={healthBusy || selected.length === 0} title={selected.length === 0 ? t.healthNoSelection : t.healthCheck} onClick={()=>runHealthCheck(selected)}>{batchHealthBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <Activity className="h-4 w-4"/>}{batchHealthBusy ? t.healthChecking : t.healthCheck}</button></div>
           <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-health",batchSubscriptionBusy&&"is-running")} aria-busy={batchSubscriptionBusy} disabled={subscriptionCheckingSessionIds.length > 0 || selected.length === 0} title={selected.length === 0 ? t.subscriptionNoSelection : t.subscriptionCheck} onClick={()=>runSubscriptionCheck(selected)}>{batchSubscriptionBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <Crown className="h-4 w-4"/>}{batchSubscriptionBusy ? t.subscriptionChecking : t.subscriptionCheck}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchLoginSecretBusy&&"is-running")} aria-busy={batchLoginSecretBusy} disabled={batchLoginSecretBusy || selected.length === 0} title={selected.length === 0 ? t.addLoginSecretNoSelection : t.addLoginSecret} onClick={()=>addLoginSecrets(selected)}>{batchLoginSecretBusy ? <Loader2 className="h-4 w-4 animate-spin"/> : <KeyRound className="h-4 w-4"/>}{batchLoginSecretBusy ? t.addingLoginSecret : t.addLoginSecret}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchRebindBusy&&"is-running")} aria-busy={batchRebindBusy} disabled={batchRebindBusy || selected.length===0} title="将选中账户换绑为自建域名邮箱" onClick={()=>void rebindAccounts(selected)}>{batchRebindBusy?<Loader2 className="h-4 w-4 animate-spin"/>:<RotateCw className="h-4 w-4"/>}{batchRebindBusy?"换绑中":"换绑"}</button></div>
+          <div className="sr-batch-action"><button className={cn("sr-text-btn sr-action-info",batchSub2Busy&&"is-running")} aria-busy={batchSub2Busy} disabled={batchSub2Busy || selected.length===0} title={selected.length===0?t.sub2NoSelection:t.importSub2API} onClick={()=>void importSub2API(selected)}>{batchSub2Busy?<Loader2 className="h-4 w-4 animate-spin"/>:<Upload className="h-4 w-4"/>}{batchSub2Busy?t.importingSub2API:"反代"}</button></div>
         </div>
       </div>
     </div>
@@ -4109,17 +4098,15 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
           const renewalView=renewalViewForSession(persistentTasks,s);
           return <Fragment key={s.id}>
             <tr><td><input type="checkbox" aria-label={s.email} checked={selectedIds.has(s.id)} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,s.id])) : selected.filter((id)=>id!==s.id))}/></td><td title={s.email}>{s.email}</td><td title={s.rebind_email || "-"}>{s.rebind_email || "-"}</td><td title={s.group_name || "-"}>{s.group_name || "-"}</td><td><StatusBadge t={t} status={s.status || "已注册"} /></td><td><PlanTypeBadge value={s.plan_type} /></td><td>{s.has_login_secret ? <button className="sr-session-field-button" disabled={lsLoading} onClick={()=>void copySessionField(s,"login_secret")}>{lsLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "LS"}</button> : "-"}</td><td>{s.has_secret_key ? <button className="sr-session-field-button" disabled={skLoading} onClick={()=>void copySessionField(s,"secret_key")}>{skLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "SK"}</button> : "-"}</td><td>{s.has_access_token ? <button className="sr-session-field-button" disabled={atLoading} onClick={()=>void copySessionField(s,"access_token")}>{atLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "AT"}</button> : "-"}</td><td>{s.has_refresh_token ? <button className="sr-session-field-button" disabled={rtLoading} onClick={()=>void copySessionField(s,"refresh_token")}>{rtLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "RT"}</button> : <button className="sr-session-field-button text-slate-400" disabled={acquiringRT} title={t.acquiringRT} onClick={()=>void acquireRefreshToken(s)}>{acquiringRT ? <Loader2 className="h-4 w-4 animate-spin"/> : t.acquireRT}</button>}</td><td><TrialEligibilityBadge t={t} row={s}/></td><td><PaymentMethodsBadge row={s}/></td><td>{s.access_token_status === "renewal_failed" ? <FailureState label={t.atRenewalFailed} detail={s.access_token_error} onOpen={setFailureDetail}/> : s.access_token_status === "invalid" ? <FailureState label={t.atInvalidOrExpired} detail={s.access_token_error} onOpen={setFailureDetail}/> : s.access_token_status === "probe_blocked" ? <FailureState label={t.atProbeBlocked} detail={s.access_token_error} onOpen={setFailureDetail}/> : s.access_token_status === "probe_failed" ? <FailureState label={t.atProbeFailed} detail={s.access_token_error} onOpen={setFailureDetail}/> : formatDateTime(s.access_token_expires_at)}</td><td>{s.health_check_status === "failed" ? <FailureState label={t.accountHealthCheckFailed} detail={s.health_check_error} onOpen={setFailureDetail}/> : formatDateTime(s.last_health_checked_at)}</td><td><RowActions label={s.email} busy={refreshing || checkingAT || checkingHealth || checkingSubscription || checkingTrial || probingPayment || importingSub2 || rebinding || addingLoginSecretSessionIds.includes(Number(s.id))}>
-                <button className="sr-link" onClick={()=>void openSessionMail(s)}>{t.queryMail}</button>
-                <button className="sr-link" onClick={()=>setEditing(s)}>{t.edit}</button>
-                <button className="sr-link inline-flex items-center gap-1" disabled={rebinding} onClick={()=>void rebindAccounts([s.id],s)}>{rebinding?<Loader2 className="h-4 w-4 animate-spin"/>:<RotateCw className="h-4 w-4"/>}{rebinding?"换绑中":"换绑"}</button>
                 <button className="sr-link" onClick={()=>exp([s.id],"sub")}><Download size={16} aria-hidden="true"/>{t.export}</button>
-                <button className="sr-link inline-flex items-center gap-1" disabled={importingSub2} onClick={()=>void importSub2API([s.id],s)}>{importingSub2?<Loader2 className="h-4 w-4 animate-spin"/>:<Upload className="h-4 w-4"/>}{importingSub2?t.importingSub2API:"反代"}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={checkingHealth} onClick={()=>runHealthCheck([s.id],s)}>{checkingHealth ? <Loader2 className="inline h-4 w-4 animate-spin"/> : <Activity className="inline h-4 w-4"/>}{checkingHealth ? t.healthChecking : t.healthCheck}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={refreshing || checkingAT} onClick={()=>refreshAccessTokens([s.id],s)}>{refreshing || checkingAT ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}{t.updateAT}</button>
                 <button className="sr-link inline-flex items-center gap-1" disabled={!trialCheckable(s) || checkingTrial} title={!trialCheckable(s) ? t.trialUnavailable : t.trialCheck} onClick={()=>runTrialCheck([s.id],s)}>{checkingTrial ? <Loader2 className="h-4 w-4 animate-spin"/> : <Sparkles className="h-4 w-4"/>}{checkingTrial ? t.trialChecking : t.trialCheck}</button>
                 <button className="sr-link inline-flex items-center gap-1" disabled={!s.has_access_token || probingPayment} title={!s.has_access_token?t.paymentProbeUnavailable:t.paymentProbe} onClick={()=>void openPaymentProbeDialog([s.id],s)}>{probingPayment?<Loader2 className="h-4 w-4 animate-spin"/>:<CreditCard className="h-4 w-4"/>}{probingPayment?t.paymentProbing:t.paymentProbe}</button>
-                <button className="sr-link inline-flex items-center gap-1" disabled={addingLoginSecretSessionIds.includes(Number(s.id))} title={t.addLoginSecret} onClick={()=>addLoginSecrets([s.id],s)}>{addingLoginSecretSessionIds.includes(Number(s.id))?<Loader2 className="h-4 w-4 animate-spin"/>:<KeyRound className="h-4 w-4"/>}{addingLoginSecretSessionIds.includes(Number(s.id))?t.addingLoginSecret:t.addLoginSecret}</button>
-                <button className="sr-link inline-flex items-center gap-1" disabled={refreshing || checkingAT} onClick={()=>refreshAccessTokens([s.id],s)}>{refreshing || checkingAT ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}{t.updateAT}</button>
-                <button className="sr-link inline-flex items-center gap-1" disabled={checkingHealth} onClick={()=>runHealthCheck([s.id],s)}>{checkingHealth ? <Loader2 className="inline h-4 w-4 animate-spin"/> : <Activity className="inline h-4 w-4"/>}{checkingHealth ? t.healthChecking : t.healthCheck}</button>
                 <button className="sr-link" disabled={subscriptionCheckingSessionIds.length > 0} onClick={()=>runSubscriptionCheck([s.id],s)}>{checkingSubscription ? <Loader2 className="inline h-4 w-4 animate-spin"/> : <Crown className="inline h-4 w-4"/>}{checkingSubscription ? t.subscriptionChecking : t.subscriptionCheck}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={addingLoginSecretSessionIds.includes(Number(s.id))} title={t.addLoginSecret} onClick={()=>addLoginSecrets([s.id],s)}>{addingLoginSecretSessionIds.includes(Number(s.id))?<Loader2 className="h-4 w-4 animate-spin"/>:<KeyRound className="h-4 w-4"/>}{addingLoginSecretSessionIds.includes(Number(s.id))?t.addingLoginSecret:t.addLoginSecret}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={rebinding} onClick={()=>void rebindAccounts([s.id],s)}>{rebinding?<Loader2 className="h-4 w-4 animate-spin"/>:<RotateCw className="h-4 w-4"/>}{rebinding?"换绑中":"换绑"}</button>
+                <button className="sr-link inline-flex items-center gap-1" disabled={importingSub2} onClick={()=>void importSub2API([s.id],s)}>{importingSub2?<Loader2 className="h-4 w-4 animate-spin"/>:<Upload className="h-4 w-4"/>}{importingSub2?t.importingSub2API:"反代"}</button>
                 <ConfirmBubble message={t.confirmDeleteMailbox} detail={s.email} onConfirm={()=>del(s)}><button className="sr-link text-red-500"><Trash2 size={16} aria-hidden="true"/>{t.delete}</button></ConfirmBubble>
               </RowActions></td></tr>
             {loginSecretView && <SessionInlineProgressRow view={loginSecretView} label={t.progressSteps?.[loginSecretView.progress.checkpoint] || loginSecretView.progress.checkpoint} closeTitle={t.closeLoginSecretProgress}/>}
@@ -4130,8 +4117,6 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
       </ResizableDataTable>
     </div>
     <PaginationBar t={t} total={total} page={page} pageSize={pageSize} setPage={setPage} setPageSize={setPageSize} />
-    {editing && <SessionEditModal t={t} item={editing} groups={groups} onClose={()=>setEditing(null)} onSaved={()=>{ appendAccountOperationLog("edit", "result", `编辑完成：${editing.email || editing.id}`, "info", editing.email); setEditing(null); notify("ok", t.done); void load(); }} notify={notify}/>}
-    {mailboxForMail && <MailboxMailModal t={t} mailbox={mailboxForMail} onClose={()=>setMailboxForMail(null)} notify={notify}/>}
     {maintenanceOpen && <MaintenanceSettingsModal t={t} notify={notify} onClose={()=>setMaintenanceOpen(false)}/>}
     {failureDetail && <FailureDetailModal t={t} value={failureDetail} onClose={()=>setFailureDetail(null)}/>}
     {trialCountryDialog && <CountryProbeModal title={t.trialCountryTitle} hint={t.trialCountryHint} empty={t.trialCountryEmpty} start={t.trialStart} t={t} countries={trialCountries} selected={trialCountrySelection} loading={trialCountriesLoading} onToggle={(country)=>setTrialCountrySelection((old)=>old.includes(country)?old.filter((value)=>value!==country):[...old,country])} onSelectAll={()=>setTrialCountrySelection(trialCountries)} onClear={()=>setTrialCountrySelection([])} onClose={()=>setTrialCountryDialog(null)} onConfirm={confirmTrialCountries}/>}
@@ -4195,10 +4180,9 @@ function CountryProbeModal({t,title,hint,empty,start,countries,selected,loading,
 }
 
 const ACCOUNT_LOG_LABELS: Record<AccountLogKind, string> = {
-  "mail-query": "邮件查询", edit: "编辑", export: "导出", delete: "删除", "reverse-proxy": "反代",
-  "trial-check": "试用检测", "payment-probe": "支付检测", "add-ls": "添加LS",
-  "access-token-check": "AT检测", "refresh-at": "AT续期", "health-check": "测活", "subscription-check": "订阅检测", rebind: "邮箱换绑",
-  "acquire-rt": "获取RT", "sub2-import": "反代导入",
+  "health-check": "测活", "access-token-check": "AT检测", "refresh-at": "AT续期",
+  "trial-check": "试用检测", "payment-probe": "支付检测", "subscription-check": "订阅检测",
+  "add-ls": "添加LS", rebind: "邮箱换绑", "sub2-import": "反代导入", "acquire-rt": "获取RT",
 };
 
 function AccountLogFloat({ t, open, kind, logs, canCancel, cancelling, onCancel, onToggle, onKindChange, onClear }: { t: typeof zh; open: boolean; kind: AccountLogKind; logs: AccountOperationLog[]; canCancel: boolean; cancelling: boolean; onCancel: () => void; onToggle: () => void; onKindChange: (kind: AccountLogKind) => void; onClear: () => void }) {
@@ -4258,54 +4242,6 @@ function MaintenanceSettingsModal({t,notify,onClose}:{t:typeof zh;notify:(type:"
   return <PagePortal><div className="sr-modal-mask"><div className="sr-modal sr-feature-config-modal relative"><ListLoadingOverlay loading={loading} label={t.loadingData}/><div className="sr-modal-head"><h3>{t.maintenanceSettings}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div><div className="sr-modal-body space-y-4">{scheduleSection("health",t.healthSchedule,"health_concurrency",16)}{scheduleSection("at",t.atSchedule,"at_concurrency",6)}<section className="sr-maintenance-section"><strong>{labels.concurrencySettings}</strong><div className="sr-feature-concurrency-grid mt-4">{concurrencyFields.map(([key,label,maximum])=><div key={key}><Label>{label}</Label><Input type="number" min={1} max={maximum} value={form[key]||1} onChange={(e)=>setNumber(key,e.target.value)}/></div>)}</div></section></div><div className="sr-modal-foot"><button onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={loading} onClick={save}><Save className="mr-2 h-4 w-4"/>{t.saveSettings}</Button></div></div></div></PagePortal>;
 }
 
-function SessionEditModal({ t, item, groups, onClose, onSaved, notify }: { t: typeof zh; item: AnyObj; groups: AnyObj[]; onClose:()=>void; onSaved:()=>void; notify:(type:"ok"|"fail", text:string)=>void }) {
-  const [form,setForm]=useState<AnyObj>({...item});
-  const [loading,setLoading]=useState(true);
-  useEffect(()=>{
-    let active=true;
-    appendAccountOperationLog("edit", "process", `开始编辑：${item.email || item.id}`, "info", item.email);
-    setLoading(true);
-    apiFetch(`/sunny/sessions/${item.id}`)
-      .then((res)=>{if(active)setForm(res||item);})
-      .catch((e:any)=>notify("fail",e.message||String(e)))
-      .finally(()=>{if(active)setLoading(false);});
-    return ()=>{active=false;};
-  },[item.id]);
-  async function save() {
-    if (loading) return;
-    const email = String(form.email || "").trim();
-    if (String(form.rebind_mailbox_api || "").trim() && !String(form.rebind_email || "").trim()) {
-      notify("fail", "填写换绑邮箱 API 前必须先填写换绑邮箱名");
-      return;
-    }
-    if (!email || !email.includes("@")) {
-      notify("fail", t.validationFailed);
-      return;
-    }
-    try {
-      await apiFetch(`/sunny/sessions/${item.id}`, { method:"PUT", body:JSON.stringify({ email, status:form.status, group_id:Number(form.group_id || 0), plan_type:form.plan_type, trial_eligibility:form.trial_eligibility || "unknown", access_token:form.access_token, refresh_token:form.refresh_token, session_json:form.session_json, rebind_email:form.rebind_email, rebind_mailbox_api:form.rebind_mailbox_api }) });
-      onSaved();
-    } catch(e:any) { notify("fail", e.message || String(e)); }
-  }
-  return <PagePortal><div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal relative">
-    <ListLoadingOverlay loading={loading} label={t.loadingData}/>
-    <div className="sr-modal-head"><h3>{t === zh ? "编辑账户" : "Edit account"}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
-    <div className="sr-modal-body space-y-4">
-      <div className="grid gap-4 md:grid-cols-2">
-        <div><Label>{t.email}</Label><Input type="email" value={form.email || ""} onChange={(e)=>setForm({...form,email:e.target.value})} /></div>
-        <div><Label>换绑邮箱名</Label><Input type="email" value={form.rebind_email || ""} onChange={(e)=>setForm({...form,rebind_email:e.target.value})} placeholder="未换绑" /></div>
-        <div><Label>{t.status}</Label><SelectBox value={form.status||"已注册"} onChange={(v)=>setForm({...form,status:String(v)})} options={SESSION_STATUS_OPTIONS.map((s)=>({value:s,label:t.statusLabels[s as keyof typeof t.statusLabels] || s}))} /></div>
-        <div><Label>{t.trialEligibility}</Label><SelectBox value={form.trial_eligibility || "unknown"} onChange={(v)=>setForm({...form,trial_eligibility:String(v)})} options={TRIAL_ELIGIBILITY_OPTIONS.map((value)=>({value,label:trialEligibilityLabel(t,value)}))} /></div>
-        <div><Label>{t.mailboxGroup}</Label><SelectBox value={String(form.group_id || "")} onChange={(v)=>setForm({...form,group_id:Number(v)})} options={groups.map((group)=>({value:String(group.id),label:String(group.name || group.id)}))} /></div>
-        <div><Label>{t.planType}</Label><SelectBox value={String(form.plan_type || "free")} onChange={(v)=>setForm({...form,plan_type:String(v)})} options={SESSION_PLAN_OPTIONS.map((plan)=>({value:plan,label:formatPlanType(plan)}))} /></div>
-      </div>
-      <div><Label>{t.accessToken}</Label><Textarea className="min-h-24 rounded-[14px]" value={form.access_token||""} onChange={(e)=>setForm({...form,access_token:e.target.value})}/></div>
-      <div><Label>{t.sessionRefreshToken}</Label><Textarea className="min-h-20 rounded-[14px]" value={form.refresh_token||""} onChange={(e)=>setForm({...form,refresh_token:e.target.value})}/></div>
-      <div><Label>换绑邮箱 API</Label><Textarea className="min-h-20 rounded-[14px]" value={form.rebind_mailbox_api||""} onChange={(e)=>setForm({...form,rebind_mailbox_api:e.target.value})} placeholder="可填写任意邮箱取件 API 或凭证"/></div>
-    </div>
-    <div className="sr-modal-foot"><button onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={loading} onClick={save}><Save className="mr-2 h-4 w-4"/>{t.save}</Button></div>
-  </div></div></PagePortal>;
-}
 function logModuleLabel(t: typeof zh, module: string) {
   const map: Record<string,string> = {
     "Proxy": t.logProxy, "代理": t.logProxy,
