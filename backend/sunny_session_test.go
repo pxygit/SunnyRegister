@@ -31,10 +31,14 @@ func newSunnySessionTestServer(t *testing.T) *Server {
 		t.Fatalf("get test database: %v", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
+	return seedSunnySessionTestServer(t, db)
+}
+
+func seedSunnySessionTestServer(t *testing.T, db *gorm.DB) *Server {
+	t.Helper()
 	if err := db.AutoMigrate(&SunnyMailboxGroup{}, &SunnyMailbox{}, &SunnyAccount{}, &SunnySession{}, &Task{}, &TaskEvent{}, &SunnyKVConfig{}, &SunnyProxy{}, &AuditSetting{}); err != nil {
 		t.Fatalf("migrate test database: %v", err)
 	}
-	ensureSunnySchema(db)
 	now := time.Now()
 	mailbox := SunnyMailbox{
 		Email: "session@example.com", Password: "mailbox-password", ClientID: "client-id",
@@ -1173,7 +1177,7 @@ func TestSunnyAccessTokenProbeClassifiesAuthenticationResponses(t *testing.T) {
 		{name: "expired", statusCode: http.StatusUnauthorized, contentType: "application/json", body: `{"error":{"message":"Your authentication token has been invalidated.","type":"invalid_request_error","code":"token_invalidated"},"status":401}`, wantStatus: "invalid", wantError: true},
 		{name: "auth forbidden", statusCode: http.StatusForbidden, contentType: "application/json", body: `{"error":"invalid access token"}`, wantStatus: "invalid", wantError: true},
 		{name: "cloudflare forbidden", statusCode: http.StatusForbidden, contentType: "text/html", body: `<html>blocked</html>`, wantStatus: "blocked", wantError: true},
-		{name: "rate limited", statusCode: http.StatusTooManyRequests, contentType: "application/json", body: `{}`, wantStatus: "valid"},
+		{name: "rate limited", statusCode: http.StatusTooManyRequests, contentType: "application/json", body: `{}`, wantStatus: "probe_failed", wantError: true},
 		{name: "upstream failure", statusCode: http.StatusBadGateway, contentType: "text/html", body: `<html>bad gateway</html>`, wantStatus: "probe_failed", wantError: true},
 	}
 

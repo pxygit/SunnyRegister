@@ -33,6 +33,15 @@ class AccessTokenProbeTests(unittest.TestCase):
         self.assertEqual(result["status"], "invalid")
         self.assertIn("token_invalidated", result["error"])
 
+    def test_revoked_error_is_specific_and_does_not_echo_response_body(self) -> None:
+        result = _classify(FakeResponse(401, {"error": {"code": "token_revoked", "message": "private detail"}}))
+        self.assertEqual(result["status"], "invalid")
+        self.assertEqual(result["error_code"], "token_revoked")
+        self.assertNotIn("private detail", result["error"])
+
+    def test_rate_limit_does_not_confirm_validity(self) -> None:
+        self.assertEqual(_classify(FakeResponse(429, {}))["status"], "probe_failed")
+
     def test_models_response_is_valid(self) -> None:
         result = _classify(FakeResponse(200, {"title": "ChatGPT", "models": [], "versions": []}))
         self.assertEqual(result["status"], "valid")

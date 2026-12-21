@@ -56,16 +56,28 @@ class FakeRefreshDB:
         self.marked_status = str(_args[1])
         return None
 
-    def mark_access_token_renewal_failed(self, _email, error=""):
-        self.renewal_failure = str(error)
+    def fetch_session_by_account_id(self, account_id):
+        assert account_id == 7
+        return self.fetch_session_by_email("registered@example.com")
+
+    def mark_access_token_probe(self, _email, status, error="", *, expected_token=None, account_id=0):
+        if expected_token is not None and self.access_token != expected_token:
+            return False
+        self.probe_status = status
+        if status == "renewal_failed":
+            self.renewal_failure = str(error)
+        return True
 
     def mark_account_deactivated(self, _email, error=""):
         self.deactivated_error = str(error)
 
-    def discard_unverified_access_token(self, _email, access_token, _error=""):
+    def discard_unverified_access_token(self, _email, access_token, _error="", *, account_id=0):
+        if self.access_token != access_token:
+            return False
         self.discarded_token = str(access_token)
-        if self.access_token == access_token:
-            self.access_token = ""
+        self.access_token = ""
+        self.probe_status = "invalid"
+        return True
 
 
 def test_login_secret_callback_account_deactivated_is_promoted_to_terminal_error():
@@ -170,6 +182,69 @@ class RefreshSessionTests(unittest.TestCase):
         self.assertIn("二次验活失败", errors[0])
         self.assertEqual(db.discarded_token, "at_unverified")
         self.assertEqual(items[0]["status"], "failed")
+
+    def test_revoked_at_does_not_turn_a_successful_login_into_a_login_failure(self):
+        db = FakeRefreshDB()
+        db.access_token = "before"
+
+        def login(*_args):
+            db.access_token = "after"
+            return True, {"account_id": 7, "has_access_token": True}
+
+        rejection = {"status": "invalid", "http_status": 401, "error_code": "token_revoked"}
+        with (patch.object(worker, "_run_one", side_effect=login),
+              patch.object(worker, "probe_access_token", side_effect=[{"status": "invalid"}, rejection])):
+            ok, errors, items = worker._refresh_sessions(db, {"account_ids": [7]})
+        summary = worker._token_maintenance_result(ok, errors, items)
+        self.assertEqual((summary["valid"], summary["secondary_invalid"], summary["failed"]), (0, 1, 1))
+        self.assertEqual((summary["login_succeeded"], summary["login_failed"]), (1, 0))
+        self.assertTrue(items[0]["token_changed"])
+        self.assertFalse(items[0]["verified"])
+        self.assertEqual(items[0]["error_category"], "token_revoked")
+        self.assertEqual(db.probe_status, "invalid")
+        self.assertEqual(db.renewal_failure, "")
+        self.assertIn("登录成功", errors[0])
+        self.assertNotIn("after", str(summary))
+
+    def test_unconfirmed_and_cancelled_probes_do_not_discard_session(self):
+        for result in [{"status": "blocked"}, {"status": "probe_failed"}, TimeoutError("timeout"), SunnyTaskCancelled("Task cancelled by user")]:
+            with self.subTest(result=result):
+                db = FakeRefreshDB()
+                db.access_token = "saved"
+                with (patch.object(worker, "_run_one", return_value=(True, {"account_id": 7, "has_access_token": True})),
+                      patch.object(worker, "probe_access_token", side_effect=[{"status": "invalid"}, result])):
+                    if isinstance(result, SunnyTaskCancelled):
+                        with self.assertRaises(SunnyTaskCancelled):
+                            worker._refresh_sessions(db, {"account_ids": [7]})
+                    else:
+                        ok, errors, items = worker._refresh_sessions(db, {"account_ids": [7]})
+                        self.assertEqual(worker._token_maintenance_result(ok, errors, items)["unconfirmed"], 1)
+                        self.assertFalse(items[0]["token_changed"])
+                        self.assertIn(db.probe_status, ("blocked", "probe_failed"))
+                self.assertEqual(db.access_token, "saved")
+                self.assertEqual(db.discarded_token, "")
+
+    def test_mismatched_saved_owner_does_not_probe_old_session(self):
+        db = FakeRefreshDB()
+        db.access_token = "old"
+        with (patch.object(worker, "_run_one", return_value=(True, {"account_id": 8, "has_access_token": True})),
+              patch.object(worker, "probe_access_token", return_value={"status": "invalid"}) as probe):
+            ok, _, items = worker._refresh_sessions(db, {"account_ids": [7]})
+        self.assertEqual(probe.call_count, 1)
+        self.assertEqual(ok, 0)
+        self.assertEqual(items[0]["secondary_probe"], "superseded")
+        self.assertEqual(db.discarded_token, "")
+
+    def test_additional_verification_is_terminal_and_separate_from_bad_credentials(self):
+        db = FakeRefreshDB()
+        with (patch.object(worker, "_run_one", return_value=(False, "additional_verification_required")) as run,
+              patch.object(worker, "probe_access_token", return_value={"status": "invalid"}) as probe):
+            ok, errors, items = worker._refresh_sessions(db, {"account_ids": [7]})
+        self.assertEqual((run.call_count, probe.call_count), (1, 1))
+        summary = worker._token_maintenance_result(ok, errors, items)
+        self.assertEqual((summary["verification_required"], summary["login_failed"]), (1, 0))
+        self.assertEqual(db.probe_status, "verification_required")
+        self.assertEqual(db.discarded_token, "")
 
     def test_account_deactivated_is_banned_without_retry(self):
         db = FakeRefreshDB()

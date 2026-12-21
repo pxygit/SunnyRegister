@@ -692,6 +692,27 @@ def test_protocol_password_only_login_uses_saved_password_before_adding_2fa() ->
     callback.assert_called_once()
 
 
+@pytest.mark.parametrize("pending", [
+    {"page": {"type": "email_otp_verification"}},
+    {"page": {"type": "email_otp_send"}},
+    {"continue_url": "https://example.org/email-verification/?test=1"},
+])
+def test_extra_verification_never_reads_a_previous_session(pending):
+    account = MailAccount("user@example.org", "", "", "", "", chatgpt_password="sample")
+    flow = ProtocolRegistrationFlow(account, existing_account=True, session=FakeSession([]))
+    flow.auth_page_url = "https://example.org/log-in/password"
+    flow._start_next_auth = Mock()
+    flow._authorize_email = Mock(return_value={"page": {"type": "login_password"}})
+    flow._verify_login_password = Mock(return_value={"page": {"type": "mfa_challenge"}})
+    flow._complete_mfa = Mock(return_value=pending)
+    flow._finish_session = Mock()
+    flow._verify_email = Mock()
+    with pytest.raises(ProtocolRegistrationError, match="additional_verification_required"):
+        flow.run()
+    flow._finish_session.assert_not_called()
+    flow._verify_email.assert_not_called()
+
+
 def test_protocol_rejected_password_falls_back_to_mailbox_otp() -> None:
     account = MailAccount(
         "user@outlook.com", "mail-password", "client", "refresh", "raw",

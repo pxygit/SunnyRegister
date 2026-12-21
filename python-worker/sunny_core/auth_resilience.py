@@ -27,6 +27,8 @@ def classify_auth_failure(error: Any, *, http_status: int = 0) -> AuthFailure:
     status = int(http_status or 0)
     if any(marker in text for marker in ("task cancelled", "任务已取消", "用户已中断")):
         return AuthFailure("cancelled", terminal=True)
+    if "additional_verification_required" in text:
+        return AuthFailure("verification_required", terminal=True)
     if any(marker in text for marker in _ACCOUNT_DISABLED):
         return AuthFailure("account_deactivated", terminal=True)
     if any(marker in text for marker in (

@@ -2419,6 +2419,9 @@ def _run_one_impl(
                 "warning",
                 detail={"email": email, "scope": "selected", "account_deactivated": True},
             )
+        elif failure.category == "verification_required":
+            db.event(f"[{email}] [认证] 仍需额外邮箱验证，已停止本次登录", "warning",
+                     detail={"email": email, "scope": "selected", "verification_required": True})
         elif "Phone verification required" in err_text or "phone verification" in err_text.lower():
             db.mark_mailbox(mailbox_id, "需二验", err_text)
             db.event(f"[{email}] [接码] 账号需要手机号二次验证，但当前没有可用接码配置，本账号流程已停止", "warning", detail={"email": email, "scope": "selected"})
@@ -2524,23 +2527,52 @@ def _refresh_with_retry(db: SunnyDB, refresh_token: str, proxy_url: str) -> dict
     raise RuntimeError(str(last_error or "Refresh Token 续期失败"))
 
 
+class _SecondaryProbeFailure(RuntimeError):
+    def __init__(self, status: str, message: str, *, revoked: bool = False):
+        self.status = status
+        self.revoked = revoked
+        super().__init__(message)
+
+
 def _verify_access_token(access_token: str, proxy_url: str) -> dict[str, Any]:
-    result = probe_access_token(access_token, proxy_url)
-    if result.get("status") != "valid":
-        error = str(result.get("error") or "AT 二次验活未得到有效响应")
-        marker = "token_invalid: " if result.get("status") == "invalid" else ""
-        raise RuntimeError(f"{marker}AT 二次验活失败[{result.get('status') or 'unknown'}]: {error}")
-    return result
-
-
-def _verify_persisted_access_token(db: SunnyDB, email: str, access_token: str, proxy_url: str) -> dict[str, Any]:
     try:
-        return _verify_access_token(access_token, proxy_url)
+        result = probe_access_token(access_token, proxy_url)
     except Exception as exc:
-        discard = getattr(db, "discard_unverified_access_token", None)
-        if callable(discard):
-            discard(email, access_token, str(exc))
+        if _is_cancel_exception(exc):
+            raise
+        raise _SecondaryProbeFailure("probe_failed", "AT 二次验活请求异常，有效性未确认") from exc
+    status = result.get("status")
+    if status == "valid":
+        return result
+    if status == "invalid":
+        detail = str(result.get("error") or "服务端拒绝了此 AT")
+        revoked = result.get("error_code") == "token_revoked" or "token_revoked" in detail.lower()
+        if revoked:
+            detail = "服务端已撤销此 AT (HTTP 401, token_revoked)"
+        raise _SecondaryProbeFailure("invalid", f"AT 二次验活失败[invalid]：{detail}", revoked=revoked)
+    status = "blocked" if status == "blocked" else "probe_failed"
+    detail = str(result.get("error") or "未得到可判定响应")
+    raise _SecondaryProbeFailure(status, f"AT 二次验活未确认[{status}]：{detail}")
+
+
+def _verify_persisted_access_token(
+    db: SunnyDB, email: str, access_token: str, proxy_url: str, *, account_id: int = 0,
+) -> dict[str, Any]:
+    if not access_token:
+        raise _SecondaryProbeFailure("unconfirmed", "登录后未找到本次保存的 AT，未执行二次验活")
+    try:
+        probe = _verify_access_token(access_token, proxy_url)
+    except _SecondaryProbeFailure as exc:
+        if exc.status == "invalid":
+            applied = db.discard_unverified_access_token(email, access_token, str(exc), account_id=account_id)
+        else:
+            applied = db.mark_access_token_probe(email, exc.status, str(exc), expected_token=access_token, account_id=account_id)
+        if applied is False:
+            raise _SecondaryProbeFailure("superseded", "验活期间会话已更新，本次结果已忽略") from exc
         raise
+    if db.mark_access_token_probe(email, "valid", expected_token=access_token, account_id=account_id) is False:
+        raise _SecondaryProbeFailure("superseded", "验活期间会话已更新，本次结果已忽略")
+    return probe
 
 
 def _refresh_sessions_sequential(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[str], list[dict[str, Any]]]:
@@ -2554,14 +2586,20 @@ def _refresh_sessions_sequential(db: SunnyDB, payload: dict[str, Any]) -> tuple[
     for idx, acc in enumerate(accounts, start=index_offset + 1):
         db.ensure_not_cancelled()
         email = acc.get("email") or ""
+        account_id = int(acc.get("id") or 0)
+        login_succeeded = False
+        token_changed = None
         renewal_current = 3
         renewal_total = 10
         _emit_renewal_progress(db, email, renewal_current, renewal_total, "recovery_preparing")
         try:
-            mailbox = db.fetch_mailbox_by_email(email)
+            mailbox_id = int(acc.get("mailbox_id") or 0)
+            fetch_mailbox_by_id = getattr(db, "fetch_mailbox_by_id", None)
+            mailbox = (fetch_mailbox_by_id(mailbox_id) if mailbox_id and callable(fetch_mailbox_by_id) else None) or db.fetch_mailbox_by_email(email)
             rt = acc.get("openai_rt") or ""
             if not rt:
-                sess = db.fetch_session_by_email(email) or {}
+                fetch_session_by_account_id = getattr(db, "fetch_session_by_account_id", None)
+                sess = (fetch_session_by_account_id(account_id) if callable(fetch_session_by_account_id) else None) or db.fetch_session_by_email(email) or {}
                 rt = sess.get("refresh_token") or ""
             renewal_current = 4
             _emit_renewal_progress(db, email, renewal_current, renewal_total, "credentials_loaded")
@@ -2579,7 +2617,9 @@ def _refresh_sessions_sequential(db: SunnyDB, payload: dict[str, Any]) -> tuple[
                     renewal_current = 7
                     _emit_renewal_progress(db, email, renewal_current, renewal_total, "secondary_probe")
                     probe = _verify_access_token(new_access_token, proxy_url)
-                    account_id = int(acc.get("id") or db.upsert_account(email))
+                    account_id = int(acc.get("id") or 0)
+                    if account_id <= 0:
+                        raise RuntimeError("续期账户缺少稳定 account_id")
                     payload2 = {"access_token": new_access_token, "refresh_token": token.get("refresh_token") or rt, "id_token": token.get("id_token", ""), "expires_at": token.get("expires_at"), "session_json": token}
                     renewal_current = 8
                     _emit_renewal_progress(db, email, renewal_current, renewal_total, "saving_session")
@@ -2587,11 +2627,15 @@ def _refresh_sessions_sequential(db: SunnyDB, payload: dict[str, Any]) -> tuple[
                     refreshed_status = "已接码" if payload2["refresh_token"] else "已注册"
                     current_status = str((mailbox or {}).get("status") or acc.get("status") or "")
                     completed_status = _highest_mailbox_progress(current_status, refreshed_status)
-                    db.upsert_account(email, status=_account_status_for_mailbox(completed_status), access_token=payload2["access_token"], openai_rt=payload2["refresh_token"])
-                    db.mark_mailbox_by_email(email, completed_status, openai_rt=payload2["refresh_token"])
+                    db.upsert_account(email, mailbox_id=int(mailbox.get("id") or 0), status=_account_status_for_mailbox(completed_status), access_token=payload2["access_token"], openai_rt=payload2["refresh_token"])
+                    mark_mailbox = getattr(db, "mark_mailbox", None)
+                    if callable(mark_mailbox) and int(mailbox.get("id") or 0) > 0:
+                        mark_mailbox(int(mailbox["id"]), completed_status, openai_rt=payload2["refresh_token"])
+                    else:
+                        db.mark_mailbox_by_email(email, completed_status, openai_rt=payload2["refresh_token"])
                     marker = getattr(db, "mark_access_token_probe", None)
                     if callable(marker):
-                        marker(email, "valid")
+                        marker(email, "valid", expected_token=new_access_token, account_id=account_id)
                     renewal_current = 9
                     _emit_renewal_progress(db, email, renewal_current, renewal_total, "session_saved")
                     items.append({"email": email, "status": "valid", "has_access_token": True, "has_refresh_token": bool(payload2["refresh_token"]), "refresh_method": "refresh_token", "secondary_probe": probe.get("status"), "verified": True})
@@ -2680,31 +2724,27 @@ def _refresh_sessions_sequential(db: SunnyDB, payload: dict[str, Any]) -> tuple[
                 if result_text.startswith(email_prefix):
                     result_text = result_text[len(email_prefix):].strip()
                 raise RuntimeError(result_text)
-            fetch_session_by_account = getattr(db, "fetch_session_by_account_id", None)
-            refreshed_session = (
-                fetch_session_by_account(int(acc.get("id") or 0))
-                if callable(fetch_session_by_account)
-                else None
-            ) or db.fetch_session_by_email(email) or {}
+            login_succeeded = True
+            refreshed_session = db.fetch_session_by_account_id(account_id) or {}
             refreshed_token = str(refreshed_session.get("access_token") or "").strip()
-            if not refreshed_token:
-                raw_session_json = refreshed_session.get("session_json")
-                if isinstance(raw_session_json, str):
-                    try:
-                        raw_session_json = json.loads(raw_session_json)
-                    except (TypeError, ValueError, json.JSONDecodeError):
-                        raw_session_json = {}
-                if isinstance(raw_session_json, dict):
-                    refreshed_token = str(raw_session_json.get("accessToken") or raw_session_json.get("access_token") or "").strip()
+            login_result = result if isinstance(result, dict) else {}
+            # Refuse to validate a different record, a superseded token or a
+            # credential left in a previous session's JSON snapshot.
+            if (int(login_result.get("account_id") or account_id) != account_id
+                    or not login_result.get("has_access_token")):
+                raise _SecondaryProbeFailure("superseded", "登录结果与当前会话不一致，已停止验活，未覆盖已有记录")
             renewal_current = 8
+            token_changed = refreshed_token != str(acc.get("access_token") or "").strip()
             _emit_renewal_progress(db, email, renewal_current, renewal_total, "secondary_probe")
-            probe = _verify_persisted_access_token(db, email, refreshed_token, _proxy_snapshot(payload, idx - 1)["register"])
-            marker = getattr(db, "mark_access_token_probe", None)
-            if callable(marker):
-                marker(email, "valid")
+            if refreshed_token and not token_changed:
+                db.event(f"[{email}] [Session] 登录后 AT 与续期前相同，仍需验活", "warning",
+                         detail={"email": email, "scope": "selected", "token_changed": False})
+            probe = _verify_persisted_access_token(
+                db, email, refreshed_token, _proxy_snapshot(payload, idx - 1)["register"], account_id=account_id,
+            )
             renewal_current = 9
             _emit_renewal_progress(db, email, renewal_current, renewal_total, "session_refreshed")
-            items.append({"email": email, "status": "valid", "has_access_token": True, "has_refresh_token": bool(refreshed_session.get("refresh_token")), "refresh_method": "login", "refresh_token_error": refresh_error, "secondary_probe": probe.get("status"), "verified": True, "login_required": True, "login_succeeded": True})
+            items.append({"email": email, "status": "valid", "has_access_token": True, "has_refresh_token": bool(refreshed_session.get("refresh_token")), "refresh_method": "login", "token_changed": token_changed, "refresh_token_error": refresh_error, "secondary_probe": probe.get("status"), "verified": True, "login_required": True, "login_succeeded": True})
             ok += 1
             _account_event(db, email, "session", "access_token.renewed", f"[{email}] [Session] 已通过登录完成 AT 续期并通过二次验活", account_id=int(acc.get("id") or 0))
             renewal_current = 10
@@ -2712,21 +2752,49 @@ def _refresh_sessions_sequential(db: SunnyDB, payload: dict[str, Any]) -> tuple[
         except Exception as exc:
             if _is_cancel_exception(exc):
                 raise
-            errors.append(f"[{email}] {exc}")
             failure = classify_auth_failure(exc)
-            items.append({"email": email, "status": "failed", "error": str(exc), "error_category": failure.category, "retryable": failure.retryable, "login_required": True, "login_succeeded": False})
+            secondary = exc if isinstance(exc, _SecondaryProbeFailure) else None
+            pending = failure.category == "verification_required"
+            checkpoint = "failed"
+            category = failure.category
+            status = "failed"
+            if secondary:
+                if secondary.status == "invalid":
+                    category = "token_revoked" if secondary.revoked else "token_invalid"
+                    checkpoint = "token_revoked" if secondary.revoked else "secondary_invalid"
+                else:
+                    status = "unconfirmed"
+                    checkpoint = "secondary_unconfirmed"
+            if pending:
+                checkpoint = status = "verification_required"
+            detail = ("登录成功，" if login_succeeded else "") + str(exc)
+            errors.append(f"[{email}] {detail}")
+            item = {"email": email, "status": status, "error": detail, "error_category": category,
+                    "retryable": failure.retryable and secondary is None, "login_required": True,
+                    "login_succeeded": login_succeeded, "verified": False}
+            if secondary:
+                item["secondary_probe"] = secondary.status
+            if token_changed is not None:
+                item["token_changed"] = token_changed
+            items.append(item)
             if _is_account_deactivated(exc):
                 db.mark_account_deactivated(email, str(exc))
+                checkpoint = "account_deactivated"
                 db.event(
                     f"[{email}] [认证] AT 续期确认账户已停用，已归类为已封禁并更新最近测活时间",
                     "warning",
                     detail={"email": email, "scope": "selected", "account_deactivated": True},
                 )
-                _emit_renewal_progress(db, email, renewal_current, renewal_total, "account_deactivated", state="failed", error=str(exc))
             else:
-                db.mark_access_token_renewal_failed(email, str(exc))
-                _account_event(db, email, "session", "access_token.renewal_failed", errors[-1], "error", account_id=int(acc.get("id") or 0), detail={"error": str(exc), "error_category": failure.category, "retryable": failure.retryable})
-                _emit_renewal_progress(db, email, renewal_current, renewal_total, "failed", state="failed", error=str(exc))
+                # A secondary probe has already recorded its specific state
+                # with a token guard. Do not replace it with a generic failure.
+                if not secondary:
+                    db.mark_access_token_probe(
+                        email, "verification_required" if pending else "renewal_failed", detail,
+                        expected_token=str(acc.get("access_token") or ""), account_id=account_id,
+                    )
+                _account_event(db, email, "session", "access_token.renewal_failed", errors[-1], "error", account_id=account_id, detail=item)
+            _emit_renewal_progress(db, email, renewal_current, renewal_total, checkpoint, state="failed", error=detail)
         if not parallel:
             db.update_task(progress_current=idx, success_count=ok, error_count=len(errors))
     return ok, errors, items
@@ -2787,16 +2855,19 @@ def _refresh_sessions(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[s
     items: list[dict[str, Any]] = []
 
     probe_specs: list[dict[str, Any]] = []
+    fetch_saved_session_by_account = getattr(db, "fetch_session_by_account_id", None)
     fetch_saved_session = getattr(db, "fetch_session_by_email", None)
     for index, account in enumerate(accounts):
         email = str(account.get("email") or "")
-        session = fetch_saved_session(email) if callable(fetch_saved_session) else {}
+        account_id = int(account.get("id") or 0)
+        session = fetch_saved_session_by_account(account_id) if callable(fetch_saved_session_by_account) and account_id else None
+        if not session and callable(fetch_saved_session):
+            session = fetch_saved_session(email)
         session = session or {}
         probe_specs.append({
             "account": account,
             "index": index,
             "token": str(account.get("access_token") or session.get("access_token") or "").strip(),
-            "previous_status": str(session.get("access_token_status") or "").strip().lower(),
         })
 
     def probe_existing(spec: dict[str, Any]) -> dict[str, Any]:
@@ -2827,9 +2898,11 @@ def _refresh_sessions(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[s
         status = str(probe.get("status") or "probe_failed")
         _emit_renewal_progress(db, email, 1, 10, "precheck_started")
         marker = getattr(db, "mark_access_token_probe", None)
+        if callable(marker) and marker(email, status, str(probe.get("error") or ""),
+                                       expected_token=outcome["token"], account_id=account_id) is False:
+            status = "unconfirmed"
+            probe = {"error": "预检期间会话已变更，本次结果已忽略"}
         if status == "valid":
-            if callable(marker):
-                marker(email, "valid")
             success += 1
             completed += 1
             scheduler.record(leases[account_id], success=True)
@@ -2837,16 +2910,11 @@ def _refresh_sessions(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[s
             _emit_renewal_progress(db, email, 10, 10, "precheck_valid", state="succeeded")
             db.update_task(progress_current=completed, success_count=success, error_count=len(errors))
             continue
-        confirmed_invalid = status == "invalid" or not outcome["token"] or outcome["previous_status"] == "invalid"
-        if confirmed_invalid:
-            if callable(marker):
-                marker(email, "invalid", str(probe.get("error") or ""))
+        if status == "invalid":
             recovery.append(outcome)
             _emit_renewal_progress(db, email, 2, 10, "precheck_invalid")
             continue
         error = str(probe.get("error") or "AT 验活结果不确定")
-        if callable(marker):
-            marker(email, status, error)
         failure = classify_auth_failure(error, http_status=int(probe.get("http_status") or 0))
         errors.append(f"[{email}] {error}")
         items.append({"email": email, "status": status, "error": error, "error_category": failure.category, "login_required": False})
@@ -2915,7 +2983,7 @@ def _refresh_sessions(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[s
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
     db.event(
-        f"[系统] AT 第二阶段恢复完成：成功 {success}，失败 {len(errors)}；新 AT 均已执行二次验活",
+        f"[系统] AT 续期完成，确认有效 {success}，未通过或未确认 {len(errors)}",
         detail={"scope": "global", "operation": "access_token_renewal", "phase": "recovery_complete", "success": success, "failed": len(errors), "proxy_scheduler": scheduler.snapshot()},
     )
     return success, errors, items
@@ -2928,8 +2996,12 @@ def _persist_maintenance_tokens(
     refresh_token: str,
 ) -> dict[str, Any]:
     email = str(account.get("email") or "")
-    mailbox = db.fetch_mailbox_by_email(email) or {}
-    account_id = int(account.get("id") or db.upsert_account(email))
+    mailbox_id = int(account.get("mailbox_id") or 0)
+    fetch_mailbox_by_id = getattr(db, "fetch_mailbox_by_id", None)
+    mailbox = (fetch_mailbox_by_id(mailbox_id) if mailbox_id and callable(fetch_mailbox_by_id) else None) or db.fetch_mailbox_by_email(email) or {}
+    account_id = int(account.get("id") or 0)
+    if account_id <= 0:
+        raise RuntimeError("维护令牌账户缺少稳定 account_id")
     normalized = {
         "access_token": str(token.get("access_token") or "").strip(),
         "refresh_token": str(token.get("refresh_token") or refresh_token).strip(),
@@ -2942,11 +3014,15 @@ def _persist_maintenance_tokens(
     db.upsert_session(email, account_id, normalized)
     current_status = str(mailbox.get("status") or account.get("status") or "")
     completed_status = _highest_mailbox_progress(current_status, "已接码")
-    db.upsert_account(email, status=_account_status_for_mailbox(completed_status), access_token=normalized["access_token"], openai_rt=normalized["refresh_token"], last_error="")
-    db.mark_mailbox_by_email(email, completed_status, openai_rt=normalized["refresh_token"])
+    db.upsert_account(email, mailbox_id=mailbox_id, status=_account_status_for_mailbox(completed_status), access_token=normalized["access_token"], openai_rt=normalized["refresh_token"], last_error="")
+    mark_mailbox = getattr(db, "mark_mailbox", None)
+    if callable(mark_mailbox) and mailbox_id > 0:
+        mark_mailbox(mailbox_id, completed_status, openai_rt=normalized["refresh_token"])
+    else:
+        db.mark_mailbox_by_email(email, completed_status, openai_rt=normalized["refresh_token"])
     marker = getattr(db, "mark_access_token_probe", None)
     if callable(marker):
-        marker(email, "valid")
+        marker(email, "valid", expected_token=normalized["access_token"], account_id=account_id)
     return normalized
 
 
@@ -2960,7 +3036,9 @@ def _acquire_refresh_token_recovery(
     email = str(account.get("email") or "")
     account_id = int(account.get("id") or 0)
     try:
-        mailbox = db.fetch_mailbox_by_email(email)
+        mailbox_id = int(account.get("mailbox_id") or 0)
+        fetch_mailbox_by_id = getattr(db, "fetch_mailbox_by_id", None)
+        mailbox = (fetch_mailbox_by_id(mailbox_id) if mailbox_id and callable(fetch_mailbox_by_id) else None) or db.fetch_mailbox_by_email(email)
         if not mailbox:
             raise RuntimeError("找不到该账户对应的邮箱凭证")
         acquire_payload = dict(payload)
@@ -2975,15 +3053,13 @@ def _acquire_refresh_token_recovery(
         if not succeeded or not result_map.get("has_refresh_token"):
             detail = str(result_map.get("stage_error") or result_map.get("phone_skipped_reason") or result)
             raise RuntimeError(detail if detail and detail != "{}" else "无法获取该账户RT")
-        saved = db.fetch_session_by_email(email) or {}
+        fetch_session_by_account_id = getattr(db, "fetch_session_by_account_id", None)
+        saved = (fetch_session_by_account_id(account_id) if callable(fetch_session_by_account_id) else None) or db.fetch_session_by_email(email) or {}
         access_token = str(saved.get("access_token") or "").strip()
         refresh_token = str(saved.get("refresh_token") or "").strip()
-        probe = _verify_persisted_access_token(db, email, access_token, _proxy_snapshot(payload, index - 1)["register"])
+        probe = _verify_persisted_access_token(db, email, access_token, _proxy_snapshot(payload, index - 1)["register"], account_id=account_id)
         if not refresh_token:
             raise RuntimeError("Codex OAuth 登录完成但数据库中没有新的 Refresh Token")
-        marker = getattr(db, "mark_access_token_probe", None)
-        if callable(marker):
-            marker(email, "valid")
         item = {"email": email, "status": "valid", "has_refresh_token": True, "has_access_token": True, "acquire_method": "codex_oauth", "secondary_probe": probe.get("status"), "verified": True, "login_required": True, "login_succeeded": True}
         _account_event(db, email, "session", "refresh_token.acquired", f"[{email}] [Session] 已通过 Codex OAuth 获取 Refresh Token，新 AT 已通过二次验活", account_id=account_id)
         return True, "", item
@@ -3626,7 +3702,9 @@ def _token_maintenance_result(success: int, errors: list[str], items: list[dict[
         "refreshed": sum(1 for item in items if item.get("refresh_method") in {"refresh_token", "login"} or item.get("acquire_method") in {"refresh_token_validated", "codex_oauth"}),
         "login_required": sum(1 for item in items if item.get("login_required") is True),
         "login_succeeded": sum(1 for item in items if item.get("login_succeeded") is True),
-        "login_failed": sum(1 for item in items if item.get("login_required") is True and item.get("login_succeeded") is False),
+        "login_failed": sum(1 for item in items if item.get("login_succeeded") is False and item.get("status") != "verification_required"),
+        "verification_required": sum(1 for item in items if item.get("status") == "verification_required"),
+        "secondary_invalid": sum(1 for item in items if item.get("secondary_probe") == "invalid"),
         "banned": sum(1 for item in items if item.get("error_category") == "account_deactivated"),
         "unconfirmed": sum(1 for item in items if item.get("status") in {"blocked", "probe_failed", "unconfirmed"}),
         "errors": errors,
@@ -3653,7 +3731,7 @@ def run_sunny_task(task_id: str) -> None:
             status = "succeeded" if ok else "failed"
             result = _token_maintenance_result(ok, errors, items)
             db.update_task(status=status, success_count=ok, error_count=len(errors), result_json=json.dumps(result, ensure_ascii=False), error="; ".join(errors[:3]) if not ok else "", finished_at=now_sql())
-            db.event(f"AT 续期任务总结：有效 {result['valid']}，登录恢复 {result['login_succeeded']}，未确认 {result['unconfirmed']}，失败 {result['failed']}", "info" if status == "succeeded" else "error", detail={"scope": "global", **result})
+            db.event(f"AT 续期任务总结：登录成功 {result['login_succeeded']}，需额外验证 {result['verification_required']}，AT 有效 {result['valid']}，二次验活无效 {result['secondary_invalid']}，未确认 {result['unconfirmed']}，未完成 {result['failed']}", "info" if status == "succeeded" else "error", detail={"scope": "global", **result})
             return
         if task_type == "sunny_acquire_rt":
             ok, errors, items = _acquire_refresh_tokens(db, payload)

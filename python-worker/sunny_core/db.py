@@ -257,9 +257,9 @@ class SunnyDB:
     def ensure_schema(self) -> None:
         """Keep the Python worker compatible with databases created by older builds."""
         if self.postgres:
-            required = ("tasks", "task_events", "sunny_accounts", "sunny_mailboxes", "sunny_sessions")
+            required = ("tasks", "task_events", "sunny_identities", "sunny_accounts", "sunny_mailboxes", "sunny_sessions")
             for table in required:
-                row = self.conn.execute("select to_regclass(?) as name", (f"public.{table}",)).fetchone()
+                row = self.conn.execute("select to_regclass(?) as name", (table,)).fetchone()
                 if not row or not row["name"]:
                     raise RuntimeError(f"PostgreSQL schema is not initialized: missing table {table}; start the Go backend first")
             return
@@ -780,9 +780,14 @@ class SunnyDB:
         return item
 
     def _hydrate_mailbox_auth(self, mailbox: dict[str, Any]) -> None:
-        """Fill mailbox OpenAI RT from account/session tables when the mailbox row is stale."""
-        original_email = str(mailbox.pop("_original_email_for_auth", "") or "").strip()
+        """Keep the primary address for persistence even when the effective email changes."""
+        original_email = str(mailbox.get("_original_email_for_auth") or "").strip()
         if mailbox.get("openai_rt"):
+            return
+        if getattr(self, "postgres", False) and mailbox.get("id"):
+            row = self.conn.execute("select openai_rt from sunny_identities where mailbox_id=?", (mailbox["id"],)).fetchone()
+            if row and row["openai_rt"]:
+                mailbox["openai_rt"] = row["openai_rt"]
             return
         email = str(mailbox.get("email") or "")
         if not email:
@@ -825,9 +830,27 @@ class SunnyDB:
             rows = self.conn.execute("select * from sunny_accounts order by id asc").fetchall()
         return [dict(r) for r in rows]
 
+    def fetch_mailbox_by_id(self, mailbox_id: int) -> dict[str, Any] | None:
+        if int(mailbox_id or 0) <= 0:
+            return None
+        row = self.conn.execute(
+            "select * from sunny_mailboxes where id=? limit 1",
+            (int(mailbox_id),),
+        ).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        self._apply_rebind_mailbox_credentials(item)
+        self._hydrate_mailbox_auth(item)
+        return item
+
     def fetch_mailbox_by_email(self, email: str) -> dict[str, Any] | None:
         requested = str(email or "").strip()
-        row = self.conn.execute("select * from sunny_mailboxes where lower(email)=lower(?) or lower(rebind_email)=lower(?) limit 1", (requested, requested)).fetchone()
+        row = self.conn.execute(
+            "select * from sunny_mailboxes where lower(trim(email))=lower(?) or lower(trim(rebind_email))=lower(?) "
+            "order by case when lower(trim(email))=lower(?) then 0 else 1 end, id limit 1",
+            (requested, requested, requested),
+        ).fetchone()
         if not row:
             return None
         item = dict(row)
@@ -1215,10 +1238,76 @@ class SunnyDB:
         self.conn.execute("update sunny_accounts set sub2api_status=?, sub2api_id=?, last_error=?, updated_at=? where email=?", (status, sub2api_id, error, now_sql(), email))
         self.conn.commit()
 
+    def _save_identity_account(self, email: str, fields: dict[str, Any]) -> int:
+        """Claim the account slot on the same row, including during simultaneous first saves."""
+        mailbox_id = int(fields.pop("mailbox_id", 0) or 0)
+        timestamp = now_sql()
+        if mailbox_id:
+            owner = self.conn.execute(
+                "select identity_id from sunny_identities where mailbox_id=? "
+                "and (lower(btrim(email))=lower(?) or lower(btrim(rebind_email))=lower(?))",
+                (mailbox_id, email, email),
+            ).fetchone()
+            if not owner:
+                raise ValueError("mailbox was removed or its address changed")
+        else:
+            matches = self.conn.execute(
+                "select identity_id, lower(btrim(email))=lower(?) as direct from sunny_identities "
+                "where lower(btrim(email))=lower(?) or lower(btrim(rebind_email))=lower(?) "
+                "order by direct desc, identity_id limit 2", (email, email, email),
+            ).fetchall()
+            owner = matches[0] if matches else None
+            if len(matches) > 1 and not owner["direct"]:
+                raise ValueError("ambiguous rebind email; mailbox ID required")
+        # Never interpolate API-supplied column names, or overwrite the ID or
+        # primary address with an alias supplied by a caller.
+        columns = {
+            "status": "account_status", "last_error": "account_error", "group_name": "group_name",
+            "account_type": "account_type", "metadata_json": "metadata_json", "phone_number": "phone_number",
+            "openai_rt": "openai_rt", "access_token": "access_token", "sub2api_status": "sub2api_status",
+            "sub2api_id": "sub2api_id",
+        }
+        if fields.keys() - columns.keys():
+            raise ValueError("unsupported account fields")
+        # An omitted credential must not blank the shared session on a partial update.
+        values = {columns[k]: v for k, v in fields.items() if v or k not in {"openai_rt", "access_token"}}
+        values["account_updated_at"] = timestamp
+        if owner:
+            setters = ",".join(f"{name}=?" for name in values)
+            row = self.conn.execute(
+                "update sunny_identities set account_id=coalesce(account_id,nextval('sunny_identity_account_seq')), "
+                f"account_created_at=coalesce(account_created_at,?), {setters} "
+                "where identity_id=? and (lower(btrim(email))=lower(?) or lower(btrim(rebind_email))=lower(?)) returning account_id",
+                [timestamp, *values.values(), owner["identity_id"], email, email],
+            ).fetchone()
+        else:
+            # Imported accounts may have no configured mailbox. Concurrent
+            # inserts on the same primary address attach to the existing row.
+            names = ",".join(values)
+            marks = ",".join("?" for _ in values)
+            setters = ",".join(f"{name}=excluded.{name}" for name in values)
+            row = self.conn.execute(
+                f"insert into sunny_identities(email, account_id, account_created_at, {names}) "
+                f"values(?, nextval('sunny_identity_account_seq'), ?, {marks}) "
+                "on conflict (lower(btrim(email))) do update set "
+                "account_id=coalesce(sunny_identities.account_id,excluded.account_id), "
+                f"account_created_at=coalesce(sunny_identities.account_created_at,excluded.account_created_at), {setters} returning account_id",
+                [email, timestamp, *values.values()],
+            ).fetchone()
+        if not row:
+            raise ValueError("account owner changed during update")
+        return int(row["account_id"])
+
     def upsert_account(self, email: str, **fields: Any) -> int:
         email = str(email or "").strip()
         if not email:
             raise ValueError("account email is required")
+        if getattr(self, "postgres", False):
+            return self._save_identity_account(email, fields)
+        if fields.get("mailbox_id"):
+            mailbox = self.conn.execute("select email from sunny_mailboxes where id=?", (fields["mailbox_id"],)).fetchone()
+            if mailbox:
+                email = mailbox["email"]
         row = self.conn.execute(
             "select id,status,email from sunny_accounts where lower(trim(email))=lower(trim(?)) order by updated_at desc,id desc limit 1",
             (email,),
@@ -1235,17 +1324,8 @@ class SunnyDB:
             base.setdefault("created_at", now_sql())
             cols = ",".join(base)
             marks = ",".join("?" for _ in base)
-            if getattr(self, "postgres", False):
-                updates = ",".join(f"{key}=excluded.{key}" for key in base if key not in {"email", "created_at"})
-                cur = self.conn.execute(
-                    f"insert into sunny_accounts({cols}) values({marks}) "
-                    f"on conflict (lower(btrim(email))) where btrim(email)<>'' do update set {updates} returning id",
-                    list(base.values()),
-                )
-                account_id = int(cur.fetchone()["id"])
-            else:
-                cur = self.conn.execute(f"insert into sunny_accounts({cols}) values({marks})", list(base.values()))
-                account_id = int(cur.lastrowid)
+            cur = self.conn.execute(f"insert into sunny_accounts({cols}) values({marks})", list(base.values()))
+            account_id = int(cur.lastrowid)
         self.conn.commit()
         return account_id
 
@@ -1253,13 +1333,14 @@ class SunnyDB:
         email = str(email or "").strip()
         if not email:
             raise ValueError("session email is required")
+        postgres = getattr(self, "postgres", False)
         row = None
-        if account_id > 0:
+        if not postgres and account_id > 0:
             row = self.conn.execute(
                 "select * from sunny_sessions where account_id=? order by updated_at desc,id desc limit 1",
                 (account_id,),
             ).fetchone()
-        if not row:
+        if not postgres and not row:
             row = self.conn.execute(
                 "select * from sunny_sessions where lower(trim(email))=lower(trim(?)) order by updated_at desc,id desc limit 1",
                 (email,),
@@ -1285,13 +1366,35 @@ class SunnyDB:
             "session_json": json.dumps(session.get("session_json", session), ensure_ascii=False) if not isinstance(session.get("session_json"), str) else session.get("session_json"),
             "storage_state_json": json.dumps(session.get("storage_state_json", {}), ensure_ascii=False) if not isinstance(session.get("storage_state_json"), str) else session.get("storage_state_json"),
             "raw_mailbox_line": raw_line or (row["raw_mailbox_line"] if row else ""),
-            "access_token_status": "valid" if session.get("access_token") or (row and row["access_token"]) else "invalid",
+            # Receiving a session is not a successful liveness check.
+            "access_token_status": "unknown",
             "access_token_error": "",
-            "access_token_checked_at": now_sql(),
+            "access_token_checked_at": None,
             "expires_at": expires_at or None,
             "last_refresh_at": now_sql(),
             "updated_at": now_sql(),
         }
+        if postgres:
+            # A session has no independent email. Only its existing account
+            # can assign a session ID, even if another writer saves first.
+            values.pop("account_id")
+            values["session_updated_at"] = values.pop("updated_at")
+            values["openai_rt"] = values.pop("refresh_token")
+            setters = []
+            for name in values:
+                if name in {"access_token", "openai_rt", "id_token", "raw_mailbox_line"}:
+                    setters.append(f"{name}=coalesce(nullif(?,''),{name})")
+                else:
+                    setters.append(f"{name}=?")
+            saved = self.conn.execute(
+                "update sunny_identities set session_id=coalesce(session_id,nextval('sunny_identity_session_seq')), "
+                f"session_created_at=coalesce(session_created_at,?), {','.join(setters)} "
+                "where account_id=? and (lower(btrim(email))=lower(?) or lower(btrim(rebind_email))=lower(?)) returning session_id",
+                [now_sql(), *values.values(), account_id, email, email],
+            ).fetchone()
+            if not saved:
+                raise ValueError("session owner was removed or its address changed")
+            return
         if row:
             sets = ",".join(f"{k}=?" for k in values)
             self.conn.execute(f"update sunny_sessions set {sets} where id=?", [*values.values(), row["id"]])
@@ -1300,15 +1403,7 @@ class SunnyDB:
             values["created_at"] = now_sql()
             cols = ",".join(values)
             marks = ",".join("?" for _ in values)
-            if getattr(self, "postgres", False):
-                updates = ",".join(f"{key}=excluded.{key}" for key in values if key not in {"email", "created_at"})
-                self.conn.execute(
-                    f"insert into sunny_sessions({cols}) values({marks}) "
-                    f"on conflict (lower(btrim(email))) where btrim(email)<>'' do update set {updates}",
-                    list(values.values()),
-                )
-            else:
-                self.conn.execute(f"insert into sunny_sessions({cols}) values({marks})", list(values.values()))
+            self.conn.execute(f"insert into sunny_sessions({cols}) values({marks})", list(values.values()))
         self.conn.commit()
 
     def persist_authenticated_session(self, email: str, mailbox_id: int, session: dict[str, Any], raw_line: str = "") -> int:
@@ -1336,10 +1431,13 @@ class SunnyDB:
             account_fields["mailbox_id"] = mailbox_id
         if refresh_token:
             account_fields["openai_rt"] = refresh_token
+        if getattr(self, "postgres", False):
+            with self.conn:
+                account_id = self.upsert_account(email, **account_fields)
+                self.upsert_session(email, account_id, session, raw_line)
+            return account_id
         account_id = self.upsert_account(email, **account_fields)
-        normalized = dict(session)
-        normalized["access_token"] = access_token
-        self.upsert_session(email, account_id, normalized, raw_line)
+        self.upsert_session(email, account_id, session, raw_line)
         if mailbox_id > 0:
             mailbox = self.conn.execute(
                 "select rebind_email from sunny_mailboxes where id=? limit 1",
@@ -1358,13 +1456,6 @@ class SunnyDB:
                     self.conn.execute(f"delete from sunny_accounts where id in ({marks})", duplicate_ids)
                     self.conn.commit()
         return account_id
-
-    def mark_access_token_renewal_failed(self, email: str, error: str = "") -> None:
-        self.conn.execute(
-            "update sunny_sessions set access_token_status='renewal_failed', access_token_checked_at=?, access_token_error=?, updated_at=? where email=?",
-            (now_sql(), str(error or "")[:1000], now_sql(), email),
-        )
-        self.conn.commit()
 
     def mark_account_deactivated(self, email: str, error: str = "") -> None:
         if not email:
@@ -1472,31 +1563,112 @@ class SunnyDB:
         )
         self.conn.commit()
 
-    def mark_access_token_probe(self, email: str, status: str, error: str = "") -> None:
-        if not email:
-            return
-        self.conn.execute(
-            "update sunny_sessions set access_token_status=?,access_token_error=?,access_token_checked_at=?,updated_at=? where lower(email)=lower(?)",
-            (str(status or "unknown"), str(error or "")[:1000], now_sql(), now_sql(), email),
+    def mark_access_token_probe(
+        self, email: str, status: str, error: str = "", *, expected_token: str | None = None,
+        account_id: int = 0, session_id: int = 0,
+    ) -> bool:
+        if not email and not account_id and not session_id:
+            return False
+        timestamp = now_sql()
+        state = "probe_blocked" if status == "blocked" else status or "unknown"
+        if self.postgres and (account_id or session_id):
+            owners: list[str] = []
+            owner_params: list[Any] = []
+            if session_id:
+                owners.append("session_id=?")
+                owner_params.append(int(session_id))
+            if account_id:
+                owners.append("account_id=?")
+                owner_params.append(int(account_id))
+            condition = "(" + " or ".join(owners) + ")"
+            params = list(owner_params)
+            if expected_token is not None:
+                condition += " and coalesce(access_token,'')=?"
+                params.append(expected_token)
+            result = self.conn.execute(
+                "update sunny_identities set access_token_status=?,access_token_error=?,access_token_checked_at=?,"
+                "session_updated_at=? where " + condition,
+                [state, str(error or "")[:1000], timestamp, timestamp, *params],
+            )
+            return result.rowcount > 0
+        values = [state, str(error or "")[:1000], timestamp, timestamp]
+        condition = "lower(email)=lower(?)"
+        values.append(email)
+        if expected_token is not None:
+            condition += " and coalesce(access_token,'')=?"
+            values.append(expected_token)
+        if account_id:
+            condition += " and account_id=?"
+            values.append(account_id)
+        if session_id:
+            condition += " and id=?"
+            values.append(session_id)
+        result = self.conn.execute(
+            "update sunny_sessions set access_token_status=?,access_token_error=?,access_token_checked_at=?,updated_at=? "
+            f"where {condition}", values,
         )
         self.conn.commit()
+        return result.rowcount > 0
 
-    def discard_unverified_access_token(self, email: str, access_token: str, error: str) -> None:
+    def discard_unverified_access_token(
+        self, email: str, access_token: str, error: str, *, account_id: int = 0, session_id: int = 0,
+    ) -> bool:
+        """Invalidate only the snapshot the server actually rejected."""
         email = str(email or "").strip()
         access_token = str(access_token or "").strip()
         if not email or not access_token:
-            return
+            return False
         timestamp = now_sql()
         detail = str(error or "AT 二次验活失败")[:1000]
+        if getattr(self, "postgres", False):
+            # Both projections reference the same AT. Separate updates would
+            # clear it before the second compare-and-set could match. Prefer
+            # stable public IDs so a rebound alias cannot target another row.
+            conditions: list[str] = []
+            params: list[Any] = []
+            if session_id:
+                conditions.append("session_id=?")
+                params.append(int(session_id))
+            if account_id:
+                conditions.append("account_id=?")
+                params.append(int(account_id))
+            if not conditions:
+                conditions.append("lower(email)=lower(?)")
+                params.append(email)
+            params.append(access_token)
+            result = self.conn.execute(
+                "update sunny_identities set access_token='',access_token_status='invalid',access_token_error=?,"
+                "access_token_checked_at=?,expires_at=null,session_updated_at=?,account_error=?,account_updated_at=? "
+                "where (" + " or ".join(conditions) + ") and access_token=?",
+                [detail, timestamp, timestamp, detail, timestamp, *params],
+            )
+            return result.rowcount > 0
+        owner = ""
+        params: list[Any] = [email, access_token]
+        if account_id:
+            owner += " and account_id=?"
+            params.append(account_id)
+        if session_id:
+            owner += " and id=?"
+            params.append(session_id)
         with self.conn:
-            self.conn.execute(
-                "update sunny_accounts set access_token='',last_error=?,updated_at=? where lower(email)=lower(?) and access_token=?",
-                (detail, timestamp, email, access_token),
+            result = self.conn.execute(
+                "update sunny_sessions set access_token='',access_token_status='invalid',access_token_error=?,"
+                "access_token_checked_at=?,updated_at=?,expires_at=null,session_json='{}' "
+                "where lower(email)=lower(?) and access_token=?" + owner,
+                [detail, timestamp, timestamp, *params],
             )
-            self.conn.execute(
-                "update sunny_sessions set access_token='',access_token_status='invalid',access_token_error=?,access_token_checked_at=?,updated_at=? where lower(email)=lower(?) and access_token=?",
-                (detail, timestamp, timestamp, email, access_token),
-            )
+            if result.rowcount:
+                account_owner = " and id=?" if account_id else ""
+                account_params: list[Any] = [detail, timestamp, email, access_token]
+                if account_id:
+                    account_params.append(account_id)
+                self.conn.execute(
+                    "update sunny_accounts set access_token='',last_error=?,updated_at=? where lower(email)=lower(?) "
+                    "and access_token=?" + account_owner,
+                    account_params,
+                )
+        return result.rowcount > 0
 
     def save_chatgpt_password(self, mailbox_id: int, password: str) -> None:
         if mailbox_id <= 0 or not password:

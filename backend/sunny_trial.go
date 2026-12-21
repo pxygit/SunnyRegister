@@ -575,6 +575,44 @@ func (s *Server) persistSunnyTrialSidecars(candidate sunnyTrialCandidate, curren
 	if tx.Error != nil {
 		return nil, sunnyTrialUnknown, tx.Error
 	}
+	if unifiedSunnyIdentities(tx) {
+		var row struct {
+			TrialEligibility        string `gorm:"column:trial_eligibility"`
+			TrialCountryResultsJSON string `gorm:"column:trial_country_results_json"`
+		}
+		if err := tx.Table("sunny_identities").Select("trial_eligibility, trial_country_results_json").Where("session_id = ?", candidate.SessionID).Take(&row).Error; err != nil {
+			tx.Rollback()
+			return nil, sunnyTrialUnknown, fmt.Errorf("账户 %s 不存在，试用资格未保存", candidate.Email)
+		}
+		mergedCountryResults, eligibility := mergeSunnyTrialCountryResults(row.TrialCountryResultsJSON, row.TrialCountryResultsJSON, currentCountryResults)
+		countryResultsJSON := dumpJSON(mergedCountryResults)
+		updates := map[string]any{
+			"trial_country_results_json": countryResultsJSON,
+			"trial_eligibility":          eligibility,
+			"trial_check_error":          "",
+			"trial_checked_at":           time.Now(),
+			"updated_at":                 time.Now(),
+			"account_updated_at":         time.Now(),
+		}
+		for key, value := range accountUpdates {
+			if key == "trial_check_error" || key == "trial_checked_at" {
+				updates[key] = value
+			}
+		}
+		result := tx.Table("sunny_identities").Where("session_id = ?", candidate.SessionID).Updates(updates)
+		if result.Error != nil {
+			tx.Rollback()
+			return nil, sunnyTrialUnknown, result.Error
+		}
+		if result.RowsAffected != 1 {
+			tx.Rollback()
+			return nil, sunnyTrialUnknown, fmt.Errorf("账户 %s 不存在，试用资格未保存", candidate.Email)
+		}
+		if err := tx.Commit().Error; err != nil {
+			return nil, sunnyTrialUnknown, err
+		}
+		return mergedCountryResults, eligibility, nil
+	}
 	accountQuery := tx.Model(&SunnyAccount{})
 	if candidate.AccountID != 0 {
 		accountQuery = accountQuery.Where("id = ?", candidate.AccountID)
@@ -788,7 +826,7 @@ func (s *Server) executeSunnyTrialTask(task *Task, payload map[string]any) {
 			break
 		}
 		item := map[string]any{"session_id": outcome.SessionID, "email": outcome.Email}
-		s.recordSunnyProxyTraffic(outcome.Email, outcome.TrafficBytes)
+		s.recordSunnyProxyTraffic(outcome.SessionID, outcome.Email, outcome.TrafficBytes)
 		item["proxy_traffic_bytes"] = outcome.TrafficBytes
 		if outcome.Retried {
 			result["retried"] = result["retried"].(int) + 1
@@ -841,7 +879,7 @@ func (s *Server) executeSunnyTrialTask(task *Task, payload map[string]any) {
 			}
 			if outcome.InvalidToken {
 				errorMessage := fallback(outcome.TrialError, "Access Token 无效或已过期")
-				s.db.Model(&SunnySession{}).Where("id = ?", outcome.SessionID).Updates(map[string]any{"access_token_status": "invalid", "access_token_error": errorMessage, "access_token_checked_at": now})
+				updateSunnyIdentitySessionByID(s.db, outcome.SessionID, map[string]any{"access_token_status": "invalid", "access_token_error": errorMessage, "access_token_checked_at": now})
 				invalidSessions = append(invalidSessions, outcome.SessionID)
 				if outcome.AccountID != 0 && !seenAccounts[outcome.AccountID] {
 					seenAccounts[outcome.AccountID] = true

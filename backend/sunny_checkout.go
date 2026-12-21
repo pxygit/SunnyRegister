@@ -306,20 +306,10 @@ func (s *Server) sunnyCheckout(w http.ResponseWriter, r *http.Request, parts []s
 		if body.SystemAT {
 			var sessions []SunnySession
 			s.db.Where("id IN ?", body.SessionIDs).Find(&sessions)
-			var accounts []SunnyAccount
-			s.db.Select("email", "access_token").Where("email IN ?", func() []string {
-				out := make([]string, 0, len(sessions))
-				for _, row := range sessions {
-					out = append(out, row.Email)
-				}
-				return out
-			}()).Find(&accounts)
-			accountTokens := map[string]string{}
-			for _, account := range accounts {
-				accountTokens[sunnyEmailKey(account.Email)] = account.AccessToken
-			}
+			accounts, _ := s.sunnySessionSidecars(sessions)
 			for _, row := range sessions {
-				candidates = append(candidates, candidate{Email: row.Email, SessionID: row.ID, Token: sunnyPreferredAccessToken(row.AccessToken, sunnyAccessTokenFromSessionJSON(row.SessionJSON), accountTokens[sunnyEmailKey(row.Email)])})
+				account := accounts[sunnyEmailKey(row.Email)]
+				candidates = append(candidates, candidate{Email: row.Email, SessionID: row.ID, Token: sunnyPreferredAccessToken(row.AccessToken, sunnyAccessTokenFromSessionJSON(row.SessionJSON), account.AccessToken)})
 			}
 		} else {
 			for _, raw := range body.ExternalATs {
@@ -368,18 +358,7 @@ func (s *Server) sunnyCheckout(w http.ResponseWriter, r *http.Request, parts []s
 			}
 			var sessions []SunnySession
 			s.db.Where("id IN ?", body.SessionIDs).Find(&sessions)
-			accounts := map[string]SunnyAccount{}
-			var accountRows []SunnyAccount
-			emails := make([]string, 0, len(sessions))
-			for _, sess := range sessions {
-				emails = append(emails, sess.Email)
-			}
-			if len(emails) > 0 {
-				s.db.Select("email", "access_token", "checkout_kind").Where("email IN ?", emails).Find(&accountRows)
-				for _, account := range accountRows {
-					accounts[sunnyEmailKey(account.Email)] = account
-				}
-			}
+			accounts, _ := s.sunnySessionSidecars(sessions)
 			for _, sess := range sessions {
 				account := accounts[sunnyEmailKey(sess.Email)]
 				token := sunnyPreferredAccessToken(sess.AccessToken, sunnyAccessTokenFromSessionJSON(sess.SessionJSON), account.AccessToken)
@@ -728,7 +707,9 @@ func (s *Server) runSunnyCheckoutAttempt(ctx context.Context, task *Task, payloa
 	if detectedKind := normalizeSunnyCheckoutKind(text(item["checkout_kind"])); detectedKind != sunnyCheckoutUnknown {
 		// The created Checkout session is the authoritative type for future
 		// PayPal branch selection.
-		s.db.Model(&SunnyAccount{}).Where("email = ?", email).Update("checkout_kind", detectedKind)
+		if accountID > 0 {
+			updateSunnyIdentityAccountByID(s.db, accountID, map[string]any{"checkout_kind": detectedKind})
+		}
 	}
 	// Keep the latest successful payment material on the account so the account
 	// table remains useful after the task view is refreshed or reopened.
@@ -752,7 +733,9 @@ func (s *Server) runSunnyCheckoutAttempt(ctx context.Context, task *Task, payloa
 			stored["qr_status"] = text(item["qr_status"])
 			stored["qr_expires_at"] = item["qr_expires_at"]
 		}
-		s.db.Model(&SunnyAccount{}).Where("id = ? OR email = ?", accountID, email).Update("checkout_result_json", dumpJSON(stored))
+		if accountID > 0 {
+			updateSunnyIdentityAccountByID(s.db, accountID, map[string]any{"checkout_result_json": dumpJSON(stored)})
+		}
 	}
 	return item
 }

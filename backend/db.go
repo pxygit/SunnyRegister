@@ -92,8 +92,8 @@ func databaseModels() []any {
 		&ConfigItem{}, &Account{}, &AccountOverview{}, &AccountCredential{},
 		&ProviderAccount{}, &ProviderResource{}, &ProviderDefinition{}, &ProviderSetting{},
 		&PlatformCapabilityOverride{}, &TaskLog{}, &Task{}, &TaskEvent{}, &Proxy{}, &SmsPoolBlacklist{},
-		&SunnyMailboxGroup{}, &SunnyMailbox{}, &SunnyPhone{}, &SunnyProxy{}, &SunnyMailboxLease{}, &SunnyAccount{},
-		&SunnySession{}, &SunnyKVConfig{}, &SunnySMSProviderOption{}, &SunnySMSProviderNumber{},
+		&SunnyMailboxGroup{}, &SunnyPhone{}, &SunnyProxy{}, &SunnyMailboxLease{},
+		&SunnyKVConfig{}, &SunnySMSProviderOption{}, &SunnySMSProviderNumber{},
 		&AuditLog{}, &AuditSetting{}, &AuditExportJob{},
 	}
 }
@@ -136,61 +136,16 @@ func openDB() *gorm.DB {
 			log.Fatalf("connect PostgreSQL failed: %v", err)
 		}
 	}
-	if err := db.AutoMigrate(databaseModels()...); err != nil {
+	if err := migrateSunnyDatabase(db); err != nil {
 		log.Fatalf("migrate PostgreSQL failed: %v", err)
 	}
-	ensureSunnySchema(db)
-	reconcileSunnyDuplicateIdentities(db)
-	ensureSunnyStatusTriggers(db)
 	ensureSunnyIndexes(db)
 	sanitizeHistoricalTaskData(db)
 	return db
 }
 
-func ensureSunnyStatusTriggers(db *gorm.DB) {
-	functionStatement := `CREATE OR REPLACE FUNCTION sunny_set_status_changed_at()
-		RETURNS trigger AS $$
-		BEGIN
-			IF TG_OP = 'INSERT' THEN
-				NEW.status_changed_at := COALESCE(NEW.status_changed_at, NEW.created_at, NEW.updated_at, CURRENT_TIMESTAMP);
-			ELSIF NEW.status IS DISTINCT FROM OLD.status THEN
-				NEW.status_changed_at := CASE
-					WHEN NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN NEW.updated_at
-					ELSE CURRENT_TIMESTAMP
-				END;
-			END IF;
-			RETURN NEW;
-		END;
-		$$ LANGUAGE plpgsql`
-	if err := db.Exec(functionStatement).Error; err != nil {
-		log.Printf("create status timestamp function failed: %v", err)
-		return
-	}
-	for _, table := range []string{"sunny_mailboxes", "sunny_accounts"} {
-		trigger := "trg_" + table + "_status_changed"
-		db.Exec("DROP TRIGGER IF EXISTS " + trigger + " ON " + table)
-		statement := "CREATE TRIGGER " + trigger + " BEFORE INSERT OR UPDATE OF status ON " + table +
-			" FOR EACH ROW EXECUTE FUNCTION sunny_set_status_changed_at()"
-		if err := db.Exec(statement).Error; err != nil {
-			log.Printf("create status timestamp trigger for %s failed: %v", table, err)
-		}
-	}
-}
-
 func ensureSunnyIndexes(db *gorm.DB) {
 	indexes := []string{
-		"CREATE INDEX IF NOT EXISTS idx_sunny_mailboxes_enabled_updated ON sunny_mailboxes(enabled, updated_at DESC)",
-		"CREATE INDEX IF NOT EXISTS idx_sunny_mailboxes_group_status_enabled ON sunny_mailboxes(group_id, status, enabled)",
-		"CREATE INDEX IF NOT EXISTS idx_sunny_sessions_updated ON sunny_sessions(updated_at DESC)",
-		"CREATE INDEX IF NOT EXISTS idx_sunny_sessions_email ON sunny_sessions(email)",
-		"CREATE INDEX IF NOT EXISTS idx_sunny_accounts_email ON sunny_accounts(email)",
-		"CREATE UNIQUE INDEX IF NOT EXISTS ux_sunny_sessions_email_ci ON sunny_sessions(LOWER(BTRIM(email))) WHERE BTRIM(email) <> ''",
-		"CREATE UNIQUE INDEX IF NOT EXISTS ux_sunny_accounts_email_ci ON sunny_accounts(LOWER(BTRIM(email))) WHERE BTRIM(email) <> ''",
-		"CREATE INDEX IF NOT EXISTS idx_sunny_accounts_health_checked ON sunny_accounts(last_health_checked_at DESC)",
-		"CREATE INDEX IF NOT EXISTS idx_sunny_accounts_checkout_kind ON sunny_accounts(checkout_kind)",
-		"CREATE INDEX IF NOT EXISTS idx_sunny_mailboxes_health_checked ON sunny_mailboxes(last_health_checked_at DESC)",
-		"CREATE INDEX IF NOT EXISTS idx_sunny_accounts_status_changed ON sunny_accounts(status_changed_at DESC)",
-		"CREATE INDEX IF NOT EXISTS idx_sunny_mailboxes_status_changed ON sunny_mailboxes(status_changed_at DESC)",
 		"CREATE INDEX IF NOT EXISTS idx_sunny_proxies_status_enabled_checked ON sunny_proxies(status, enabled, last_checked_at)",
 		"CREATE INDEX IF NOT EXISTS idx_sunny_proxies_country_status ON sunny_proxies(country, status)",
 		"CREATE INDEX IF NOT EXISTS idx_task_events_task_id_id ON task_events(task_id, id)",
@@ -211,227 +166,6 @@ func ensureSunnyIndexes(db *gorm.DB) {
 		if err := db.Exec(statement).Error; err != nil {
 			log.Printf("create performance index failed: %v", err)
 		}
-	}
-}
-
-func reconcileSunnyDuplicateIdentities(db *gorm.DB) {
-	reconcileSunnyRebindIdentityDuplicates(db)
-	var accounts []SunnyAccount
-	var sessions []SunnySession
-	if db.Order("updated_at desc, id desc").Find(&accounts).Error != nil || db.Order("updated_at desc, id desc").Find(&sessions).Error != nil {
-		return
-	}
-	sessionsByAccount := map[uint][]SunnySession{}
-	for _, session := range sessions {
-		sessionsByAccount[session.AccountID] = append(sessionsByAccount[session.AccountID], session)
-	}
-	accountGroups := map[string][]SunnyAccount{}
-	for _, account := range accounts {
-		if key := sunnyEmailKey(account.Email); key != "" {
-			accountGroups[key] = append(accountGroups[key], account)
-		}
-	}
-	removedAccounts := 0
-	for _, group := range accountGroups {
-		if len(group) < 2 {
-			continue
-		}
-		winner := group[0]
-		for _, candidate := range group[1:] {
-			if winner.MailboxID == 0 && candidate.MailboxID != 0 {
-				winner = candidate
-			}
-		}
-		accessTokens := []string{winner.AccessToken}
-		refreshToken := strings.TrimSpace(winner.OpenAIRT)
-		mailboxID := winner.MailboxID
-		duplicateIDs := make([]uint, 0, len(group)-1)
-		for _, account := range group {
-			accessTokens = append(accessTokens, account.AccessToken)
-			if refreshToken == "" && strings.TrimSpace(account.OpenAIRT) != "" {
-				refreshToken = account.OpenAIRT
-			}
-			if mailboxID == 0 && account.MailboxID != 0 {
-				mailboxID = account.MailboxID
-			}
-			for _, session := range sessionsByAccount[account.ID] {
-				accessTokens = append(accessTokens, session.AccessToken, sunnyAccessTokenFromSessionJSON(session.SessionJSON))
-				if refreshToken == "" && strings.TrimSpace(session.RefreshToken) != "" {
-					refreshToken = session.RefreshToken
-				}
-			}
-			if account.ID != winner.ID {
-				duplicateIDs = append(duplicateIDs, account.ID)
-			}
-		}
-		_ = db.Model(&SunnyAccount{}).Where("id = ?", winner.ID).Updates(map[string]any{
-			"mailbox_id": mailboxID, "access_token": sunnyPreferredAccessToken(accessTokens...), "openai_rt": refreshToken,
-		}).Error
-		if len(duplicateIDs) > 0 {
-			db.Model(&SunnySession{}).Where("account_id IN ?", duplicateIDs).Update("account_id", winner.ID)
-			db.Where("id IN ?", duplicateIDs).Delete(&SunnyAccount{})
-			removedAccounts += len(duplicateIDs)
-		}
-	}
-
-	if db.Order("updated_at desc, id desc").Find(&sessions).Error != nil {
-		return
-	}
-	sessionGroups := map[string][]SunnySession{}
-	for _, session := range sessions {
-		if key := sunnyEmailKey(session.Email); key != "" {
-			sessionGroups[key] = append(sessionGroups[key], session)
-		}
-	}
-	removedSessions := 0
-	for key, group := range sessionGroups {
-		if len(group) < 2 {
-			continue
-		}
-		winner := group[0]
-		accessTokens := []string{}
-		refreshToken := ""
-		duplicateIDs := make([]uint, 0, len(group)-1)
-		for _, session := range group {
-			accessTokens = append(accessTokens, session.AccessToken, sunnyAccessTokenFromSessionJSON(session.SessionJSON))
-			if refreshToken == "" && strings.TrimSpace(session.RefreshToken) != "" {
-				refreshToken = session.RefreshToken
-			}
-			if session.ID != winner.ID {
-				duplicateIDs = append(duplicateIDs, session.ID)
-			}
-		}
-		var account SunnyAccount
-		db.Where("id = ? OR LOWER(TRIM(email)) = ?", winner.AccountID, key).Order("updated_at desc, id desc").First(&account)
-		accessTokens = append(accessTokens, account.AccessToken)
-		accessToken := sunnyPreferredAccessToken(accessTokens...)
-		expiresAt := sunnyAccessTokenExpiry(accessToken, winner.ExpiresAt)
-		updates := map[string]any{
-			"account_id": winner.AccountID, "access_token": accessToken, "refresh_token": refreshToken,
-			"access_token_status": "unknown", "access_token_error": "", "expires_at": nil,
-		}
-		if expiresAt.Valid {
-			updates["expires_at"] = expiresAt.Time
-		}
-		db.Model(&SunnySession{}).Where("id = ?", winner.ID).Updates(updates)
-		if account.ID != 0 && accessToken != "" {
-			db.Model(&SunnyAccount{}).Where("id = ?", account.ID).Update("access_token", accessToken)
-		}
-		if len(duplicateIDs) > 0 {
-			db.Where("id IN ?", duplicateIDs).Delete(&SunnySession{})
-			removedSessions += len(duplicateIDs)
-		}
-	}
-	if removedAccounts > 0 || removedSessions > 0 {
-		log.Printf("reconciled duplicate Sunny identities: accounts=%d sessions=%d", removedAccounts, removedSessions)
-	}
-}
-
-func reconcileSunnyRebindIdentityDuplicates(db *gorm.DB) {
-	var mailboxes []SunnyMailbox
-	if db.Where("TRIM(COALESCE(rebind_email, '')) <> ''").Find(&mailboxes).Error != nil {
-		return
-	}
-	removedAccounts := 0
-	removedSessions := 0
-	for _, mailbox := range mailboxes {
-		originalEmail := sunnyEmailKey(mailbox.Email)
-		rebindEmail := sunnyEmailKey(mailbox.RebindEmail)
-		if originalEmail == "" || rebindEmail == "" || originalEmail == rebindEmail {
-			continue
-		}
-		var original SunnyAccount
-		if db.Where("LOWER(TRIM(email)) = ?", originalEmail).First(&original).Error != nil {
-			continue
-		}
-		var duplicates []SunnyAccount
-		if db.Where("id <> ? AND mailbox_id = ? AND LOWER(TRIM(email)) = ?", original.ID, mailbox.ID, rebindEmail).Find(&duplicates).Error != nil {
-			continue
-		}
-		for _, duplicate := range duplicates {
-			_ = db.Transaction(func(tx *gorm.DB) error {
-				var originalSession SunnySession
-				originalSessionErr := tx.Where("account_id = ?", original.ID).Order("updated_at desc, id desc").First(&originalSession).Error
-				var duplicateSessions []SunnySession
-				if err := tx.Where("account_id = ?", duplicate.ID).Order("updated_at desc, id desc").Find(&duplicateSessions).Error; err != nil {
-					return err
-				}
-				tokens := []string{duplicate.AccessToken}
-				refreshToken := strings.TrimSpace(duplicate.OpenAIRT)
-				var sourceSession SunnySession
-				for _, session := range duplicateSessions {
-					tokens = append(tokens, session.AccessToken, sunnyAccessTokenFromSessionJSON(session.SessionJSON))
-					if sourceSession.ID == 0 {
-						sourceSession = session
-					}
-					if refreshToken == "" && strings.TrimSpace(session.RefreshToken) != "" {
-						refreshToken = session.RefreshToken
-					}
-				}
-				tokens = append(tokens, original.AccessToken)
-				if originalSessionErr == nil {
-					tokens = append(tokens, originalSession.AccessToken, sunnyAccessTokenFromSessionJSON(originalSession.SessionJSON))
-					if refreshToken == "" {
-						refreshToken = originalSession.RefreshToken
-					}
-				}
-				accessToken := sunnyPreferredAccessToken(tokens...)
-				accountUpdates := map[string]any{"access_token": accessToken, "last_error": ""}
-				if refreshToken != "" {
-					accountUpdates["openai_rt"] = refreshToken
-				}
-				if plan := sunnySubscriptionPlanTypeFromAccessToken(accessToken); plan != "" {
-					accountUpdates["account_type"] = plan
-					if err := tx.Model(&SunnyMailbox{}).Where("id = ?", mailbox.ID).Update("account_type", plan).Error; err != nil {
-						return err
-					}
-				}
-				if err := tx.Model(&SunnyAccount{}).Where("id = ?", original.ID).Updates(accountUpdates).Error; err != nil {
-					return err
-				}
-				if originalSessionErr == nil {
-					sessionUpdates := map[string]any{"account_id": original.ID, "email": mailbox.Email, "access_token": accessToken, "access_token_error": ""}
-					if sourceSession.ID != 0 {
-						sessionUpdates["refresh_token"] = firstText(sourceSession.RefreshToken, refreshToken)
-						sessionUpdates["id_token"] = sourceSession.IDToken
-						sessionUpdates["session_json"] = sourceSession.SessionJSON
-						sessionUpdates["storage_state_json"] = sourceSession.StorageStateJSON
-						sessionUpdates["expires_at"] = sourceSession.ExpiresAt
-						sessionUpdates["last_refresh_at"] = sourceSession.LastRefreshAt
-					}
-					if err := tx.Model(&SunnySession{}).Where("id = ?", originalSession.ID).Updates(sessionUpdates).Error; err != nil {
-						return err
-					}
-				} else if sourceSession.ID != 0 {
-					if err := tx.Model(&SunnySession{}).Where("id = ?", sourceSession.ID).Updates(map[string]any{
-						"account_id": original.ID, "email": mailbox.Email, "access_token": accessToken,
-					}).Error; err != nil {
-						return err
-					}
-				}
-				keepSessionID := originalSession.ID
-				if keepSessionID == 0 {
-					keepSessionID = sourceSession.ID
-				}
-				deleteQuery := tx.Where("account_id = ?", duplicate.ID)
-				if keepSessionID != 0 {
-					deleteQuery = deleteQuery.Where("id <> ?", keepSessionID)
-				}
-				result := deleteQuery.Delete(&SunnySession{})
-				if result.Error != nil {
-					return result.Error
-				}
-				removedSessions += int(result.RowsAffected)
-				if err := tx.Delete(&SunnyAccount{}, duplicate.ID).Error; err != nil {
-					return err
-				}
-				removedAccounts++
-				return nil
-			})
-		}
-	}
-	if removedAccounts > 0 || removedSessions > 0 {
-		log.Printf("reconciled rebound Sunny identity duplicates: accounts=%d sessions=%d", removedAccounts, removedSessions)
 	}
 }
 
@@ -473,83 +207,6 @@ func sanitizeHistoricalTaskData(db *gorm.DB) {
 			}
 		}
 	}
-}
-
-func ensureSunnySchema(db *gorm.DB) {
-	required := map[string]map[string]string{
-		"sunny_accounts": {
-			"mailbox_id":                 "integer DEFAULT 0",
-			"group_name":                 "text DEFAULT ''",
-			"status":                     "text DEFAULT 'pending'",
-			"account_type":               "text DEFAULT 'free'",
-			"trial_eligibility":          "text DEFAULT 'unknown'",
-			"trial_check_error":          "text DEFAULT ''",
-			"trial_country_results_json": "text DEFAULT '{}'",
-			"trial_checked_at":           "timestamptz",
-			"checkout_kind":              "text DEFAULT 'unknown'",
-			"checkout_result_json":       "text DEFAULT '{}'",
-			"payment_methods_json":       "text DEFAULT '[]'",
-			"payment_probe_methods_json": "text DEFAULT '[]'",
-			"payment_probe_results_json": "text DEFAULT '{}'",
-			"payment_probe_error":        "text DEFAULT ''",
-			"payment_probed_at":          "timestamptz",
-			"openai_rt":                  "text DEFAULT ''",
-			"access_token":               "text DEFAULT ''",
-			"phone_number":               "text DEFAULT ''",
-			"sub2api_status":             "text DEFAULT ''",
-			"sub2api_id":                 "text DEFAULT ''",
-			"last_error":                 "text DEFAULT ''",
-			"metadata_json":              "text DEFAULT '{}'",
-			"last_health_checked_at":     "timestamptz",
-			"status_changed_at":          "timestamptz",
-		},
-		"sunny_mailboxes": {
-			"chat_gpt_password":                 "text DEFAULT ''",
-			"totp_secret":                       "text DEFAULT ''",
-			"openai_rt":                         "text DEFAULT ''",
-			"trial_eligibility":                 "text DEFAULT 'unknown'",
-			"trial_check_error":                 "text DEFAULT ''",
-			"trial_country_results_json":        "text DEFAULT '{}'",
-			"trial_checked_at":                  "timestamptz",
-			"registered_at":                     "timestamptz",
-			"chatgpt_register_traffic_bytes":    "bigint DEFAULT 0",
-			"proxy_traffic_bytes":               "bigint DEFAULT 0",
-			"registration_traffic_finalized_at": "timestamptz",
-			"last_error":                        "text DEFAULT ''",
-			"last_health_checked_at":            "timestamptz",
-			"status_changed_at":                 "timestamptz",
-		},
-		"sunny_sessions": {
-			"refresh_token":           "text DEFAULT ''",
-			"id_token":                "text DEFAULT ''",
-			"session_json":            "text DEFAULT '{}'",
-			"storage_state_json":      "text DEFAULT '{}'",
-			"raw_mailbox_line":        "text DEFAULT ''",
-			"access_token_status":     "text DEFAULT 'unknown'",
-			"access_token_error":      "text DEFAULT ''",
-			"access_token_checked_at": "timestamptz",
-			"health_check_status":     "text DEFAULT 'unknown'",
-			"health_check_error":      "text DEFAULT ''",
-			"last_refresh_at":         "timestamptz",
-		},
-	}
-	for table, cols := range required {
-		for col, ddl := range cols {
-			if !db.Migrator().HasColumn(table, col) {
-				db.Exec("ALTER TABLE " + table + " ADD COLUMN " + col + " " + ddl)
-			}
-		}
-	}
-	for _, table := range []string{"sunny_accounts", "sunny_mailboxes"} {
-		if db.Migrator().HasColumn(table, "open_airt") && db.Migrator().HasColumn(table, "openai_rt") {
-			db.Exec("UPDATE " + table + " SET openai_rt = open_airt WHERE coalesce(openai_rt,'') = '' AND coalesce(open_airt,'') <> ''")
-		}
-		db.Exec("UPDATE " + table + " SET status_changed_at = updated_at WHERE status_changed_at IS NULL")
-	}
-	db.Exec("UPDATE sunny_mailboxes SET status = '已接码' WHERE status = 'PLUS试用中'")
-	db.Exec("UPDATE sunny_accounts SET status = 'phone_bound' WHERE status = 'PLUS试用中'")
-	reconcileSunnyRebindCredentials(db)
-	sanitizeSunnyMailboxCredentials(db)
 }
 
 func reconcileSunnyRebindCredentials(db *gorm.DB) {

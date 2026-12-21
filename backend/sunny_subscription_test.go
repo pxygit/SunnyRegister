@@ -120,7 +120,7 @@ func TestUpdateSunnySubscriptionPlanUsesStableRecordIDs(t *testing.T) {
 }
 
 func TestReconcileSunnyRebindIdentityDuplicatesKeepsOriginalAndFreshToken(t *testing.T) {
-	s := newSunnySessionTestServer(t)
+	s := seedSunnySessionTestServer(t, newSunnyIdentityTestDB(t))
 	encode := func(value string) string { return base64.RawURLEncoding.EncodeToString([]byte(value)) }
 	oldToken := encode(`{"alg":"none"}`) + "." + encode(`{"exp":100,"https://api.openai.com/auth":{"chatgpt_plan_type":"free"}}`) + ".signature"
 	freshToken := encode(`{"alg":"none"}`) + "." + encode(`{"exp":4102444800,"https://api.openai.com/auth":{"chatgpt_plan_type":"plus"}}`) + ".signature"
@@ -150,7 +150,9 @@ func TestReconcileSunnyRebindIdentityDuplicatesKeepsOriginalAndFreshToken(t *tes
 		t.Fatalf("create duplicate session: %v", err)
 	}
 
-	reconcileSunnyRebindIdentityDuplicates(s.db)
+	if err := migrateSunnyDatabase(s.db); err != nil {
+		t.Fatal(err)
+	}
 
 	var accounts []SunnyAccount
 	var sessions []SunnySession

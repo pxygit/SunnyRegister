@@ -130,8 +130,15 @@ func (b *sunnyTrafficBody) finish() {
 	})
 }
 
-func (s *Server) recordSunnyProxyTraffic(email string, bytes int64) {
-	if s == nil || strings.TrimSpace(email) == "" || bytes <= 0 {
+func (s *Server) recordSunnyProxyTraffic(sessionID uint, email string, bytes int64) {
+	if s == nil || bytes <= 0 {
+		return
+	}
+	if unifiedSunnyIdentities(s.db) && sessionID != 0 {
+		s.db.Table("sunny_identities").Where("session_id = ?", sessionID).UpdateColumn("proxy_traffic_bytes", gorm.Expr("coalesce(proxy_traffic_bytes,0) + ?", bytes))
+		return
+	}
+	if strings.TrimSpace(email) == "" {
 		return
 	}
 	s.db.Model(&SunnyMailbox{}).Where("email = ?", email).UpdateColumn("proxy_traffic_bytes", gorm.Expr("coalesce(proxy_traffic_bytes,0) + ?", bytes))

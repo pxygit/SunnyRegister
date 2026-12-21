@@ -490,6 +490,40 @@ func mergeSunnyPaymentProbeResults(existingJSON string, current map[string]any) 
 	return merged, normalizeSunnyPaymentMethods(methods)
 }
 
+func (s *Server) persistSunnyPaymentProbe(candidate sunnyPaymentProbeCandidate, countries map[string]any, message string, now time.Time) ([]string, error) {
+	if unifiedSunnyIdentities(s.db) {
+		var row struct {
+			PaymentProbeResultsJSON string `gorm:"column:payment_probe_results_json"`
+		}
+		if err := s.db.Table("sunny_identities").Select("payment_probe_results_json").Where("session_id = ?", candidate.SessionID).Take(&row).Error; err != nil {
+			return nil, err
+		}
+		mergedCountries, mergedMethods := mergeSunnyPaymentProbeResults(row.PaymentProbeResultsJSON, countries)
+		result := s.db.Table("sunny_identities").Where("session_id = ?", candidate.SessionID).Updates(map[string]any{
+			"payment_methods_json": dumpJSON(mergedMethods), "payment_probe_methods_json": dumpJSON(mergedMethods),
+			"payment_probe_results_json": dumpJSON(mergedCountries), "payment_probe_error": message,
+			"payment_probed_at": now, "account_updated_at": now,
+		})
+		return mergedMethods, result.Error
+	}
+	var account SunnyAccount
+	query := s.db.Model(&SunnyAccount{})
+	if candidate.AccountID != 0 {
+		query = query.Where("id = ?", candidate.AccountID)
+	} else {
+		query = query.Where("email = ?", candidate.Email)
+	}
+	if err := query.First(&account).Error; err != nil {
+		return nil, err
+	}
+	mergedCountries, mergedMethods := mergeSunnyPaymentProbeResults(account.PaymentProbeResultsJSON, countries)
+	result := s.db.Model(&SunnyAccount{}).Where("id = ?", account.ID).Updates(map[string]any{
+		"payment_methods_json": dumpJSON(mergedMethods), "payment_probe_methods_json": dumpJSON(mergedMethods),
+		"payment_probe_results_json": dumpJSON(mergedCountries), "payment_probe_error": message, "payment_probed_at": now,
+	})
+	return mergedMethods, result.Error
+}
+
 func (s *Server) executeSunnyPaymentProbeTask(task *Task, payload map[string]any) {
 	task.Status = TaskRunning
 	task.StartedAt = sql.NullTime{Time: time.Now(), Valid: true}
@@ -550,7 +584,7 @@ func (s *Server) executeSunnyPaymentProbeTask(task *Task, payload map[string]any
 		}
 		now := time.Now()
 		item := map[string]any{"session_id": outcome.Candidate.SessionID, "email": outcome.Candidate.Email, "payment_methods": outcome.Methods, "countries": outcome.Countries, "proxy_traffic_bytes": outcome.TrafficBytes}
-		s.recordSunnyProxyTraffic(outcome.Candidate.Email, outcome.TrafficBytes)
+		s.recordSunnyProxyTraffic(outcome.Candidate.SessionID, outcome.Candidate.Email, outcome.TrafficBytes)
 		if outcome.Candidate.SkipReason == "" && outcome.Candidate.Error == "" {
 			countries := make([]string, 0, len(outcome.Countries))
 			for country := range outcome.Countries {
@@ -584,11 +618,8 @@ func (s *Server) executeSunnyPaymentProbeTask(task *Task, payload map[string]any
 			message := strings.Join(outcome.Errors, "; ")
 			result["failed"] = result["failed"].(int) + 1
 			item["status"], item["error"] = "failed", message
-			var account SunnyAccount
-			if queryErr := s.db.Where("email = ?", outcome.Candidate.Email).First(&account).Error; queryErr == nil {
-				mergedCountries, mergedMethods := mergeSunnyPaymentProbeResults(account.PaymentProbeResultsJSON, outcome.Countries)
+			if mergedMethods, persistErr := s.persistSunnyPaymentProbe(outcome.Candidate, outcome.Countries, message, now); persistErr == nil {
 				item["payment_methods"] = mergedMethods
-				s.db.Model(&SunnyAccount{}).Where("id = ?", account.ID).Updates(map[string]any{"payment_methods_json": dumpJSON(mergedMethods), "payment_probe_methods_json": dumpJSON(mergedMethods), "payment_probe_results_json": dumpJSON(mergedCountries), "payment_probe_error": message})
 			}
 		default:
 			message := strings.Join(outcome.Errors, "; ")
@@ -603,15 +634,8 @@ func (s *Server) executeSunnyPaymentProbeTask(task *Task, payload map[string]any
 			if message != "" {
 				item["error"] = message
 			}
-			var account SunnyAccount
-			queryErr := s.db.Where("email = ?", outcome.Candidate.Email).First(&account).Error
-			mergedCountries, mergedMethods := mergeSunnyPaymentProbeResults(account.PaymentProbeResultsJSON, outcome.Countries)
+			mergedMethods, updateErr := s.persistSunnyPaymentProbe(outcome.Candidate, outcome.Countries, message, now)
 			item["payment_methods"] = mergedMethods
-			updates := map[string]any{"payment_methods_json": dumpJSON(mergedMethods), "payment_probe_methods_json": dumpJSON(mergedMethods), "payment_probe_results_json": dumpJSON(mergedCountries), "payment_probe_error": message, "payment_probed_at": now}
-			updateErr := queryErr
-			if updateErr == nil {
-				updateErr = s.db.Model(&SunnyAccount{}).Where("id = ?", account.ID).Updates(updates).Error
-			}
 			if updateErr != nil {
 				result[status] = result[status].(int) - 1
 				result["failed"] = result["failed"].(int) + 1
@@ -620,7 +644,7 @@ func (s *Server) executeSunnyPaymentProbeTask(task *Task, payload map[string]any
 		}
 		if outcome.InvalidToken {
 			errorMessage := fallback(strings.Join(outcome.Errors, "; "), "Access Token 无效或已过期")
-			s.db.Model(&SunnySession{}).Where("id = ?", outcome.Candidate.SessionID).Updates(map[string]any{"access_token_status": "invalid", "access_token_error": errorMessage, "access_token_checked_at": now})
+			updateSunnyIdentitySessionByID(s.db, outcome.Candidate.SessionID, map[string]any{"access_token_status": "invalid", "access_token_error": errorMessage, "access_token_checked_at": now})
 		}
 		items = append(items, item)
 		task.ProgressCurrent++

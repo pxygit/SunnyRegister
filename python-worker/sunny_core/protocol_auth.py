@@ -907,6 +907,16 @@ class ProtocolRegistrationFlow:
         page = payload.get("page") if isinstance(payload.get("page"), dict) else {}
         return str(page.get("type") or "")
 
+    def _require_completed_verification(self, state: dict[str, Any]) -> None:
+        # A successful factor is not the end of the transaction if the server
+        # still requires verification. Never read a prior session in this state.
+        page = self._page_type(state)
+        path = urlsplit(self._continue_url(state)).path.rstrip("/")
+        if page in {"email_otp_verification", "email_otp_send"} or path == "/email-verification":
+            raise ProtocolRegistrationError(
+                "additional_verification_required: 账号仍需邮箱验证码，登录未完成，本次任务已停止。"
+            )
+
     def _complete_mfa(self, payload: dict[str, Any]) -> dict[str, Any]:
         if _is_account_deactivated_payload(payload):
             raise ProtocolRegistrationError("account_deactivated: OpenAI reported a disabled account after password verification")
@@ -1288,7 +1298,9 @@ class ProtocolRegistrationFlow:
                 "密码验证后未进入 TOTP 步骤，已禁止使用邮箱验证码刷新 AT"
             )
         state = self._complete_mfa(state)
+        self._require_completed_verification(state)
         state = self._select_workspace(state)
+        self._require_completed_verification(state)
         continue_url = self._continue_url(state) or continue_url
         result = self._finish_session(continue_url)
         self.log("[登录密钥] 已在当前协议 Cookie 会话中通过密码与 2FA 重新认证并获取最新 ChatGPT Access Token")
@@ -1406,7 +1418,8 @@ class ProtocolRegistrationFlow:
                     raise
                 self.log(f"[认证] LS 2FA 验证失败，将重新初始化并使用邮箱凭证登录：{str(exc)[:220]}")
                 state = self._restart_with_email_login(time.time() - 5)
-            page_type = str((state.get("page") or {}).get("type") or "")
+            self._require_completed_verification(state)
+            page_type = self._page_type(state)
             continue_url = str(state.get("continue_url") or continue_url)
             if page_type in {"about_you", "create_account", "name_and_birthdate"} or self.auth_action == "register":
                 state = self._create_account()
@@ -1414,6 +1427,7 @@ class ProtocolRegistrationFlow:
             else:
                 self.auth_action = "login"
             state = self._select_workspace(state)
+            self._require_completed_verification(state)
             continue_url = str(state.get("continue_url") or continue_url)
             result = self._finish_session(continue_url)
             if self.post_registration_callback is not None:

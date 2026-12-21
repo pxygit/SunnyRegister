@@ -37,13 +37,17 @@ def _classify(response) -> dict[str, Any]:
     except Exception:
         payload = None
     if response.status_code == 401:
+        detail = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(detail, dict) and detail.get("code") == "token_revoked":
+            return {"status": "invalid", "error": "AT 已被服务端撤销 (HTTP 401, token_revoked)",
+                    "http_status": 401, "error_code": "token_revoked"}
         return {"status": "invalid", "error": f"AT 已失效: {_preview(response)}", "http_status": 401}
     if response.status_code == 403:
         if _is_auth_error(payload):
             return {"status": "invalid", "error": f"AT 已失效: {_preview(response)}", "http_status": 403}
         return {"status": "blocked", "error": f"AT 检测请求在到达模型接口前被 Cloudflare/上游边缘拦截: {_preview(response)}", "http_status": 403}
     if response.status_code == 429:
-        return {"status": "valid", "http_status": 429}
+        return {"status": "probe_failed", "error": "AT 验活请求受限 (HTTP 429)，有效性未确认", "http_status": 429}
     if 200 <= response.status_code < 300:
         if isinstance(payload, dict) and "models" in payload:
             return {"status": "valid", "http_status": response.status_code}

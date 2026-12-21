@@ -303,7 +303,7 @@ func sunnyProbeAccessTokenContext(ctx context.Context, accessToken, proxyURL str
 		return "blocked", fmt.Errorf("AT 检测被上游边缘拦截，未确认令牌失效: %s", detail)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return "valid", nil
+		return "probe_failed", fmt.Errorf("AT 验活请求受限 (HTTP 429)，有效性未确认")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "probe_failed", fmt.Errorf("AT 检测上游响应异常: %s", detail)
@@ -442,24 +442,7 @@ func (s *Server) sunnyAccessTokenCandidates(ids []uint, scheduled bool) ([]sunny
 	if err := query.Order("id asc").Find(&sessions).Error; err != nil {
 		return nil, 0, err
 	}
-	emails := make([]string, 0, len(sessions))
-	for _, session := range sessions {
-		emails = append(emails, session.Email)
-	}
-	accounts := map[string]SunnyAccount{}
-	mailboxes := map[string]SunnyMailbox{}
-	if len(emails) > 0 {
-		var accountRows []SunnyAccount
-		var mailboxRows []SunnyMailbox
-		s.db.Select("id", "email", "status", "access_token").Where("email IN ?", emails).Find(&accountRows)
-		s.db.Select("email", "status").Where("email IN ?", emails).Find(&mailboxRows)
-		for _, row := range accountRows {
-			accounts[sunnyEmailKey(row.Email)] = row
-		}
-		for _, row := range mailboxRows {
-			mailboxes[sunnyEmailKey(row.Email)] = row
-		}
-	}
+	accounts, mailboxes := s.sunnySessionSidecars(sessions)
 	candidates := make([]sunnyAccessTokenCandidate, 0, len(sessions))
 	skipped := 0
 	for _, session := range sessions {
@@ -564,7 +547,7 @@ func (s *Server) executeSunnyAccessTokenCheckTask(task *Task, payload map[string
 		if probeErr != nil {
 			message = probeErr.Error()
 		}
-		s.recordSunnyProxyTraffic(candidate.Email, meter.totalBytes())
+		s.recordSunnyProxyTraffic(candidate.SessionID, candidate.Email, meter.totalBytes())
 		return sunnyAccessTokenResult{SessionID: candidate.SessionID, AccountID: candidate.AccountID, Email: candidate.Email, Status: status, Error: message}
 	})
 	for outcome := range results {
@@ -579,11 +562,11 @@ func (s *Server) executeSunnyAccessTokenCheckTask(task *Task, payload map[string
 		switch outcome.Status {
 		case "valid":
 			result["valid"] = result["valid"].(int) + 1
-			s.db.Model(&SunnySession{}).Where("id = ?", outcome.SessionID).Updates(map[string]any{"access_token_status": "valid", "access_token_error": "", "access_token_checked_at": now})
+			updateSunnyIdentitySessionByID(s.db, outcome.SessionID, map[string]any{"access_token_status": "valid", "access_token_error": "", "access_token_checked_at": now})
 			s.appendAccountTaskEvent(task.ID, outcome.Email, "session", "access_token.valid", fmt.Sprintf("账户 %s：Access Token 有效", outcome.Email), "info", item)
 		case "invalid":
 			result["invalid"] = result["invalid"].(int) + 1
-			s.db.Model(&SunnySession{}).Where("id = ?", outcome.SessionID).Updates(map[string]any{"access_token_status": "invalid", "access_token_error": outcome.Error, "access_token_checked_at": now})
+			updateSunnyIdentitySessionByID(s.db, outcome.SessionID, map[string]any{"access_token_status": "invalid", "access_token_error": outcome.Error, "access_token_checked_at": now})
 			invalidSessions = append(invalidSessions, outcome.SessionID)
 			if outcome.AccountID != 0 && !seenAccounts[outcome.AccountID] {
 				seenAccounts[outcome.AccountID] = true
@@ -592,11 +575,11 @@ func (s *Server) executeSunnyAccessTokenCheckTask(task *Task, payload map[string
 			s.appendAccountTaskEvent(task.ID, outcome.Email, "session", "access_token.invalid", fmt.Sprintf("账户 %s：Access Token 无效，%s", outcome.Email, outcome.Error), "warning", item)
 		case "blocked":
 			result["skipped"] = result["skipped"].(int) + 1
-			s.db.Model(&SunnySession{}).Where("id = ?", outcome.SessionID).Updates(map[string]any{"access_token_status": "probe_blocked", "access_token_error": outcome.Error, "access_token_checked_at": now})
+			updateSunnyIdentitySessionByID(s.db, outcome.SessionID, map[string]any{"access_token_status": "probe_blocked", "access_token_error": outcome.Error, "access_token_checked_at": now})
 			s.appendAccountTaskEvent(task.ID, outcome.Email, "session", "access_token.probe_blocked", fmt.Sprintf("账户 %s：AT 检测被上游边缘拦截，未确认令牌失效", outcome.Email), "warning", item)
 		default:
 			result["failed"] = result["failed"].(int) + 1
-			s.db.Model(&SunnySession{}).Where("id = ?", outcome.SessionID).Updates(map[string]any{"access_token_status": "probe_failed", "access_token_error": outcome.Error, "access_token_checked_at": now})
+			updateSunnyIdentitySessionByID(s.db, outcome.SessionID, map[string]any{"access_token_status": "probe_failed", "access_token_error": outcome.Error, "access_token_checked_at": now})
 			s.appendAccountTaskEvent(task.ID, outcome.Email, "session", "access_token.check_failed", fmt.Sprintf("账户 %s：AT 检测失败，%s", outcome.Email, outcome.Error), "warning", item)
 		}
 		items = append(items, item)

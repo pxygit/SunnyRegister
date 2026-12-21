@@ -92,6 +92,12 @@ func (s *Server) updateSunnySubscriptionPlan(candidate sunnySubscriptionCandidat
 	}
 	now := time.Now()
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if unifiedSunnyIdentities(tx) {
+			result := tx.Table("sunny_identities").Where("session_id = ?", candidate.SessionID).Updates(map[string]any{
+				"account_type": plan, "updated_at": now, "account_updated_at": now,
+			})
+			return result.Error
+		}
 		mailboxQuery := tx.Model(&SunnyMailbox{})
 		if candidate.MailboxID != 0 {
 			mailboxQuery = mailboxQuery.Where("id = ?", candidate.MailboxID)
@@ -232,72 +238,18 @@ func (s *Server) sunnySubscriptionCandidates(ids []uint) ([]sunnySubscriptionCan
 	if err := s.db.Model(&SunnySession{}).Select("id", "account_id", "email", "access_token", "session_json").Where("id IN ?", ids).Order("id asc").Find(&sessions).Error; err != nil {
 		return nil, err
 	}
-	emails := make([]string, 0, len(sessions))
-	accountIDs := make([]uint, 0, len(sessions))
-	for _, session := range sessions {
-		emails = append(emails, session.Email)
-		if session.AccountID != 0 {
-			accountIDs = append(accountIDs, session.AccountID)
-		}
-	}
-	var accounts []SunnyAccount
-	accountQuery := s.db.Select("id", "mailbox_id", "email", "access_token")
-	if len(accountIDs) > 0 {
-		accountQuery = accountQuery.Where("id IN ? OR email IN ?", accountIDs, emails)
-	} else {
-		accountQuery = accountQuery.Where("email IN ?", emails)
-	}
-	if err := accountQuery.Find(&accounts).Error; err != nil {
-		return nil, err
-	}
-	accountByID := map[uint]SunnyAccount{}
-	accountByEmail := map[string]SunnyAccount{}
-	mailboxIDs := make([]uint, 0, len(accounts))
-	for _, account := range accounts {
-		accountByID[account.ID] = account
-		accountByEmail[sunnyEmailKey(account.Email)] = account
-		if account.MailboxID != 0 {
-			mailboxIDs = append(mailboxIDs, account.MailboxID)
-		}
-	}
-	var mailboxes []SunnyMailbox
-	mailboxQuery := s.db.Model(&SunnyMailbox{})
-	if len(mailboxIDs) > 0 {
-		mailboxQuery = mailboxQuery.Where("id IN ? OR email IN ?", mailboxIDs, emails)
-	} else {
-		mailboxQuery = mailboxQuery.Where("email IN ?", emails)
-	}
-	if err := mailboxQuery.Find(&mailboxes).Error; err != nil {
-		return nil, err
-	}
-	mailboxByID := map[uint]SunnyMailbox{}
-	mailboxByEmail := map[string]SunnyMailbox{}
-	for _, mailbox := range mailboxes {
-		mailboxByID[mailbox.ID] = mailbox
-		mailboxByEmail[sunnyEmailKey(mailbox.Email)] = mailbox
-		if key := sunnyEmailKey(mailbox.RebindEmail); key != "" {
-			mailboxByEmail[key] = mailbox
-		}
-	}
+	accounts, mailboxes := s.sunnySessionSidecars(sessions)
 	candidates := make([]sunnySubscriptionCandidate, 0, len(sessions))
 	for _, session := range sessions {
-		account := accountByID[session.AccountID]
-		if account.ID == 0 {
-			account = accountByEmail[sunnyEmailKey(session.Email)]
-		}
-		mailbox, ok := mailboxByID[account.MailboxID]
-		if !ok {
-			mailbox, ok = mailboxByEmail[sunnyEmailKey(session.Email)]
-		}
-		accountID := session.AccountID
-		if accountID == 0 {
-			accountID = account.ID
-		}
+		key := sunnyEmailKey(session.Email)
+		account := accounts[key]
+		mailbox := mailboxes[key]
+		accountID := firstUint(session.AccountID, account.ID)
 		candidate := sunnySubscriptionCandidate{
 			SessionID: session.ID, AccountID: accountID, MailboxID: mailbox.ID, Email: session.Email, MailEmail: session.Email,
 			AccessToken: sunnyPreferredAccessToken(session.AccessToken, sunnyAccessTokenFromSessionJSON(session.SessionJSON), account.AccessToken),
 		}
-		if !ok {
+		if mailbox.ID == 0 {
 			candidate.Error = "邮箱凭证不存在"
 			candidates = append(candidates, candidate)
 			continue
@@ -341,7 +293,7 @@ func (s *Server) sunnySubscriptionProbeATContext(ctx context.Context, candidate 
 	}
 	meter := &sunnyTrafficMeter{}
 	status, probeErr := s.sunnyProbeAccessTokenContext(ctx, candidate.AccessToken, proxyURL, meter)
-	s.recordSunnyProxyTraffic(candidate.Email, meter.totalBytes())
+	s.recordSunnyProxyTraffic(candidate.SessionID, candidate.Email, meter.totalBytes())
 	outcome.Status = status
 	if probeErr != nil {
 		outcome.Error = probeErr.Error()
@@ -627,8 +579,6 @@ func (s *Server) executeSunnySubscriptionTask(task *Task, payload map[string]any
 			var mailbox SunnyMailbox
 			if candidate.AccountID != 0 {
 				s.db.Where("id = ?", candidate.AccountID).First(&account)
-			} else {
-				s.db.Where("email = ? OR rebind_email = ?", outcome.Email, outcome.Email).First(&account)
 			}
 			if token == "" {
 				token = strings.TrimSpace(account.AccessToken)
@@ -639,8 +589,6 @@ func (s *Server) executeSunnySubscriptionTask(task *Task, payload map[string]any
 			}
 			if mailboxID != 0 {
 				s.db.Where("id = ?", mailboxID).First(&mailbox)
-			} else {
-				s.db.Where("email = ? OR rebind_email = ?", outcome.Email, outcome.Email).First(&mailbox)
 			}
 			if sunnyHealthBannedStatus(account.Status) || sunnyHealthBannedStatus(mailbox.Status) {
 				result["failed"] = result["failed"].(int) + 1
