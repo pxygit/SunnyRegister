@@ -3141,23 +3141,24 @@ func (s *Server) sunnyProxyPool(w http.ResponseWriter, r *http.Request, parts []
 	if len(parts) == 0 && r.Method == http.MethodPost {
 		body, _ := parseBody(r)
 		addresses := []string{}
-		if arr, ok := body["addresses"].([]any); ok {
-			for _, raw := range arr {
-				if v := normalizeSunnyProxyAddress(text(raw)); v != "" {
-					addresses = append(addresses, v)
-				}
+		seen := make(map[string]struct{})
+		addAddress := func(raw string) {
+			address := normalizeSunnyProxyAddress(raw)
+			if _, exists := seen[address]; address == "" || exists {
+				return
 			}
-		}
-		if lines := strings.TrimSpace(text(body["lines"])); lines != "" {
-			for _, line := range strings.Split(lines, "\n") {
-				if v := normalizeSunnyProxyAddress(line); v != "" {
-					addresses = append(addresses, v)
-				}
-			}
-		}
-		if address := normalizeSunnyProxyAddress(text(body["address"])); address != "" {
+			seen[address] = struct{}{}
 			addresses = append(addresses, address)
 		}
+		if arr, ok := body["addresses"].([]any); ok {
+			for _, raw := range arr {
+				addAddress(text(raw))
+			}
+		}
+		for _, line := range strings.Split(text(body["lines"]), "\n") {
+			addAddress(line)
+		}
+		addAddress(text(body["address"]))
 		if len(addresses) == 0 {
 			writeError(w, 400, "proxy address is required")
 			return

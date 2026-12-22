@@ -3354,13 +3354,12 @@ function ProxyEditModal({ t, proxy, onClose, onSaved, notify }: { t: typeof zh; 
     const normalizedCountry = String(form.country || "").trim();
     if (isNew && !/^[A-Z]{2}$/.test(normalizedCountry)) { notify("fail", t.proxyCountryInvalid); return; }
     try {
-      const editBody: AnyObj = {address:lines[0], status, enabled:status==="启用"};
-      const country = String(form.country || "").trim();
-      editBody.purpose_tags = purposeTags;
-      if (country && country !== String(proxy.country || "").trim()) editBody.country = country;
+      const settings = {status, enabled:status==="启用", purpose_tags:purposeTags};
+      const addressBody = isNew ? {addresses:lines} : {address:lines[0]};
+      const countryChanged = normalizedCountry && normalizedCountry !== String(proxy.country || "").trim();
       await apiFetch(isNew ? "/sunny/proxy-config/pool" : `/sunny/proxy-config/pool/${form.id}`, {
         method: isNew ? "POST" : "PUT",
-        body: JSON.stringify(isNew ? {...editBody, addresses:lines, country} : editBody),
+        body: JSON.stringify({...settings, ...addressBody, ...(isNew || countryChanged ? {country:normalizedCountry} : {})}),
       });
       onSaved();
     } catch(e:any) { notify("fail", e.message || String(e)); }
