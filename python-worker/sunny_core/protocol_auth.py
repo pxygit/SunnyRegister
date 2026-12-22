@@ -917,6 +917,41 @@ class ProtocolRegistrationFlow:
                 "additional_verification_required: 账号仍需邮箱验证码，登录未完成，本次任务已停止。"
             )
 
+    @staticmethod
+    def _is_email_verification_state(state: dict[str, Any]) -> bool:
+        page = ProtocolRegistrationFlow._page_type(state)
+        path = urlsplit(ProtocolRegistrationFlow._continue_url(state)).path.rstrip("/")
+        return page in {"email_otp_verification", "email_otp_send"} or path in {
+            "/email-verification", "/api/accounts/email-otp/send",
+        }
+
+    def _complete_login_challenges(self, state: dict[str, Any], min_timestamp: float) -> dict[str, Any]:
+        """Complete password, TOTP and any subsequent mailbox OTP in order.
+
+        OpenAI can require a fresh email factor after a successful password and
+        TOTP check. The mailbox reader is already bound to this account, so the
+        protocol path can finish that factor without handing the task to a
+        human or reusing a session from an earlier attempt.
+        """
+        for _ in range(6):
+            page_type = self._page_type(state)
+            continue_url = self._continue_url(state) or self.auth_page_url
+            path = urlsplit(continue_url).path.rstrip("/")
+            if page_type == "login_password":
+                state = self._verify_login_password(continue_url)
+            elif page_type in {"mfa_challenge"} or "/mfa-challenge/" in path:
+                state = self._complete_mfa(state)
+            elif self._is_email_verification_state(state):
+                state = self._verify_email(
+                    continue_url,
+                    request_code=page_type != "email_otp_send" and path != "/api/accounts/email-otp/send",
+                    load_page=path != "/email-verification",
+                    min_timestamp=min_timestamp,
+                )
+            else:
+                return state
+        raise ProtocolRegistrationError("登录验证步骤超过允许次数，未能完成协议认证")
+
     def _complete_mfa(self, payload: dict[str, Any]) -> dict[str, Any]:
         if _is_account_deactivated_payload(payload):
             raise ProtocolRegistrationError("account_deactivated: OpenAI reported a disabled account after password verification")
@@ -1285,25 +1320,14 @@ class ProtocolRegistrationFlow:
             state = {"page": {"type": "email_otp_verification"}, "continue_url": self.auth_page_url}
         else:
             state = self._authorize_email()
-        page_type = self._page_type(state)
-        continue_url = self._continue_url(state) or self.auth_page_url
-        if page_type == "login_password":
-            state = self._verify_login_password(continue_url)
-        elif page_type in {"email_otp_verification", "email_otp_send"}:
-            raise ProtocolChallengeRequired(
-                "AT 刷新未进入密码登录步骤，已禁止使用邮箱验证码；需要重新建立密码与 2FA 登录事务"
-            )
-        if self._page_type(state) in {"email_otp_verification", "email_otp_send"}:
-            raise ProtocolChallengeRequired(
-                "密码验证后未进入 TOTP 步骤，已禁止使用邮箱验证码刷新 AT"
-            )
-        state = self._complete_mfa(state)
-        self._require_completed_verification(state)
+        state = self._complete_login_challenges(state, auth_started_at)
         state = self._select_workspace(state)
+        if self._is_email_verification_state(state):
+            state = self._complete_login_challenges(state, auth_started_at)
         self._require_completed_verification(state)
-        continue_url = self._continue_url(state) or continue_url
+        continue_url = self._continue_url(state) or self.auth_page_url
         result = self._finish_session(continue_url)
-        self.log("[登录密钥] 已在当前协议 Cookie 会话中通过密码与 2FA 重新认证并获取最新 ChatGPT Access Token")
+        self.log("[登录密钥] 已在当前协议 Cookie 会话中完成密码、2FA及必要邮箱验证码验证，并获取最新 ChatGPT Access Token")
         return result
 
     def run(self) -> dict[str, Any]:

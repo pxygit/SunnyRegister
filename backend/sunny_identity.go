@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 //go:embed identity/schema.sql
@@ -53,7 +54,9 @@ func migrateSunnyIdentities(tx *gorm.DB) error {
 		if views != 3 {
 			return fmt.Errorf("incomplete sunny_identities schema: expected three projections, found %d", views)
 		}
-		return nil
+		// Keep the offline importer's routines current without replaying a
+		// legacy snapshot over any subsequent user edits.
+		return tx.Exec(sunnyIdentityImport).Error
 	}
 	var old []string
 	for _, name := range []string{"mailboxes", "accounts", "sessions"} {
@@ -439,8 +442,16 @@ func updateSunnyIdentityMailbox(tx *gorm.DB, before, m SunnyMailbox, groupName s
 		updates["raw_mailbox_line"] = gorm.Expr("CASE WHEN session_id IS NOT NULL THEN ? ELSE raw_mailbox_line END", sunnyMailboxCredentialLine(m))
 	}
 	if v, ok := body["access_token"]; ok {
+		// Some clients post every field. Echoing the same value must not
+		// reset the last check, its error or the session modification time.
 		token := text(v)
-		if token != "" {
+		var state struct{ Changed bool }
+		if err := tx.Table("sunny_identities").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("coalesce(access_token, '') <> ? AS changed", token).
+			Where("mailbox_id = ?", m.ID).Take(&state).Error; err != nil {
+			return err
+		}
+		if state.Changed && token != "" {
 			updates["account_id"] = gorm.Expr("coalesce(account_id,nextval('sunny_identity_account_seq'))")
 			updates["session_id"] = gorm.Expr("coalesce(session_id,nextval('sunny_identity_session_seq'))")
 			updates["account_created_at"] = gorm.Expr("coalesce(account_created_at,?)", now)
@@ -450,10 +461,11 @@ func updateSunnyIdentityMailbox(tx *gorm.DB, before, m SunnyMailbox, groupName s
 			updates["openai_rt"] = gorm.Expr("coalesce(nullif(openai_rt,''),?)", m.OpenAIRT)
 			updates["raw_mailbox_line"] = sunnyMailboxCredentialLine(m)
 		}
-		updates["access_token"] = token
-		updates["account_updated_at"], updates["session_updated_at"] = now, now
-		updates["access_token_status"], updates["access_token_error"] = "unknown", ""
-		updates["access_token_checked_at"], updates["expires_at"] = nil, nil
+		if state.Changed {
+			// sunny_identity_token_state clears only the superseded result.
+			updates["access_token"] = token
+			updates["account_updated_at"], updates["session_updated_at"] = now, now
+		}
 	}
 	result := tx.Table("sunny_identities").Where("mailbox_id = ? AND email = ?", m.ID, before.Email).Updates(updates)
 	if result.Error != nil {
@@ -511,12 +523,12 @@ func updateSunnyIdentitySession(tx *gorm.DB, sess *SunnySession, originalEmail s
 			updates["rebind_email"] = m.RebindEmail
 		}
 		if editAPI {
-			m.RebindMailboxAPI = text(body["rebind_mailbox_api"])
+			m.RebindMailboxAPI = sunnyMailboxInputText(body["rebind_mailbox_api"])
 			updates["rebind_mailbox_api"] = m.RebindMailboxAPI
 		}
 		if m.ID != 0 {
-			if editAPI && m.RebindEmail != "" && m.RebindMailboxAPI != "" {
-				if normalizeSunnyMailboxType(m.MailboxType) != "apple" || normalizeSunnyMailboxChannel(m.MailboxType, m.MailboxChannel) != "url_api" {
+			if editAPI && m.RebindEmail != "" && strings.TrimSpace(m.RebindMailboxAPI) != "" {
+				if normalizeSunnyMailboxType(m.MailboxType) == "microsoft" {
 					updates["mailbox_type"], updates["mailbox_channel"] = "domain", "domain_api"
 					updates["access_key"], updates["raw"] = m.RebindMailboxAPI, sunnyURLAPIRaw(m.RebindEmail, m.RebindMailboxAPI)
 				}

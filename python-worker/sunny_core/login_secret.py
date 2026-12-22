@@ -380,7 +380,10 @@ class LoginSecretSetupFlow:
                     page,
                     started_at,
                     self.account.chatgpt_password,
-                    allow_email_fallback=False,
+                    # A fresh email factor can follow password and TOTP. The
+                    # existing mailbox reader handles the configured pickup
+                    # URL automatically, so keep the refresh fully unattended.
+                    allow_email_fallback=True,
                 )
                 break
             except LoginSecretRateLimitError:

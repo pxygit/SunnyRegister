@@ -71,15 +71,21 @@ BEGIN
             SELECT lower(btrim(a.email)) AS address, a.owner_key FROM sunny_account_keys a
             UNION SELECT lower(btrim(a.rebind_email)), a.owner_key FROM sunny_account_keys a
             WHERE nullif(btrim(a.rebind_email), '') IS NOT NULL
-        ), distinct_owners AS (
-            SELECT address, min(owner_key) AS owner_key FROM account_addresses GROUP BY address HAVING count(*) = 1
+            UNION SELECT lower(btrim(m.rebind_email)), lower(btrim(m.email)) FROM pg_temp.sunny_old_mailboxes m
+            WHERE nullif(btrim(m.rebind_email), '') IS NOT NULL
+        ), address_owners AS (
+            SELECT address, min(owner_key) AS owner_key, count(*) > 1 AS ambiguous
+            FROM account_addresses GROUP BY address
         )
         SELECT s.*, coalesce(a.owner_key, k.owner_key, x.owner_key, lower(btrim(s.email))) AS owner_key,
-               a.owner_key AS account_key, k.owner_key AS mailbox_key
+               a.owner_key AS account_key, k.owner_key AS mailbox_key,
+               a.id IS NULL AND k.id IS NULL AND x.ambiguous AS ambiguous_owner
         FROM pg_temp.sunny_old_sessions s
         LEFT JOIN sunny_account_keys a ON a.id = s.account_id
         LEFT JOIN sunny_mail_keys k ON k.address = lower(btrim(s.email))
-        LEFT JOIN distinct_owners x ON x.address = lower(btrim(s.email));
+        LEFT JOIN address_owners x ON x.address = lower(btrim(s.email));
+    SELECT id INTO conflict_id FROM sunny_session_keys WHERE ambiguous_owner LIMIT 1;
+    IF FOUND THEN RAISE EXCEPTION 'ambiguous mailbox alias for unlinked session %', conflict_id; END IF;
     SELECT id INTO conflict_id FROM sunny_session_keys WHERE account_key <> mailbox_key LIMIT 1;
     IF FOUND THEN RAISE EXCEPTION 'conflicting mailbox references for session %', conflict_id; END IF;
     CREATE UNIQUE INDEX ON sunny_session_keys (id);
@@ -93,12 +99,17 @@ BEGIN
         SELECT lower(btrim(email)) AS owner_key FROM pg_temp.sunny_old_mailboxes
         UNION SELECT owner_key FROM sunny_account_keys
         UNION SELECT owner_key FROM sunny_session_keys
+    ), account_ids AS (
+        -- Updates change independently of identity. Prefer the first primary
+        -- record even when a later case or whitespace variant was edited last.
+        SELECT DISTINCT ON (owner_key) owner_key, id, created_at FROM sunny_account_keys
+        ORDER BY owner_key, (lower(btrim(email)) = owner_key) DESC, id
     ), accounts AS (
         SELECT DISTINCT ON (owner_key) * FROM sunny_account_keys
         ORDER BY owner_key, (lower(btrim(email)) = owner_key) DESC, updated_at DESC NULLS LAST, id DESC
     ), session_ids AS (
         SELECT DISTINCT ON (s.owner_key) s.owner_key, s.id, s.created_at FROM sunny_session_keys s
-        LEFT JOIN accounts a ON a.owner_key = s.owner_key
+        LEFT JOIN account_ids a ON a.owner_key = s.owner_key
         ORDER BY s.owner_key, (lower(btrim(s.email)) = s.owner_key) DESC,
                  (s.account_id = a.id) DESC NULLS LAST, s.id
     ), sessions AS (
@@ -130,7 +141,7 @@ BEGIN
         id_token, session_json, storage_state_json, raw_mailbox_line, access_token_status, access_token_error,
         access_token_checked_at, health_check_status, health_check_error, expires_at, last_refresh_at, session_created_at, session_updated_at
     ) SELECT
-        btrim(coalesce(m.email, a.email, s.email)), m.id, a.id, sid.id,
+        btrim(coalesce(m.email, a.email, s.email)), m.id, aid.id, sid.id,
         coalesce(nullif(m.rebind_email,''), a.rebind_email, ''), coalesce(nullif(m.rebind_mailbox_api,''), a.rebind_mailbox_api, ''),
         coalesce(nullif(nullif(m.account_type,''),'free'), nullif(a.account_type,''), 'free'),
         coalesce(nullif(a.trial_eligibility,'unknown'), m.trial_eligibility, 'unknown'),
@@ -139,7 +150,8 @@ BEGIN
         coalesce(a.trial_checked_at, m.trial_checked_at), greatest(a.last_health_checked_at, m.last_health_checked_at),
         m.group_id, coalesce(m.mailbox_type,'microsoft'), coalesce(m.mailbox_channel,'outlook'), m.access_key,
         m.pickup_token_hash, m.password, m.chat_gpt_password, m.totp_secret, m.client_id, m.refresh_token, m.openai_rt, m.raw,
-        CASE WHEN m.status = 'PLUS试用中' THEN '已接码' ELSE coalesce(m.status,'unused') END, coalesce(m.enabled,true), m.last_error, m.latest_mail_json,
+        CASE WHEN m.status = 'PLUS试用中' THEN '已接码' ELSE coalesce(m.status,'unused') END, coalesce(m.enabled,true),
+        CASE WHEN s.access_token_status='valid' AND m.last_error LIKE '%二次验活%' THEN '' ELSE m.last_error END, m.latest_mail_json,
         m.last_mail_at, coalesce(m.status_changed_at,m.updated_at), m.registered_at, coalesce(m.chatgpt_register_traffic_bytes,0),
         coalesce(m.proxy_traffic_bytes,0), m.registration_traffic_finalized_at, m.created_at, m.updated_at,
         a.group_name, CASE WHEN a.status = 'PLUS试用中' THEN 'phone_bound' ELSE coalesce(a.status,'pending') END,
@@ -151,12 +163,13 @@ BEGIN
              ELSE coalesce(nullif(s.access_token,''), nullif(sa.access_token,''), a.access_token, '') END,
         a.phone_number, a.sub2api_status, a.sub2api_id,
         CASE WHEN s.access_token_status='valid' AND a.last_error LIKE '%二次验活%' THEN '' ELSE a.last_error END, a.metadata_json,
-        coalesce(a.status_changed_at,a.updated_at), a.created_at, a.updated_at,
+        coalesce(a.status_changed_at,a.updated_at), aid.created_at, a.updated_at,
         s.id_token, s.session_json, s.storage_state_json, s.raw_mailbox_line, coalesce(s.access_token_status,'unknown'),
         CASE WHEN s.access_token_status = 'valid' THEN '' ELSE s.access_token_error END,
         s.access_token_checked_at, s.health_check_status, s.health_check_error, s.expires_at, s.last_refresh_at, sid.created_at, s.updated_at
     FROM owner_keys k
     LEFT JOIN pg_temp.sunny_old_mailboxes m ON lower(btrim(m.email)) = k.owner_key
+    LEFT JOIN account_ids aid ON aid.owner_key = k.owner_key
     LEFT JOIN accounts a ON a.owner_key = k.owner_key
     LEFT JOIN session_ids sid ON sid.owner_key = k.owner_key
     LEFT JOIN sessions s ON s.owner_key = k.owner_key

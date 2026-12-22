@@ -821,7 +821,7 @@ def test_protocol_security_change_refresh_reuses_cookie_session_and_ls() -> None
     flow._finish_session.assert_called_once_with("https://chatgpt.com/callback")
 
 
-def test_protocol_at_refresh_rejects_email_otp_route() -> None:
+def test_protocol_at_refresh_reads_email_otp_route_automatically() -> None:
     account = MailAccount(
         "user@outlook.com", "mail-password", "client", "refresh", "raw",
         chatgpt_password="ChatGPT-password", totp_secret="JBSWY3DPEHPK3PXP",
@@ -833,14 +833,47 @@ def test_protocol_at_refresh_rejects_email_otp_route() -> None:
         "page": {"type": "email_otp_verification"},
         "continue_url": "https://auth.openai.com/email-verification",
     })
-    flow._verify_email = Mock(side_effect=AssertionError("AT 刷新不得调用邮箱验证码"))
+    after_email = {"page": {"type": "login_success"}, "continue_url": "https://chatgpt.com/callback"}
+    flow._request = Mock(side_effect=[
+        FakeResponse(payload={}),  # client_auth_session_dump
+        FakeResponse(payload={}),  # email-otp/send
+        FakeResponse(payload=after_email),  # email-otp/validate
+    ])
+    flow._select_workspace = Mock(side_effect=lambda payload: payload)
+    flow._finish_session = Mock(return_value={"access_token": "new-access", "session_json": {"accessToken": "new-access"}})
 
     with patch("sunny_core.protocol_auth.create_mailbox_reader", FakeReader):
-        try:
-            flow._refresh_session_with_login_secret()
-        except ProtocolChallengeRequired as exc:
-            assert "禁止使用邮箱验证码" in str(exc)
-        else:
-            raise AssertionError("协议 AT 刷新应拒绝邮箱验证码路由")
+        result = flow._refresh_session_with_login_secret()
 
-    flow._verify_email.assert_not_called()
+    assert result["access_token"] == "new-access"
+    assert FakeReader.instances[-1].connected is True
+    assert any(item.args[1].endswith("/api/accounts/email-otp/validate") for item in flow._request.call_args_list)
+
+
+def test_protocol_at_refresh_reads_email_otp_after_password_and_totp() -> None:
+    account = MailAccount(
+        "user@outlook.com", "mail-password", "client", "refresh", "raw",
+        chatgpt_password="ChatGPT-password", totp_secret="JBSWY3DPEHPK3PXP",
+    )
+    flow = ProtocolRegistrationFlow(account, existing_account=True, session=FakeSession([]))
+    flow.auth_page_url = "https://auth.openai.com/log-in/password"
+    flow._start_next_auth = Mock()
+    flow._authorize_email = Mock(return_value={
+        "page": {"type": "login_password"},
+        "continue_url": "https://auth.openai.com/log-in/password",
+    })
+    after_password = {"page": {"type": "mfa_challenge"}, "continue_url": "https://auth.openai.com/mfa-challenge/factor"}
+    after_mfa = {"page": {"type": "email_otp_verification"}, "continue_url": "https://auth.openai.com/email-verification"}
+    after_email = {"page": {"type": "login_success"}, "continue_url": "https://chatgpt.com/callback"}
+    flow._verify_login_password = Mock(return_value=after_password)
+    flow._complete_mfa = Mock(return_value=after_mfa)
+    flow._verify_email = Mock(return_value=after_email)
+    flow._select_workspace = Mock(side_effect=lambda payload: payload)
+    flow._finish_session = Mock(return_value={"access_token": "new-access", "session_json": {"accessToken": "new-access"}})
+
+    result = flow._refresh_session_with_login_secret()
+
+    assert result["access_token"] == "new-access"
+    flow._verify_login_password.assert_called_once()
+    flow._complete_mfa.assert_called_once_with(after_password)
+    flow._verify_email.assert_called_once()

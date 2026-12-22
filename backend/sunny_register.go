@@ -358,6 +358,14 @@ func sunnyUniqueSessionIdentityScope(query *gorm.DB) *gorm.DB {
 	)`)
 }
 
+// Custom mailbox fields are opaque user input, including surrounding spaces.
+func sunnyMailboxInputText(value any) string {
+	if raw, ok := value.(string); ok {
+		return raw
+	}
+	return text(value)
+}
+
 func normalizeSunnyEditableEmail(value string) (string, error) {
 	email := strings.TrimSpace(value)
 	if email == "" {
@@ -897,21 +905,15 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 			}
 			if value, ok := body["rebind_mailbox_api"]; ok {
 				rebindAPIProvided = true
-				if raw, ok := value.(string); ok {
-					m.RebindMailboxAPI = raw
-				} else {
-					m.RebindMailboxAPI = text(value)
-				}
+				m.RebindMailboxAPI = sunnyMailboxInputText(value)
 			}
 			completeRebindCredential := m.RebindEmail != "" && strings.TrimSpace(m.RebindMailboxAPI) != ""
-			// Keep an iCloud pickup address separate from the replacement mailbox credential.
-			if completeRebindCredential && !isURLAPI {
+			// A manual pickup value is independent from the rebind API. Only
+			// seed it when converting a mailbox without a pickup field.
+			if completeRebindCredential && mailboxType == "microsoft" && (rebindEmailProvided || rebindAPIProvided) {
 				mailboxType, mailboxChannel = "domain", "domain_api"
 				m.MailboxType, m.MailboxChannel = mailboxType, mailboxChannel
-			}
-			accessKey, accessKeyProvided := body["access_key"]
-			if accessKeyProvided && !isURLAPI {
-				m.AccessKey = text(accessKey)
+				m.AccessKey = m.RebindMailboxAPI
 			}
 			if _, ok := body["chatgpt_password"]; ok {
 				if value := text(body["chatgpt_password"]); value != "" {
@@ -980,21 +982,13 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 					return
 				}
 			}
+			if accessKey, ok := body["access_key"]; ok {
+				m.AccessKey = sunnyMailboxInputText(accessKey)
+			}
 			if mailboxType == "remail" {
-				if !isSunnyHTTPURL(m.AccessKey) {
-					writeError(w, http.StatusUnprocessableEntity, sunnyMailboxFormatHint(mailboxType, mailboxChannel))
-					return
-				}
 				m.Password, m.ClientID, m.RefreshToken = "", "", ""
 				m.Raw = strings.Join([]string{strings.TrimSpace(m.Email), strings.TrimSpace(m.AccessKey)}, "----")
 			} else if mailboxType == "domain" {
-				if completeRebindCredential {
-					m.AccessKey = m.RebindMailboxAPI
-				}
-				if mailboxChannel != "domain_api" || (!completeRebindCredential && !isSunnyHTTPURL(m.AccessKey)) {
-					writeError(w, http.StatusUnprocessableEntity, sunnyMailboxFormatHint(mailboxType, mailboxChannel))
-					return
-				}
 				credentialEmail := m.Email
 				if m.RebindEmail != "" {
 					credentialEmail = m.RebindEmail
@@ -1005,13 +999,6 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 			} else if mailboxType == "apple" {
 				m.Password, m.ClientID, m.RefreshToken = "", "", ""
 				if isURLAPI {
-					if accessKeyProvided {
-						if raw, ok := accessKey.(string); ok {
-							m.AccessKey = raw
-						} else {
-							m.AccessKey = text(accessKey)
-						}
-					}
 					m.PickupTokenHash = ""
 					if completeRebindCredential {
 						m.PickupTokenHash = domainMailboxTokenHashFromCredential(m.RebindMailboxAPI, m.RebindEmail)
@@ -3993,7 +3980,7 @@ func (s *Server) serializeSunnySession(sess SunnySession, accounts map[string]Su
 		"status": status, "plan_type": plan, "group_id": mb.GroupID, "group_name": groupName,
 		"phone_bound":           sunnyPhoneBindingCompleted(acc.PhoneNumber, acc.Status, mb.Status),
 		"rebind_email":          fallback(strings.TrimSpace(mb.RebindEmail), strings.TrimSpace(acc.RebindEmail)),
-		"rebind_mailbox_api":    fallback(strings.TrimSpace(mb.RebindMailboxAPI), strings.TrimSpace(acc.RebindMailboxAPI)),
+		"rebind_mailbox_api":    fallback(mb.RebindMailboxAPI, acc.RebindMailboxAPI),
 		"trial_eligibility":     trialEligibility,
 		"trial_country_results": sunnyTrialCountryResults(acc.TrialCountryResultsJSON, mb.TrialCountryResultsJSON),
 		"access_token":          accessToken, "refresh_token": refreshToken, "id_token": sess.IDToken,
@@ -4158,11 +4145,12 @@ func (s *Server) sunnySessionSidecars(rows []SunnySession) (map[string]SunnyAcco
 		return accounts, mailboxes
 	}
 	if unifiedSunnyIdentities(s.db) {
-		var owners []struct {
+		type sessionOwner struct {
 			SessionID uint `gorm:"column:session_id"`
 			AccountID uint `gorm:"column:account_id"`
 			MailboxID uint `gorm:"column:mailbox_id"`
 		}
+		var owners []sessionOwner
 		sessionIDs := make([]uint, 0, len(rows))
 		for _, row := range rows {
 			sessionIDs = append(sessionIDs, row.ID)
@@ -4172,7 +4160,9 @@ func (s *Server) sunnySessionSidecars(rows []SunnySession) (map[string]SunnyAcco
 		}
 		accountIDs := make([]uint, 0, len(owners))
 		mailboxIDs := make([]uint, 0, len(owners))
+		ownerBySession := make(map[uint]sessionOwner, len(owners))
 		for _, owner := range owners {
+			ownerBySession[owner.SessionID] = owner
 			if owner.AccountID != 0 {
 				accountIDs = append(accountIDs, owner.AccountID)
 			}
@@ -4197,22 +4187,15 @@ func (s *Server) sunnySessionSidecars(rows []SunnySession) (map[string]SunnyAcco
 			mailboxByID[m.ID] = m
 		}
 		for _, row := range rows {
-			var owner struct{ SessionID, AccountID, MailboxID uint }
-			for _, item := range owners {
-				if item.SessionID == row.ID {
-					owner.SessionID, owner.AccountID, owner.MailboxID = item.SessionID, item.AccountID, item.MailboxID
-					break
-				}
-			}
+			owner := ownerBySession[row.ID]
+			// Only a requested session's primary address can own an entry.
+			// Its alias may be another row's primary address.
 			key := sunnyEmailKey(row.Email)
 			if account := accountByID[owner.AccountID]; account.ID != 0 {
 				accounts[key] = account
 			}
 			if mailbox := mailboxByID[owner.MailboxID]; mailbox.ID != 0 {
 				mailboxes[key] = mailbox
-				if mailbox.RebindEmail != "" {
-					mailboxes[sunnyEmailKey(mailbox.RebindEmail)] = mailbox
-				}
 			}
 		}
 		return accounts, mailboxes
@@ -4739,11 +4722,7 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 			}
 			if _, ok := body["rebind_mailbox_api"]; ok {
 				rebindAPIProvided = true
-				rebindAPI = strings.TrimSpace(text(body["rebind_mailbox_api"]))
-			}
-			if rebindAPI != "" && rebindEmail == "" {
-				writeError(w, http.StatusUnprocessableEntity, "填写换绑邮箱 API 前必须先填写换绑邮箱名")
-				return
+				rebindAPI = sunnyMailboxInputText(body["rebind_mailbox_api"])
 			}
 			completeRebindCredential := rebindEmail != "" && rebindAPI != ""
 			if sunnyEmailKey(originalEmail) != sunnyEmailKey(targetEmail) {

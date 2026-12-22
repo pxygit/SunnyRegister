@@ -219,3 +219,155 @@ func TestSunnyIdentityUpgradeKeepsDistinctPrimaryOwnersAndSequence(t *testing.T)
 		t.Fatalf("high water mark: id=%d err=%v", m.ID, err)
 	}
 }
+
+func TestSunnyIdentityUpgradeKeepsOriginalIDsAndConsistentLists(t *testing.T) {
+	db := newSunnyIdentityTestDB(t)
+	if err := db.Exec(`CREATE TABLE sunny_mailboxes(id bigint PRIMARY KEY,email text,rebind_email text,status text,last_error text);
+        CREATE TABLE sunny_accounts(id bigint PRIMARY KEY,email text,mailbox_id bigint,last_error text,updated_at timestamptz);
+        CREATE TABLE sunny_sessions(id bigint PRIMARY KEY,email text,account_id bigint,access_token text,
+            access_token_status text,access_token_error text,updated_at timestamptz);
+        INSERT INTO sunny_mailboxes VALUES (5,'main@example.org','alias@example.org','已注册','AT 二次验活失败');
+        INSERT INTO sunny_accounts VALUES (15,'main@example.org',5,'AT 二次验活失败','2026-12-20'),
+            (16,' MAIN@example.org ',5,'','2026-12-21');
+        INSERT INTO sunny_sessions VALUES (35,'main@example.org',15,'','renewal_failed','HTTP 401','2026-12-21 20:19:59'),
+            (36,' MAIN@example.org ',16,'sample','valid','','2026-12-21 20:19:58')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateSunnyDatabase(db); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{db: db}
+	for _, list := range []string{"mailboxes?summary=true&q=alias", "sessions?status=已注册&q=alias", "sessions?page_size=1"} {
+		result := identityRequest(t, s, "GET", list, "")
+		rows := result["items"].([]any)
+		if result["total"] != float64(1) || len(rows) != 1 {
+			t.Fatalf("%s: total=%v, rows=%d", list, result["total"], len(rows))
+		}
+		row := rows[0].(map[string]any)
+		id := 5
+		if strings.HasPrefix(list, "sessions") {
+			id = 35
+			if row["access_token_status"] != "valid" || row["access_token_error"] != "" {
+				t.Errorf("%s retained a stale result", list)
+			}
+		}
+		if row["email"] != "main@example.org" || intValue(row["id"], 0) != id || intValue(row["account_id"], 0) != 15 || row["has_access_token"] != true {
+			t.Errorf("%s: public IDs changed, id=%v account=%v", list, row["id"], row["account_id"])
+		}
+		selection := identityRequest(t, s, "GET", list+"&selection=all", "")
+		if got := dumpJSON(selection["ids"]); got != fmt.Sprintf("[%d]", id) {
+			t.Errorf("%s selection=%s", list, got)
+		}
+	}
+	var stale int64
+	if err := db.Table("sunny_identities").Where("last_error <> '' OR account_error <> ''").Count(&stale).Error; err != nil || stale != 0 {
+		t.Errorf("stale secondary errors=%d, err=%v", stale, err)
+	}
+}
+
+func TestSunnyIdentityMailboxOwnershipIsIndependentOfReadOrder(t *testing.T) {
+	db := newSunnyIdentityTestDB(t)
+	if err := migrateSunnyDatabase(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO sunny_identities(mailbox_id,account_id,session_id,email,rebind_email) VALUES
+        (1,11,21,'a@example.org','b@example.org'), (2,12,22,'b@example.org',''), (3,13,23,'c@example.org','other@example.org')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{db: db}
+	for _, order := range []string{"id ASC", "id DESC"} {
+		var rows []SunnySession
+		if err := db.Order(order).Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		accounts, mailboxes := s.sunnySessionSidecars(rows)
+		for _, row := range rows {
+			if accounts[row.Email].ID != row.AccountID || mailboxes[row.Email].ID != row.ID-20 {
+				t.Errorf("%s: session %d resolved to mailbox %d", order, row.ID, mailboxes[row.Email].ID)
+			}
+		}
+		if _, found := mailboxes["other@example.org"]; found {
+			t.Error("unrequested alias was returned as a mailbox owner")
+		}
+	}
+}
+
+func TestSunnyIdentityMailboxMetadataEditKeepsSessionState(t *testing.T) {
+	db := newSunnyIdentityTestDB(t)
+	if err := migrateSunnyDatabase(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO sunny_identities(mailbox_id,account_id,session_id,email,access_token,
+        access_token_status,access_token_error,access_token_checked_at,expires_at,session_updated_at)
+        VALUES (1,2,3,'test@example.org','sample','probe_failed','timeout','2026-12-20','2027-01-01','2026-12-20')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{db: db}
+	// Older clients echo the entire form even when changing only the group.
+	identityRequest(t, s, "PUT", "mailboxes/1", `{"group_id":8,"access_token":"sample"}`)
+	var count int64
+	if err := db.Table("sunny_identities").Where(`group_id=8 AND access_token_status='probe_failed'
+        AND access_token_error='timeout' AND access_token_checked_at='2026-12-20' AND expires_at='2027-01-01'
+        AND session_updated_at='2026-12-20'`).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("group edit reset the session state, matching rows=%d, err=%v", count, err)
+	}
+}
+
+func TestSunnyIdentityUpgradeRejectsAmbiguousSessionWithoutLosingData(t *testing.T) {
+	db := newSunnyIdentityTestDB(t)
+	if err := db.Exec(`CREATE TABLE sunny_mailboxes(id bigint PRIMARY KEY,email text,rebind_email text);
+        CREATE TABLE sunny_sessions(id bigint PRIMARY KEY,email text,account_id bigint);
+        INSERT INTO sunny_mailboxes VALUES (5,'one@example.org','shared@example.org'), (6,'two@example.org','SHARED@example.org');
+        INSERT INTO sunny_sessions VALUES (25,'shared@example.org',NULL)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateSunnyDatabase(db); err == nil || !strings.Contains(err.Error(), "ambiguous mailbox alias for unlinked session 25") {
+		t.Fatalf("expected ambiguous session error, got %v", err)
+	}
+	var count int64
+	if err := db.Table("sunny_sessions").Count(&count).Error; err != nil || count != 1 || db.Migrator().HasTable("sunny_identities") {
+		t.Fatalf("failed migration changed the source: rows=%d err=%v", count, err)
+	}
+	// An explicit link resolves the conflict, even though the alias is shared.
+	if err := db.Exec(`CREATE TABLE sunny_accounts(id bigint PRIMARY KEY,email text,mailbox_id bigint);
+        INSERT INTO sunny_accounts VALUES (15,'one@example.org',5);
+        UPDATE sunny_sessions SET account_id=15 WHERE id=25`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateSunnyDatabase(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Table("sunny_identities").Where("session_id=25 AND mailbox_id=5 AND account_id=15").Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("explicit ownership lost: rows=%d err=%v", count, err)
+	}
+}
+
+func TestSunnyIdentityMailboxFreeTextRoundTrip(t *testing.T) {
+	db := newSunnyIdentityTestDB(t)
+	if err := migrateSunnyDatabase(db); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{db: db}
+	for i, provider := range []string{"apple", "domain", "remail"} {
+		id := i + 1
+		if err := db.Exec(`INSERT INTO sunny_identities(mailbox_id,account_id,session_id,email,mailbox_type)
+            VALUES (?,?,?,?,?)`, id, id, id, provider+"@example.org", provider).Error; err != nil {
+			t.Fatal(err)
+		}
+		mailbox := fmt.Sprintf("mailboxes/%d", id)
+		session := fmt.Sprintf("sessions/%d", id)
+		identityRequest(t, s, "PUT", mailbox, `{"access_key":"  custom pickup  ", "rebind_mailbox_api":"  custom API  "}`)
+		if row := identityRequest(t, s, "GET", session, ""); row["rebind_mailbox_api"] != "  custom API  " {
+			t.Errorf("%s: account view lost an API value without an alias", provider)
+		}
+		identityRequest(t, s, "PUT", session, `{"rebind_email":"alt-`+provider+`@example.org", "rebind_mailbox_api":"  updated  "}`)
+		row := identityRequest(t, s, "PUT", mailbox, `{"enabled":false}`)
+		if row["access_key"] != "  custom pickup  " || row["rebind_mailbox_api"] != "  updated  " || row["mailbox_type"] != provider {
+			t.Errorf("%s: unrelated edit changed pickup or API data", provider)
+		}
+		row = identityRequest(t, s, "PUT", mailbox, `{"access_key":"", "rebind_mailbox_api":""}`)
+		if row["access_key"] != "" || row["rebind_mailbox_api"] != "" {
+			t.Errorf("%s: failed to clear both fields", provider)
+		}
+	}
+}

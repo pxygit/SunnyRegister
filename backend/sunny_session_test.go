@@ -887,18 +887,17 @@ func TestSunnyURLAPIMailboxEditPreservesBothCustomFields(t *testing.T) {
 	}
 }
 
-func TestSunnySessionRebindAPIRequiresEmail(t *testing.T) {
+func TestSunnySessionRebindAPIIsIndependentFreeText(t *testing.T) {
 	s := newSunnySessionTestServer(t)
 	var session SunnySession
 	if err := s.db.Where("email = ?", "session@example.com").First(&session).Error; err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(map[string]any{"rebind_mailbox_api": "opaque custom mailbox credential"})
-	req := httptest.NewRequest(http.MethodPut, "/api/sunny/sessions/"+strconv.Itoa(int(session.ID)), bytes.NewReader(body))
-	rec := httptest.NewRecorder()
-	s.sunnySessions(rec, req, []string{strconv.Itoa(int(session.ID))})
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("update status=%d body=%s", rec.Code, rec.Body.String())
+	for _, value := range []string{"  opaque custom mailbox credential  ", ""} {
+		result := identityRequest(t, s, "PUT", fmt.Sprintf("sessions/%d", session.ID), dumpJSON(map[string]any{"rebind_mailbox_api": value}))
+		if result["rebind_mailbox_api"] != value || result["rebind_email"] != "" {
+			t.Errorf("session update changed free-form API data")
+		}
 	}
 }
 
