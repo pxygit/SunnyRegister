@@ -100,134 +100,8 @@ func (s *Server) handleSunny(w http.ResponseWriter, r *http.Request, rest string
 	writeError(w, 404, "not found")
 }
 
-func (s *Server) sunnyEnsureDefaultGroup() uint {
-	var g SunnyMailboxGroup
-	if err := s.db.First(&g, "name = ?", defaultGroupName).Error; err == nil {
-		return g.ID
-	}
-	g = SunnyMailboxGroup{Name: defaultGroupName}
-	s.db.Create(&g)
-	return g.ID
-}
-
-func (s *Server) sunnyMailboxGroups(w http.ResponseWriter, r *http.Request, parts []string) {
-	if len(parts) == 0 && r.Method == http.MethodGet {
-		s.sunnyEnsureDefaultGroup()
-		var rows []SunnyMailboxGroup
-		s.db.Find(&rows)
-		sort.SliceStable(rows, func(i, j int) bool {
-			iDefault := rows[i].Name == defaultGroupName
-			jDefault := rows[j].Name == defaultGroupName
-			if iDefault != jDefault {
-				return iDefault
-			}
-			if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
-				return rows[i].CreatedAt.After(rows[j].CreatedAt)
-			}
-			return rows[i].ID > rows[j].ID
-		})
-		var countRows []struct {
-			GroupID uint  `gorm:"column:group_id"`
-			Count   int64 `gorm:"column:mailbox_count"`
-		}
-		s.db.Model(&SunnyMailbox{}).
-			Select("group_id, COUNT(*) AS mailbox_count").
-			Group("group_id").
-			Scan(&countRows)
-		counts := map[uint]int64{}
-		for _, row := range countRows {
-			counts[row.GroupID] = row.Count
-		}
-		items := make([]map[string]any, 0, len(rows))
-		for _, row := range rows {
-			items = append(items, map[string]any{
-				"id": row.ID, "name": row.Name, "description": row.Description,
-				"mailbox_count": counts[row.ID], "created_at": formatTime(row.CreatedAt), "updated_at": formatTime(row.UpdatedAt),
-			})
-		}
-		writeJSON(w, 200, map[string]any{"items": items})
-		return
-	}
-	if len(parts) == 0 && r.Method == http.MethodPost {
-		body, _ := parseBody(r)
-		name := fallback(text(body["name"]), defaultGroupName)
-		g := SunnyMailboxGroup{Name: name, Description: text(body["description"])}
-		if err := s.db.Create(&g).Error; err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{
-			"id": g.ID, "name": g.Name, "description": g.Description,
-			"mailbox_count": 0, "created_at": formatTime(g.CreatedAt), "updated_at": formatTime(g.UpdatedAt),
-		})
-		return
-	}
-	if len(parts) == 1 {
-		id := uint(intValue(parts[0], 0))
-		if id == 0 {
-			writeError(w, 400, "invalid group id")
-			return
-		}
-		if r.Method == http.MethodPut {
-			body, _ := parseBody(r)
-			var g SunnyMailboxGroup
-			if s.db.First(&g, id).Error != nil {
-				writeError(w, 404, "group not found")
-				return
-			}
-			if name := strings.TrimSpace(text(body["name"])); name != "" {
-				g.Name = name
-			}
-			if description, ok := body["description"]; ok {
-				g.Description = text(description)
-			}
-			if err := s.db.Save(&g).Error; err != nil {
-				writeJSON(w, http.StatusConflict, map[string]any{"error": "mailbox_group_name_conflict", "detail": "邮箱分组名称已存在"})
-				return
-			}
-			var mailboxCount int64
-			s.db.Model(&SunnyMailbox{}).Where("group_id = ?", id).Count(&mailboxCount)
-			writeJSON(w, 200, map[string]any{
-				"id": g.ID, "name": g.Name, "description": g.Description,
-				"mailbox_count": mailboxCount, "created_at": formatTime(g.CreatedAt), "updated_at": formatTime(g.UpdatedAt),
-			})
-			return
-		}
-		if r.Method == http.MethodDelete {
-			var g SunnyMailboxGroup
-			if s.db.First(&g, id).Error != nil {
-				writeError(w, http.StatusNotFound, "group not found")
-				return
-			}
-			if g.Name == defaultGroupName {
-				writeJSON(w, http.StatusConflict, map[string]any{"error": "default_mailbox_group", "detail": "默认分组不能删除"})
-				return
-			}
-			var mailboxCount int64
-			s.db.Model(&SunnyMailbox{}).Where("group_id = ?", id).Count(&mailboxCount)
-			if mailboxCount > 0 {
-				writeJSON(w, http.StatusConflict, map[string]any{
-					"error": "mailbox_group_not_empty", "detail": "该邮箱分组下存在邮箱账户，请移除后再删除分组",
-					"mailbox_count": mailboxCount,
-				})
-				return
-			}
-			if err := s.db.Delete(&g).Error; err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]any{"ok": true})
-			return
-		}
-	}
-	writeError(w, 404, "not found")
-}
-
 func serializeSunnyMailbox(m SunnyMailbox, groups map[uint]string, planType ...string) map[string]any {
-	status := m.Status
-	if status == "" {
-		status = "unused"
-	}
+	status := normalizeSunnyMailboxCountStatus(m.Status)
 	plan := "-"
 	if len(planType) > 0 && strings.TrimSpace(planType[0]) != "" {
 		plan = planType[0]
@@ -381,14 +255,14 @@ func normalizeSunnyEditableEmail(value string) (string, error) {
 	return email, nil
 }
 
-func sunnyEmailRenameConflict(tx *gorm.DB, email string) error {
+func sunnyEmailRenameConflict(tx *gorm.DB, email, originalEmail string) error {
 	key := sunnyEmailKey(email)
 	var mailboxCount int64
 	query := tx.Model(&SunnyMailbox{})
 	if unifiedSunnyIdentities(tx) {
 		query = tx.Table("sunny_identities")
 	}
-	if err := query.Where("LOWER(TRIM(email)) = ? OR LOWER(TRIM(rebind_email)) = ?", key, key).Count(&mailboxCount).Error; err != nil {
+	if err := query.Where("LOWER(TRIM(email)) <> ?", sunnyEmailKey(originalEmail)).Where("LOWER(TRIM(email)) = ? OR LOWER(TRIM(rebind_email)) = ?", key, key).Count(&mailboxCount).Error; err != nil {
 		return err
 	}
 	if mailboxCount > 0 {
@@ -409,43 +283,6 @@ func sunnyEmailRenameConflict(tx *gorm.DB, email string) error {
 	return nil
 }
 
-func sunnyMailboxRawForEmail(mailbox SunnyMailbox, email string) string {
-	email = strings.TrimSpace(email)
-	mailboxType := normalizeSunnyMailboxType(mailbox.MailboxType)
-	if mailboxType == "remail" {
-		if strings.TrimSpace(mailbox.AccessKey) != "" {
-			return strings.Join([]string{email, strings.TrimSpace(mailbox.AccessKey)}, "----")
-		}
-	} else if mailboxType == "domain" {
-		if strings.TrimSpace(mailbox.AccessKey) != "" {
-			credentialEmail := email
-			if strings.TrimSpace(mailbox.RebindEmail) != "" {
-				credentialEmail = strings.TrimSpace(mailbox.RebindEmail)
-			}
-			accessKey := strings.TrimSpace(mailbox.AccessKey)
-			if strings.TrimSpace(mailbox.RebindMailboxAPI) != "" {
-				accessKey = strings.TrimSpace(mailbox.RebindMailboxAPI)
-			}
-			return strings.Join([]string{credentialEmail, accessKey}, "----")
-		}
-	} else if mailboxType == "apple" {
-		if strings.TrimSpace(mailbox.AccessKey) != "" {
-			return strings.Join([]string{email, strings.TrimSpace(mailbox.AccessKey)}, "----")
-		}
-	} else if strings.TrimSpace(mailbox.Password) != "" && strings.TrimSpace(mailbox.ClientID) != "" && strings.TrimSpace(mailbox.RefreshToken) != "" {
-		return sunnyMicrosoftRaw(email, mailbox.Password, mailbox.ClientID, mailbox.RefreshToken)
-	}
-	raw := strings.TrimSpace(mailbox.Raw)
-	if raw == "" {
-		return ""
-	}
-	parts := strings.Split(raw, "----")
-	if len(parts) > 0 {
-		parts[0] = email
-	}
-	return strings.Join(parts, "----")
-}
-
 func sunnyMailboxStatusLooksRegistered(status string) bool {
 	status = strings.TrimSpace(strings.ToLower(status))
 	if status == "" || status == "unused" || status == "unregistered" || status == "未注册" {
@@ -453,7 +290,7 @@ func sunnyMailboxStatusLooksRegistered(status string) bool {
 	}
 	return true
 }
-func (s *Server) sunnySessionPlanTypesByEmail(emails []string) map[string]string {
+func (s *Server) legacySessionPlanTypesByEmail(emails []string) map[string]string {
 	out := map[string]string{}
 	if len(emails) == 0 {
 		return out
@@ -573,13 +410,13 @@ type sunnyMailboxAccount struct {
 }
 
 func (a sunnyMailboxAccount) plan(m SunnyMailbox) string {
+	if a.SessionID != 0 {
+		return sunnySessionDisplayPlan(m.AccountType, a.SessionJSON)
+	}
 	if plan := normalizeSunnyPlanType(m.AccountType); plan != "" && plan != "free" {
 		return plan
 	}
-	if a.SessionID != 0 {
-		return fallback(sunnyPlanTypeFromSessionJSON(a.SessionJSON), "free")
-	}
-	if a.AccountID != 0 || strings.TrimSpace(m.OpenAIRT) != "" || sunnyMailboxStatusLooksRegistered(m.Status) {
+	if a.AccountID != 0 || strings.TrimSpace(m.OpenAIRT) != "" || sunnyMailboxStatusLooksRegistered(normalizeSunnyMailboxCountStatus(m.Status)) {
 		return "free"
 	}
 	return "-"
@@ -698,158 +535,31 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 			return
 		}
 		if r.Method == http.MethodPut {
-			body, _ := parseBody(r)
-			s.sunnySaveConfig(sunnyCfgMailbox, mergeConfig(defaultMailboxConfig(), body))
+			body, err := parseBody(r)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			s.sunnySaveConfig(sunnyCfgMailbox, mergeConfig(s.sunnyGetConfig(sunnyCfgMailbox, defaultMailboxConfig()), body))
 			writeJSON(w, 200, s.sunnyGetConfig(sunnyCfgMailbox, defaultMailboxConfig()))
 			return
 		}
 	}
 	if len(parts) == 0 && r.Method == http.MethodGet {
-		q := r.URL.Query()
-		selectionOnly := strings.EqualFold(strings.TrimSpace(q.Get("selection")), "all")
-		summary := boolValue(q.Get("summary"), false)
-		page := intValue(q.Get("page"), 1)
-		if page < 1 {
-			page = 1
-		}
-		size := intValue(q.Get("page_size"), 10)
-		if size < 1 {
-			size = 10
-		}
-		if size > 100 {
-			size = 100
-		}
-		query := s.db.Model(&SunnyMailbox{})
-		if gid := intValue(q.Get("group_id"), 0); gid > 0 {
-			query = query.Where("group_id = ?", gid)
-		}
-		if status := q.Get("status"); status != "" {
-			query = query.Where("status IN ?", sunnyMailboxStatusFilterValues(status))
-		}
-		if enabled := strings.TrimSpace(q.Get("enabled")); enabled != "" {
-			query = query.Where("enabled = ?", boolValue(enabled, true))
-		}
-		if kw := strings.TrimSpace(q.Get("q")); kw != "" {
-			like := "%" + kw + "%"
-			query = query.Where("LOWER(email) LIKE LOWER(?) OR LOWER(rebind_email) LIKE LOWER(?)", like, like)
-		}
-		planFilter := normalizeSunnyPlanType(q.Get("plan_type"))
-		trialFilter := normalizeSunnyTrialFilter(q.Get("trial_eligibility"))
-		rebindEmailFilter := normalizeSunnyRebindEmailFilter(q.Get("rebind_email"))
-		passwordFilter := normalizeSunnyLoginSecretFilter(q.Get("password"))
-		twoFactorFilter := normalizeSunnyLoginSecretFilter(q.Get("totp"))
-		if planFilter != "" || trialFilter != "" || rebindEmailFilter != "" || passwordFilter != "" || twoFactorFilter != "" {
-			var allRows []SunnyMailbox
-			allQuery := query
-			if summary {
-				allQuery = allQuery.Select("id", "group_id", "email", "rebind_email", "rebind_mailbox_api", "mailbox_type", "mailbox_channel", "access_key", "password", "client_id", "refresh_token", "raw", "openai_rt", "account_type", "status", "enabled", "registered_at", "chat_gpt_password", "totp_secret", "trial_eligibility", "chatgpt_register_traffic_bytes", "proxy_traffic_bytes", "status_changed_at", "created_at", "updated_at")
-			}
-			allQuery.Order(sunnyMailboxListSortClause(q.Get("sort_by"), q.Get("sort_order"))).Find(&allRows)
-			gm := s.sunnyGroupMap()
-			accounts, err := s.sunnyMailboxAccounts(allRows, summary)
-			if err != nil {
-				writeError(w, 500, err.Error())
-				return
-			}
-			filtered := []map[string]any{}
-			for _, m := range allRows {
-				account := accounts[m.ID]
-				plan := account.plan(m)
-				if planFilter != "" && normalizeSunnyPlanType(plan) != planFilter {
-					continue
-				}
-				trialEligibility := account.TrialEligibility
-				if trialEligibility == "" {
-					trialEligibility = m.TrialEligibility
-				}
-				if trialFilter != "" && (!sunnyTrialApplies(m.Status, plan) || normalizeSunnyTrialEligibility(trialEligibility) != trialFilter) {
-					continue
-				}
-				if rebindEmailFilter != "" && (rebindEmailFilter == "present") != (strings.TrimSpace(m.RebindEmail) != "") {
-					continue
-				}
-				if passwordFilter != "" && (passwordFilter == "present") != (strings.TrimSpace(m.ChatGPTPassword) != "") {
-					continue
-				}
-				if twoFactorFilter != "" && (twoFactorFilter == "present") != (strings.TrimSpace(m.TOTPSecret) != "") {
-					continue
-				}
-				filtered = append(filtered, account.serialize(m, gm, summary))
-			}
-			total := int64(len(filtered))
-			if selectionOnly {
-				ids := make([]uint, 0, len(filtered))
-				selectionItems := make([]map[string]any, 0, len(filtered))
-				for _, item := range filtered {
-					id := uint(intValue(item["id"], 0))
-					if id == 0 {
-						continue
-					}
-					ids = append(ids, id)
-					selectionItems = append(selectionItems, map[string]any{"id": id, "email": text(item["email"])})
-				}
-				writeJSON(w, 200, map[string]any{"ids": ids, "items": selectionItems, "total": len(ids)})
-				return
-			}
-			start := (page - 1) * size
-			if start > len(filtered) {
-				start = len(filtered)
-			}
-			end := start + size
-			if end > len(filtered) {
-				end = len(filtered)
-			}
-			writeJSON(w, 200, s.sunnyMailboxListResponse(filtered[start:end], total, page, size, summary))
-			return
-		}
-		if selectionOnly {
-			var rows []struct {
-				ID    uint
-				Email string
-			}
-			query.Select("id", "email").Order("id desc").Scan(&rows)
-			ids := make([]uint, 0, len(rows))
-			selectionItems := make([]map[string]any, 0, len(rows))
-			for _, row := range rows {
-				ids = append(ids, row.ID)
-				selectionItems = append(selectionItems, map[string]any{"id": row.ID, "email": row.Email})
-			}
-			writeJSON(w, 200, map[string]any{"ids": ids, "items": selectionItems, "total": len(ids)})
-			return
-		}
-		var total int64
-		query.Count(&total)
-		var rows []SunnyMailbox
-		listQuery := query
-		if summary {
-			listQuery = listQuery.Select("id", "group_id", "email", "rebind_email", "rebind_mailbox_api", "mailbox_type", "mailbox_channel", "access_key", "password", "client_id", "refresh_token", "raw", "openai_rt", "account_type", "status", "enabled", "registered_at", "chat_gpt_password", "totp_secret", "trial_eligibility", "chatgpt_register_traffic_bytes", "proxy_traffic_bytes", "status_changed_at", "created_at", "updated_at")
-		}
-		listQuery.Order(sunnyMailboxListSortClause(q.Get("sort_by"), q.Get("sort_order"))).Offset((page - 1) * size).Limit(size).Find(&rows)
-		gm := s.sunnyGroupMap()
-		accounts, err := s.sunnyMailboxAccounts(rows, summary)
+		result, err := s.sunnyMailboxList(r.URL.Query())
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
 		}
-		items := make([]map[string]any, 0, len(rows))
-		for _, m := range rows {
-			items = append(items, accounts[m.ID].serialize(m, gm, summary))
-		}
-		writeJSON(w, 200, s.sunnyMailboxListResponse(items, total, page, size, summary))
+		writeJSON(w, 200, result)
 		return
 	}
 	if len(parts) == 0 && r.Method == http.MethodPost {
-		body, _ := parseBody(r)
-		m, err := s.sunnyMailboxFromBody(body)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		if err := s.db.Create(&m).Error; err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		s.writeSunnyMailbox(w, m)
+		s.createSunnyMailbox(w, r)
+		return
+	}
+	if len(parts) == 1 && (parts[0] == "batch-delete" || parts[0] == "batch-update") && r.Method == http.MethodPost {
+		s.sunnyIdentityBatch(w, r, "mailbox", parts[0])
 		return
 	}
 	if len(parts) == 1 && parts[0] == "import" && r.Method == http.MethodPost {
@@ -858,245 +568,16 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 	}
 	if len(parts) >= 1 {
 		id := uint(intValue(parts[0], 0))
+		if len(parts) == 1 && r.Method == http.MethodPut && id != 0 {
+			s.editSunnyMailbox(w, r, id)
+			return
+		}
 		var m SunnyMailbox
 		if id == 0 || s.db.First(&m, id).Error != nil {
 			writeError(w, 404, "mailbox not found")
 			return
 		}
 		if len(parts) == 1 && r.Method == http.MethodGet {
-			s.writeSunnyMailbox(w, m)
-			return
-		}
-		if len(parts) == 1 && r.Method == http.MethodPut {
-			body, _ := parseBody(r)
-			before := m
-			originalEmail := m.Email
-			requestedEmail := ""
-			emailProvided := false
-			rebindEmailProvided := false
-			rebindAPIProvided := false
-			trialUpdated := false
-			mailboxType := normalizeSunnyMailboxType(fallback(text(body["mailbox_type"]), m.MailboxType))
-			mailboxChannel := normalizeSunnyMailboxChannel(mailboxType, fallback(text(body["mailbox_channel"]), m.MailboxChannel))
-			m.MailboxType, m.MailboxChannel = mailboxType, mailboxChannel
-			isURLAPI := mailboxType == "apple" && mailboxChannel == "url_api"
-			if _, ok := body["email"]; ok {
-				var err error
-				requestedEmail, err = normalizeSunnyEditableEmail(text(body["email"]))
-				if err != nil {
-					writeError(w, http.StatusUnprocessableEntity, err.Error())
-					return
-				}
-				m.Email = requestedEmail
-				emailProvided = true
-			}
-			if _, ok := body["rebind_email"]; ok {
-				rebindEmailProvided = true
-				value := strings.TrimSpace(text(body["rebind_email"]))
-				if value != "" {
-					normalized, err := normalizeSunnyEditableEmail(value)
-					if err != nil {
-						writeError(w, http.StatusUnprocessableEntity, err.Error())
-						return
-					}
-					value = normalized
-				}
-				m.RebindEmail = value
-			}
-			if value, ok := body["rebind_mailbox_api"]; ok {
-				rebindAPIProvided = true
-				m.RebindMailboxAPI = sunnyMailboxInputText(value)
-			}
-			completeRebindCredential := m.RebindEmail != "" && strings.TrimSpace(m.RebindMailboxAPI) != ""
-			// A manual pickup value is independent from the rebind API. Only
-			// seed it when converting a mailbox without a pickup field.
-			if completeRebindCredential && mailboxType == "microsoft" && (rebindEmailProvided || rebindAPIProvided) {
-				mailboxType, mailboxChannel = "domain", "domain_api"
-				m.MailboxType, m.MailboxChannel = mailboxType, mailboxChannel
-				m.AccessKey = m.RebindMailboxAPI
-			}
-			if _, ok := body["chatgpt_password"]; ok {
-				if value := text(body["chatgpt_password"]); value != "" {
-					m.ChatGPTPassword = value
-				}
-			}
-			if boolValue(body["clear_chatgpt_password"], false) {
-				m.ChatGPTPassword = ""
-			}
-			if _, ok := body["totp_secret"]; ok {
-				value := text(body["totp_secret"])
-				if value == "" {
-					// Empty input keeps the current secret; clearing requires clear_totp_secret.
-				} else if normalized, err := normalizeSunnyTOTPSecret(value); err != nil {
-					writeError(w, http.StatusUnprocessableEntity, err.Error())
-					return
-				} else {
-					m.TOTPSecret = normalized
-				}
-			}
-			if boolValue(body["clear_totp_secret"], false) {
-				m.TOTPSecret = ""
-			}
-			if v := text(body["password"]); v != "" {
-				m.Password = v
-			}
-			if v := text(body["client_id"]); v != "" {
-				m.ClientID = v
-			}
-			if v := text(body["refresh_token"]); v != "" {
-				m.RefreshToken = v
-			}
-			if v := text(body["openai_rt"]); v != "" {
-				m.OpenAIRT = v
-			}
-			if v := text(body["raw"]); v != "" {
-				if p, err := parseSunnyMailboxLineForProvider(v, mailboxType, mailboxChannel); err == nil {
-					if !emailProvided {
-						m.Email = p["email"]
-					}
-					m.Password = p["password"]
-					m.ClientID = p["client_id"]
-					m.RefreshToken = p["refresh_token"]
-					m.AccessKey = p["access_key"]
-					m.ChatGPTPassword = p["chatgpt_password"]
-					m.TOTPSecret = p["totp_secret"]
-					m.Raw = v
-					if p["openai_rt"] != "" {
-						m.OpenAIRT = p["openai_rt"]
-					}
-				}
-			}
-			normalizedEmail, err := normalizeSunnyEditableEmail(m.Email)
-			if err != nil {
-				writeError(w, http.StatusUnprocessableEntity, err.Error())
-				return
-			}
-			m.Email = normalizedEmail
-			if sunnyEmailKey(originalEmail) != sunnyEmailKey(m.Email) {
-				if err := sunnyEmailRenameConflict(s.db, m.Email); err != nil {
-					if strings.Contains(err.Error(), "已被其他") {
-						writeError(w, http.StatusConflict, err.Error())
-					} else {
-						writeError(w, http.StatusInternalServerError, err.Error())
-					}
-					return
-				}
-			}
-			if accessKey, ok := body["access_key"]; ok {
-				m.AccessKey = sunnyMailboxInputText(accessKey)
-			}
-			if mailboxType == "remail" {
-				m.Password, m.ClientID, m.RefreshToken = "", "", ""
-				m.Raw = strings.Join([]string{strings.TrimSpace(m.Email), strings.TrimSpace(m.AccessKey)}, "----")
-			} else if mailboxType == "domain" {
-				credentialEmail := m.Email
-				if m.RebindEmail != "" {
-					credentialEmail = m.RebindEmail
-				}
-				m.PickupTokenHash = domainMailboxTokenHashFromCredential(m.AccessKey, credentialEmail)
-				m.Password, m.ClientID, m.RefreshToken = "", "", ""
-				m.Raw = strings.Join([]string{strings.TrimSpace(credentialEmail), strings.TrimSpace(m.AccessKey)}, "----")
-			} else if mailboxType == "apple" {
-				m.Password, m.ClientID, m.RefreshToken = "", "", ""
-				if isURLAPI {
-					m.PickupTokenHash = ""
-					if completeRebindCredential {
-						m.PickupTokenHash = domainMailboxTokenHashFromCredential(m.RebindMailboxAPI, m.RebindEmail)
-					}
-					m.Raw = sunnyURLAPIRaw(m.Email, m.AccessKey)
-				} else {
-					m.Raw = strings.Join([]string{strings.TrimSpace(m.Email), strings.TrimSpace(m.AccessKey)}, "----")
-				}
-			} else {
-				m.AccessKey = ""
-				m.Raw = sunnyMicrosoftRaw(m.Email, m.Password, m.ClientID, m.RefreshToken)
-			}
-			if gid := uint(intValue(body["group_id"], 0)); gid > 0 {
-				m.GroupID = gid
-			}
-			if v := normalizeSunnyMailboxStatus(text(body["status"])); v != "" {
-				m.Status = v
-			}
-			if v := fallback(text(body["plan_type"]), text(body["account_type"])); v != "" && v != "-" {
-				m.AccountType = normalizeSunnyPlanType(v)
-			}
-			if _, ok := body["enabled"]; ok {
-				m.Enabled = boolValue(body["enabled"], m.Enabled)
-			}
-			if _, ok := body["last_error"]; ok {
-				m.LastError = text(body["last_error"])
-			}
-			if _, ok := body["trial_eligibility"]; ok {
-				trialUpdated = true
-				m.TrialEligibility = normalizeSunnyTrialEligibility(text(body["trial_eligibility"]))
-				m.TrialCheckError = ""
-				m.TrialCheckedAt = sunnyManualTrialCheckedAt(m.TrialEligibility)
-			}
-			groupName := s.sunnyGroupMap()[m.GroupID]
-			if err := s.db.Transaction(func(tx *gorm.DB) error {
-				if unifiedSunnyIdentities(tx) {
-					if err := updateSunnyIdentityMailbox(tx, before, m, groupName, body); err != nil {
-						return err
-					}
-					return tx.First(&m, m.ID).Error
-				}
-				if err := tx.Save(&m).Error; err != nil {
-					return err
-				}
-				if originalEmail != m.Email {
-					if err := tx.Model(&SunnyAccount{}).Where("LOWER(email) = ?", sunnyEmailKey(originalEmail)).Update("email", m.Email).Error; err != nil {
-						return err
-					}
-					if err := tx.Model(&SunnySession{}).Where("LOWER(email) = ?", sunnyEmailKey(originalEmail)).Updates(map[string]any{
-						"email": m.Email, "raw_mailbox_line": sunnyMailboxRawForEmail(m, m.Email),
-					}).Error; err != nil {
-						return err
-					}
-				}
-				if rebindEmailProvided || rebindAPIProvided {
-					if err := tx.Model(&SunnyAccount{}).Where("mailbox_id = ?", m.ID).Updates(map[string]any{
-						"rebind_email": m.RebindEmail, "rebind_mailbox_api": m.RebindMailboxAPI,
-					}).Error; err != nil {
-						return err
-					}
-				}
-				if completeRebindCredential {
-					var linkedAccounts []SunnyAccount
-					if err := tx.Select("id").Where("mailbox_id = ?", m.ID).Find(&linkedAccounts).Error; err != nil {
-						return err
-					}
-					accountIDs := make([]uint, 0, len(linkedAccounts))
-					for _, account := range linkedAccounts {
-						accountIDs = append(accountIDs, account.ID)
-					}
-					if len(accountIDs) > 0 {
-						if err := tx.Model(&SunnySession{}).Where("account_id IN ?", accountIDs).Update("raw_mailbox_line", sunnyMailboxCredentialLine(m)).Error; err != nil {
-							return err
-						}
-					}
-				}
-				if v, ok := body["access_token"]; ok {
-					if err := sunnySaveMailboxAccessToken(tx, m, groupName, text(v)); err != nil {
-						return err
-					}
-				}
-				if m.AccountType != "" {
-					if err := tx.Model(&SunnyAccount{}).Where("email = ?", m.Email).Update("account_type", m.AccountType).Error; err != nil {
-						return err
-					}
-				}
-				if trialUpdated {
-					if err := tx.Model(&SunnyAccount{}).Where("email = ?", m.Email).Updates(map[string]any{
-						"trial_eligibility": m.TrialEligibility, "trial_check_error": "", "trial_checked_at": m.TrialCheckedAt,
-					}).Error; err != nil {
-						return err
-					}
-				}
-				return nil
-			}); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
 			s.writeSunnyMailbox(w, m)
 			return
 		}
@@ -1145,63 +626,6 @@ func (s *Server) sunnyMailboxes(w http.ResponseWriter, r *http.Request, parts []
 	writeError(w, 404, "not found")
 }
 
-func (s *Server) sunnyMailboxFromBody(body map[string]any) (SunnyMailbox, error) {
-	mailboxType := normalizeSunnyMailboxType(text(body["mailbox_type"]))
-	mailboxChannel := normalizeSunnyMailboxChannel(mailboxType, text(body["mailbox_channel"]))
-	raw := text(body["raw"])
-	email, password, chatgptPassword, totpSecret, clientID, refreshToken, accessKey, openaiRT := "", "", "", "", "", "", "", ""
-	if raw != "" {
-		p, err := parseSunnyMailboxLineForProvider(raw, mailboxType, mailboxChannel)
-		if err != nil {
-			return SunnyMailbox{}, err
-		}
-		email, password, chatgptPassword, totpSecret, clientID, refreshToken, accessKey, openaiRT = p["email"], p["password"], p["chatgpt_password"], p["totp_secret"], p["client_id"], p["refresh_token"], p["access_key"], p["openai_rt"]
-		if mailboxType == "remail" || mailboxType == "domain" {
-			raw = strings.Join([]string{email, accessKey}, "----")
-		} else if mailboxType == "microsoft" {
-			raw = sunnyMicrosoftRaw(email, password, clientID, refreshToken)
-		} else if mailboxChannel == "url_api" {
-			raw = sunnyURLAPIRaw(email, accessKey)
-		} else {
-			raw = strings.Join([]string{email, accessKey}, "----")
-		}
-	} else {
-		email, password, chatgptPassword, totpSecret, clientID, refreshToken, accessKey, openaiRT = text(body["email"]), text(body["password"]), text(body["chatgpt_password"]), text(body["totp_secret"]), text(body["client_id"]), text(body["refresh_token"]), text(body["access_key"]), text(body["openai_rt"])
-		if mailboxType == "remail" || mailboxType == "domain" {
-			raw = strings.Join([]string{email, accessKey}, "----")
-		} else if mailboxType == "apple" {
-			if mailboxChannel == "url_api" {
-				raw = sunnyURLAPIRaw(email, accessKey)
-			} else {
-				raw = strings.Join([]string{email, accessKey}, "----")
-			}
-		} else {
-			raw = sunnyMicrosoftRaw(email, password, clientID, refreshToken)
-		}
-	}
-	if email == "" || !strings.Contains(email, "@") || (mailboxType == "apple" && mailboxChannel != "url_api" && accessKey == "") || (mailboxType == "microsoft" && (clientID == "" || refreshToken == "")) || ((mailboxType == "remail" || mailboxType == "domain") && !isSunnyHTTPURL(accessKey)) {
-		return SunnyMailbox{}, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, mailboxChannel))
-	}
-	if mailboxType == "apple" {
-		if _, err := validateURLAPIMailAddress(accessKey); err != nil {
-			return SunnyMailbox{}, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, mailboxChannel))
-		}
-	}
-	if mailboxType == "domain" && (mailboxChannel != "domain_api" || !isSunnyHTTPURL(accessKey)) {
-		return SunnyMailbox{}, fmt.Errorf("%s", sunnyMailboxFormatHint(mailboxType, mailboxChannel))
-	}
-	gid := uint(intValue(body["group_id"], 0))
-	if gid == 0 {
-		gid = s.sunnyEnsureDefaultGroup()
-	}
-	enabled := boolValue(body["enabled"], true)
-	status := fallback(normalizeSunnyMailboxStatus(text(body["status"])), "未注册")
-	if openaiRT != "" && status == "未注册" {
-		status = "已注册"
-	}
-	return SunnyMailbox{GroupID: gid, Email: email, MailboxType: mailboxType, MailboxChannel: mailboxChannel, AccessKey: accessKey, PickupTokenHash: domainMailboxTokenHashFromCredential(accessKey, email), Password: password, ChatGPTPassword: chatgptPassword, TOTPSecret: totpSecret, ClientID: clientID, RefreshToken: refreshToken, OpenAIRT: openaiRT, Raw: raw, AccountType: fallback(normalizeSunnyPlanType(fallback(text(body["plan_type"]), text(body["account_type"]))), "free"), Status: status, Enabled: enabled, LatestMailJSON: "{}"}, nil
-}
-
 func normalizeSunnyMailboxType(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "remail", "remail邮箱", "rm":
@@ -1243,7 +667,7 @@ func sunnyMailboxFormatHint(mailboxType, channel string) string {
 
 func normalizeSunnyMailboxStatus(status string) string {
 	status = strings.TrimSpace(status)
-	if status == "PLUS试用中" {
+	if strings.EqualFold(status, "PLUS试用中") {
 		return "已接码"
 	}
 	return status
@@ -1257,7 +681,7 @@ type sunnyMailboxStatusCountRow struct {
 func normalizeSunnyMailboxCountStatus(status string) string {
 	raw := normalizeSunnyMailboxStatus(status)
 	switch strings.ToLower(raw) {
-	case "", "pending", "unregistered":
+	case "", "unused", "pending", "unregistered":
 		return "未注册"
 	case "registered", "success", "succeeded":
 		return "已注册"
@@ -1279,11 +703,11 @@ func normalizeSunnyMailboxCountStatus(status string) string {
 func sunnyMailboxStatusFilterValues(status string) []string {
 	switch normalizeSunnyMailboxCountStatus(status) {
 	case "未注册":
-		return []string{"未注册", "pending", "unregistered"}
+		return []string{"未注册", "", "unused", "pending", "unregistered"}
 	case "已注册":
 		return []string{"已注册", "registered", "success", "succeeded"}
 	case "已接码":
-		return []string{"已接码", "phone_bound", "phone-bound", "bound", "PLUS试用中"}
+		return []string{"已接码", "phone_bound", "phone-bound", "bound", "plus试用中"}
 	case "已反代":
 		return []string{"已反代", "reverse_proxied", "reverse-proxied", "proxied", "imported"}
 	case "已封禁":
@@ -1293,17 +717,19 @@ func sunnyMailboxStatusFilterValues(status string) []string {
 	case "失败":
 		return []string{"失败", "failed", "error"}
 	default:
-		return []string{strings.TrimSpace(status)}
+		return []string{strings.ToLower(strings.TrimSpace(status))}
 	}
 }
 
-func (s *Server) sunnyMailboxStatusCounts() (map[string]int64, int64) {
+func (s *Server) sunnyMailboxStatusCounts() (map[string]int64, int64, error) {
 	counts := make(map[string]int64, len(sunnyMailboxStatuses))
 	for _, status := range sunnyMailboxStatuses {
 		counts[status] = 0
 	}
 	var rows []sunnyMailboxStatusCountRow
-	s.db.Model(&SunnyMailbox{}).Select("status, COUNT(*) AS count").Group("status").Scan(&rows)
+	if err := s.db.Model(&SunnyMailbox{}).Select("status, COUNT(*) AS count").Group("status").Scan(&rows).Error; err != nil {
+		return nil, 0, err
+	}
 	var total int64
 	for _, row := range rows {
 		total += row.Count
@@ -1312,17 +738,20 @@ func (s *Server) sunnyMailboxStatusCounts() (map[string]int64, int64) {
 			counts[status] += row.Count
 		}
 	}
-	return counts, total
+	return counts, total, nil
 }
 
-func (s *Server) sunnyMailboxListResponse(items []map[string]any, total int64, page, pageSize int, summary bool) map[string]any {
+func (s *Server) sunnyMailboxListResponse(items []map[string]any, total int64, page, pageSize int, summary bool) (map[string]any, error) {
 	response := map[string]any{"items": items, "total": total, "page": page, "page_size": pageSize, "statuses": sunnyMailboxStatuses}
 	if summary {
-		counts, mailboxTotal := s.sunnyMailboxStatusCounts()
+		counts, mailboxTotal, err := s.sunnyMailboxStatusCounts()
+		if err != nil {
+			return nil, err
+		}
 		response["status_counts"] = counts
 		response["mailbox_total"] = mailboxTotal
 	}
-	return response
+	return response, nil
 }
 
 func parseSunnyMailboxLine(raw string) (map[string]string, error) {
@@ -1571,78 +1000,6 @@ func parseSunnyMailboxLineForProvider(raw, mailboxType, channel string) (map[str
 	return parseSunnyURLAPIMailboxLine(raw)
 }
 
-func (s *Server) sunnyImportMailboxes(w http.ResponseWriter, r *http.Request) {
-	body := s.sunnyReadImportBody(r)
-	mailboxType := normalizeSunnyMailboxType(text(body["mailbox_type"]))
-	mailboxChannel := normalizeSunnyMailboxChannel(mailboxType, text(body["mailbox_channel"]))
-	gid := uint(intValue(body["group_id"], 0))
-	if gid == 0 && text(body["group_name"]) != "" {
-		g := SunnyMailboxGroup{Name: text(body["group_name"])}
-		s.db.FirstOrCreate(&g, SunnyMailboxGroup{Name: g.Name})
-		gid = g.ID
-	}
-	if gid == 0 {
-		gid = s.sunnyEnsureDefaultGroup()
-	}
-	lines := strings.Split(text(body["lines"]), "\n")
-	ok, bad := 0, []string{}
-	parsed := map[string]map[string]string{}
-	order := []string{}
-	for _, line := range lines {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		p, err := parseSunnyMailboxLineForProvider(line, mailboxType, mailboxChannel)
-		if err != nil {
-			bad = append(bad, line+" => "+err.Error())
-			continue
-		}
-		key := sunnyEmailKey(p["email"])
-		if _, exists := parsed[key]; !exists {
-			order = append(order, key)
-		}
-		if mailboxType == "microsoft" {
-			p["raw"] = sunnyMicrosoftRaw(p["email"], p["password"], p["client_id"], p["refresh_token"])
-		} else {
-			p["raw"] = sunnyURLAPIRaw(p["email"], p["access_key"])
-		}
-		parsed[key] = p
-	}
-	for _, key := range order {
-		p := parsed[key]
-		var old SunnyMailbox
-		if err := s.db.Where("lower(email) = ?", key).First(&old).Error; err == nil {
-			updates := map[string]any{
-				"group_id": gid, "mailbox_type": mailboxType, "mailbox_channel": mailboxChannel,
-				"access_key": p["access_key"], "password": p["password"], "chat_gpt_password": p["chatgpt_password"],
-				"totp_secret": p["totp_secret"], "client_id": p["client_id"], "refresh_token": p["refresh_token"], "raw": p["raw"],
-			}
-			if mailboxType == "domain" {
-				updates["pickup_token_hash"] = domainMailboxTokenHashFromCredential(p["access_key"], p["email"])
-			}
-			if p["openai_rt"] != "" {
-				updates["openai_rt"] = p["openai_rt"]
-			}
-			if err := s.db.Model(&old).Updates(updates).Error; err != nil {
-				bad = append(bad, p["email"]+" => "+err.Error())
-				continue
-			}
-		} else {
-			status := "未注册"
-			if p["openai_rt"] != "" {
-				status = "已注册"
-			}
-			m := SunnyMailbox{GroupID: gid, Email: p["email"], MailboxType: mailboxType, MailboxChannel: mailboxChannel, AccessKey: p["access_key"], PickupTokenHash: domainMailboxTokenHashFromCredential(p["access_key"], p["email"]), Password: p["password"], ChatGPTPassword: p["chatgpt_password"], TOTPSecret: p["totp_secret"], ClientID: p["client_id"], RefreshToken: p["refresh_token"], OpenAIRT: p["openai_rt"], Raw: p["raw"], AccountType: "free", Status: status, Enabled: true, LatestMailJSON: "{}"}
-			if err := s.db.Create(&m).Error; err != nil {
-				bad = append(bad, p["email"]+" => "+err.Error())
-				continue
-			}
-		}
-		ok++
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "imported": ok, "failed": len(bad), "errors": bad})
-}
-
 func (s *Server) sunnyReadImportBody(r *http.Request) map[string]any {
 	ct := r.Header.Get("Content-Type")
 	if strings.Contains(ct, "multipart/form-data") {
@@ -1662,7 +1019,7 @@ func (s *Server) sunnyReadImportBody(r *http.Request) map[string]any {
 		}
 		return out
 	}
-	body, _ := parseBody(r)
+	body, _ := parseIdentityBody(r)
 	return body
 }
 
@@ -2995,24 +2352,41 @@ func serializeSunnyPhone(p SunnyPhone) map[string]any {
 }
 
 func (s *Server) sunnyListAccounts(w http.ResponseWriter, r *http.Request) {
-	var accounts []SunnyAccount
-	s.db.Order("updated_at desc").Find(&accounts)
-	emails := []string{}
-	for _, a := range accounts {
-		emails = append(emails, a.Email)
+	var accounts []struct {
+		SunnyAccount
+		SessionJSON string
+		GroupID     uint
 	}
-	sessionPlans := s.sunnySessionPlanTypesByEmail(emails)
-	items := []map[string]any{}
-	for _, a := range accounts {
-		manualPlan := normalizeSunnyPlanType(a.AccountType)
-		plan := manualPlan
-		if plan == "" || plan == "free" {
-			if sessionPlan := sessionPlans[sunnyEmailKey(a.Email)]; sessionPlan != "" {
-				plan = sessionPlan
-			}
+	query := s.db.Model(&SunnyAccount{}).Order("updated_at desc, id desc")
+	if unifiedSunnyIdentities(s.db) {
+		query = s.db.Table("sunny_identities").Where("account_id IS NOT NULL").Select(`account_id AS id, mailbox_id,
+			email, group_id, group_name, CASE WHEN mailbox_id IS NULL THEN account_status ELSE status END AS status,
+			account_type, openai_rt, access_token, phone_number, sub2api_status, sub2api_id, account_error AS last_error,
+			metadata_json, account_created_at AS created_at, account_updated_at AS updated_at, ` + sunnyFallbackPlanColumn).
+			Order("account_updated_at desc NULLS LAST, account_id desc")
+	}
+	if err := query.Scan(&accounts).Error; err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	var legacyPlans map[string]string
+	if !unifiedSunnyIdentities(s.db) {
+		emails := make([]string, 0, len(accounts))
+		for _, a := range accounts {
+			emails = append(emails, a.Email)
 		}
-		if plan == "" {
-			plan = "free"
+		legacyPlans = s.legacySessionPlanTypesByEmail(emails)
+	}
+	groups := s.sunnyGroupMap()
+	items := make([]map[string]any, 0, len(accounts))
+	for _, a := range accounts {
+		plan := sunnySessionDisplayPlan(a.AccountType, a.SessionJSON)
+		if legacyPlans != nil && normalizeSunnyPlanType(a.AccountType) == "" {
+			plan = fallback(legacyPlans[sunnyEmailKey(a.Email)], plan)
+		}
+		if a.MailboxID != 0 && unifiedSunnyIdentities(s.db) {
+			a.Status = normalizeSunnyMailboxCountStatus(a.Status)
+			a.GroupName = fallback(groups[a.GroupID], a.GroupName)
 		}
 		items = append(items, map[string]any{
 			"id": a.ID, "mailbox_id": a.MailboxID, "email": a.Email, "group_name": a.GroupName,
@@ -3930,33 +3304,12 @@ func (s *Server) serializeSunnySession(sess SunnySession, accounts map[string]Su
 	if mbEmail := strings.TrimSpace(mb.Email); mbEmail != "" {
 		displayEmail = mbEmail
 	}
-	statusSource := acc.Status
+	status := sunnySessionStatus(mb.ID, mb.Status, acc.Status)
+	accountType := acc.AccountType
 	if mb.ID != 0 {
-		statusSource = mb.Status
-		if strings.TrimSpace(statusSource) == "" {
-			statusSource = "unused"
-		}
+		accountType = mb.AccountType
 	}
-	status := normalizeSunnyDisplayStatus(statusSource)
-	sessionPlan := sunnyPlanTypeFromSessionJSON(sess.SessionJSON)
-	plan := ""
-	if mb.ID != 0 {
-		if mailboxPlan := normalizeSunnyPlanType(mb.AccountType); mailboxPlan != "" && mailboxPlan != "free" {
-			plan = mailboxPlan
-		} else if sessionPlan != "" {
-			plan = sessionPlan
-		} else if acc.ID != 0 || strings.TrimSpace(mb.OpenAIRT) != "" || sunnyMailboxStatusLooksRegistered(mb.Status) {
-			plan = fallback(normalizeSunnyPlanType(mb.AccountType), "free")
-		}
-	} else {
-		plan = normalizeSunnyPlanType(acc.AccountType)
-		if plan == "" {
-			plan = sessionPlan
-		}
-		if plan == "" && (sess.AccessToken != "" || sunnyAccessTokenFromSessionJSON(sess.SessionJSON) != "" || acc.ID != 0 || sunnyMailboxStatusLooksRegistered(status)) {
-			plan = "free"
-		}
-	}
+	plan := sunnySessionDisplayPlan(accountType, sess.SessionJSON)
 	raw := sess.RawMailboxLine
 	if raw == "" && mb.Raw != "" {
 		raw = mb.Raw
@@ -4116,7 +3469,7 @@ func (s *Server) sunnyPaymentMethodOptions() []string {
 		PaymentMethodsJSON      string `gorm:"column:payment_methods_json"`
 		PaymentProbeMethodsJSON string `gorm:"column:payment_probe_methods_json"`
 	}
-	if err := s.db.Model(&SunnyAccount{}).Select("payment_methods_json, payment_probe_methods_json").Find(&rows).Error; err != nil {
+	if err := s.db.Model(&SunnyAccount{}).Distinct("payment_methods_json", "payment_probe_methods_json").Find(&rows).Error; err != nil {
 		return nil
 	}
 	methods := make([]string, 0)
@@ -4161,6 +3514,7 @@ func (s *Server) sunnySessionSidecars(rows []SunnySession) (map[string]SunnyAcco
 		}
 		accountIDs := make([]uint, 0, len(owners))
 		mailboxIDs := make([]uint, 0, len(owners))
+		var standalone []uint
 		ownerBySession := make(map[uint]sessionOwner, len(owners))
 		for _, owner := range owners {
 			ownerBySession[owner.SessionID] = owner
@@ -4169,6 +3523,20 @@ func (s *Server) sunnySessionSidecars(rows []SunnySession) (map[string]SunnyAcco
 			}
 			if owner.MailboxID != 0 {
 				mailboxIDs = append(mailboxIDs, owner.MailboxID)
+			} else if owner.AccountID == 0 {
+				standalone = append(standalone, owner.SessionID)
+			}
+		}
+		// Session-only imports have neither projection yet. Read their shared
+		// profile by session ID without inventing a linked account or mailbox.
+		if len(standalone) > 0 {
+			var profiles []SunnyAccount
+			if err := s.db.Table("sunny_identities").Select(`email, account_status AS status, account_type, rebind_email,
+                rebind_mailbox_api, trial_eligibility, trial_checked_at, trial_country_results_json, phone_number`).
+				Where("session_id IN ?", standalone).Scan(&profiles).Error; err == nil {
+				for _, profile := range profiles {
+					accounts[sunnyEmailKey(profile.Email)] = profile
+				}
 			}
 		}
 		var accRows []SunnyAccount
@@ -4339,204 +3707,16 @@ func (s *Server) sunnyMailboxForSession(sess SunnySession) (SunnyMailbox, error)
 
 func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []string) {
 	if len(parts) == 0 && r.Method == http.MethodGet {
-		q := r.URL.Query()
-		paymentMethodOptions := s.sunnyPaymentMethodOptions()
-		trialCountryOptions := s.sunnyTrialCountryOptions()
-		page := intValue(q.Get("page"), 1)
-		if page < 1 {
-			page = 1
-		}
-		pageSize := intValue(q.Get("page_size"), 10)
-		if pageSize < 1 {
-			pageSize = 10
-		}
-		if pageSize > 100 {
-			pageSize = 100
-		}
-		kw := strings.ToLower(strings.TrimSpace(q.Get("q")))
-		statusFilter := strings.TrimSpace(q.Get("status"))
-		planFilter := strings.ToLower(strings.TrimSpace(q.Get("plan_type")))
-		trialFilter := normalizeSunnyTrialFilter(q.Get("trial_eligibility"))
-		paymentMethodFilter := normalizeSunnyPaymentMethodFilter(q.Get("payment_methods"))
-		paymentProbeFilter := normalizeSunnyPaymentProbeFilter(q.Get("payment_probe_status"))
-		loginSecretFilter := normalizeSunnyLoginSecretFilter(q.Get("login_secret"))
-		rebindEmailFilter := normalizeSunnyRebindEmailFilter(q.Get("rebind_email"))
-		trialCountryFilter := normalizeSunnyTrialCountryFilter(q.Get("trial_countries"))
-		groupFilter := uint(intValue(q.Get("group_id"), 0))
-		sortBy := strings.ToLower(strings.TrimSpace(q.Get("sort_by")))
-		query := s.sunnySessionListSource()
-		if kw != "" {
-			pattern := "%" + kw + "%"
-			query = query.Where("lower(email) LIKE ? OR lower(rebind_email) LIKE ?", pattern, pattern)
-		}
-		if groupFilter != 0 {
-			query = query.Where("group_id = ?", groupFilter)
-		}
-		groups := s.sunnyGroupMap()
-		selectionOnly := strings.EqualFold(strings.TrimSpace(q.Get("selection")), "all")
-		if statusFilter == "" && planFilter == "" && trialFilter == "" && len(paymentMethodFilter) == 0 && paymentProbeFilter == "" && loginSecretFilter == "" && rebindEmailFilter == "" && len(trialCountryFilter) == 0 && sortBy != "rebind_email" {
-			if selectionOnly {
-				var ids []uint
-				if err := query.Order("session_id desc").Pluck("session_id", &ids).Error; err != nil {
-					writeError(w, 500, err.Error())
-					return
-				}
-				writeJSON(w, 200, map[string]any{"ids": ids, "total": len(ids), "payment_method_options": paymentMethodOptions, "trial_country_options": trialCountryOptions})
-				return
-			}
-			var total int64
-			if err := query.Count(&total).Error; err != nil {
-				writeError(w, 500, err.Error())
-				return
-			}
-			orderClause := sunnySortClause(sortBy, q.Get("sort_order"), map[string]string{"updated_at": "session_updated_at", "created_at": "session_created_at", "last_refresh_at": "last_refresh_at", "access_token_expires_at": "expires_at", "last_health_checked_at": "last_health_checked_at"}, "session_updated_at desc") + ", session_id desc"
-			var rows []sunnySessionListRow
-			if err := query.Select(s.sunnySessionListFields()).Order(orderClause).Offset((page - 1) * pageSize).Limit(pageSize).Scan(&rows).Error; err != nil {
-				writeError(w, 500, err.Error())
-				return
-			}
-			items := make([]map[string]any, 0, len(rows))
-			for _, row := range rows {
-				items = append(items, serializeSunnySessionList(row, groups))
-			}
-			writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": pageSize, "payment_method_options": paymentMethodOptions, "trial_country_options": trialCountryOptions})
-			return
-		}
-		var rows []sunnySessionListRow
-		if err := query.Select(s.sunnySessionListFields()).Scan(&rows).Error; err != nil {
+		result, err := s.sunnySessionList(r.URL.Query())
+		if err != nil {
 			writeError(w, 500, err.Error())
 			return
 		}
-		itemsAll := []map[string]any{}
-		for _, row := range rows {
-			item := serializeSunnySessionList(row, groups)
-			if statusFilter != "" && text(item["status"]) != statusFilter {
-				continue
-			}
-			if planFilter != "" && strings.ToLower(text(item["plan_type"])) != planFilter {
-				continue
-			}
-			if trialFilter != "" {
-				if !sunnyTrialApplies(text(item["status"]), text(item["plan_type"])) || normalizeSunnyTrialEligibility(text(item["trial_eligibility"])) != trialFilter {
-					continue
-				}
-			}
-			if loginSecretFilter != "" && (loginSecretFilter == "present") != boolValue(item["has_login_secret"], false) {
-				continue
-			}
-			if rebindEmailFilter != "" && (rebindEmailFilter == "present") != (strings.TrimSpace(text(item["rebind_email"])) != "") {
-				continue
-			}
-			if !sunnyHasAllEligibleTrialCountries(item["trial_country_results"], trialCountryFilter) {
-				continue
-			}
-			if !sunnyHasAllPaymentMethods(item["payment_methods"], paymentMethodFilter) {
-				continue
-			}
-			if paymentProbeFilter == "unknown" && strings.TrimSpace(text(item["payment_probed_at"])) != "" {
-				continue
-			}
-			itemsAll = append(itemsAll, item)
-		}
-		if selectionOnly {
-			ids := make([]uint, 0, len(itemsAll))
-			for _, item := range itemsAll {
-				if id := uint(intValue(item["id"], 0)); id != 0 {
-					ids = append(ids, id)
-				}
-			}
-			writeJSON(w, 200, map[string]any{"ids": ids, "total": len(ids), "payment_method_options": paymentMethodOptions, "trial_country_options": trialCountryOptions})
-			return
-		}
-		if sortBy == "" {
-			sortBy = "last_health_checked_at"
-		}
-		desc := strings.ToLower(q.Get("sort_order")) != "asc"
-		sort.SliceStable(itemsAll, func(i, j int) bool {
-			a, b := text(itemsAll[i][sortBy]), text(itemsAll[j][sortBy])
-			if sortBy == "rebind_email" {
-				a = strings.ToLower(strings.TrimSpace(a))
-				b = strings.ToLower(strings.TrimSpace(b))
-				aRebound, bRebound := a != "", b != ""
-				if aRebound != bRebound {
-					if desc {
-						return aRebound
-					}
-					return !aRebound
-				}
-				if a != b {
-					if desc {
-						return a > b
-					}
-					return a < b
-				}
-				return intValue(itemsAll[i]["id"], 0) > intValue(itemsAll[j]["id"], 0)
-			}
-			if a == b {
-				return intValue(itemsAll[i]["id"], 0) > intValue(itemsAll[j]["id"], 0)
-			}
-			if desc {
-				return a > b
-			}
-			return a < b
-		})
-		total := len(itemsAll)
-		start := (page - 1) * pageSize
-		if start > total {
-			start = total
-		}
-		end := start + pageSize
-		if end > total {
-			end = total
-		}
-		writeJSON(w, 200, map[string]any{"items": itemsAll[start:end], "total": total, "page": page, "page_size": pageSize, "payment_method_options": paymentMethodOptions, "trial_country_options": trialCountryOptions})
+		writeJSON(w, 200, result)
 		return
 	}
 	if len(parts) == 1 && parts[0] == "batch-delete" && r.Method == http.MethodPost {
-		body, err := parseBody(r)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		ids := uintSlice(body["session_ids"])
-		if len(ids) == 0 {
-			writeError(w, http.StatusBadRequest, "请选择需要删除的账户")
-			return
-		}
-		if unifiedSunnyIdentities(s.db) {
-			result := s.db.Where("id IN ?", ids).Delete(&SunnySession{})
-			if result.Error != nil {
-				writeError(w, 500, result.Error.Error())
-				return
-			}
-			if result.RowsAffected == 0 {
-				writeError(w, 404, "未找到需要删除的账户")
-				return
-			}
-			writeJSON(w, 200, map[string]any{"ok": true, "deleted": result.RowsAffected})
-			return
-		}
-		var sessions []SunnySession
-		if err := s.db.Where("id IN ?", ids).Find(&sessions).Error; err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if len(sessions) == 0 {
-			writeError(w, http.StatusNotFound, "未找到需要删除的账户")
-			return
-		}
-		if err := s.db.Transaction(func(tx *gorm.DB) error {
-			for _, session := range sessions {
-				if err := deleteSunnySessionCascade(tx, session); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(sessions)})
+		s.sunnyIdentityBatch(w, r, "session", parts[0])
 		return
 	}
 	if len(parts) == 1 && parts[0] == "health-check" && r.Method == http.MethodPost {
@@ -4642,21 +3822,39 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 		return
 	}
 	if len(parts) == 1 && parts[0] == "export" && r.Method == http.MethodPost {
-		body, _ := parseBody(r)
+		body, err := parseIdentityBody(r)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
 		format := fallback(text(body["format"]), "json")
 		var rows []SunnySession
-		sessionIDs := uintSlice(body["session_ids"])
-		accountIDs := uintSlice(body["account_ids"])
-		emails := stringSlice(body["emails"])
 		q := s.db.Model(&SunnySession{})
-		if len(sessionIDs) > 0 {
-			q = q.Where("id IN ?", sessionIDs)
-		} else if len(accountIDs) > 0 {
-			q = q.Where("account_id IN ?", accountIDs)
-		} else if len(emails) > 0 {
+		// Invalid or empty selections must never fall through to an unfiltered export.
+		if raw, ok := body["session_ids"]; ok {
+			ids, err := sunnySelectionIDs(raw)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			q = q.Where("id IN ?", ids)
+		} else if raw, ok := body["account_ids"]; ok {
+			ids, err := sunnySelectionIDs(raw)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			q = q.Where("account_id IN ?", ids)
+		} else if emails := stringSlice(body["emails"]); len(emails) > 0 {
 			q = q.Where("email IN ?", emails)
+		} else {
+			writeError(w, 400, "请选择需要导出的账户")
+			return
 		}
-		q.Order("id asc").Find(&rows)
+		if err := q.Order("id asc").Find(&rows).Error; err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
 		s.sunnyExportSessions(w, rows, format)
 		return
 	}
@@ -4696,7 +3894,11 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 			return
 		}
 		if r.Method == http.MethodPut {
-			body, _ := parseBody(r)
+			body, err := parseSunnyMailboxForm(r)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
 			originalEmail := sess.Email
 			targetEmail := originalEmail
 			if _, ok := body["email"]; ok {
@@ -4725,9 +3927,8 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 				rebindAPIProvided = true
 				rebindAPI = sunnyMailboxInputText(body["rebind_mailbox_api"])
 			}
-			completeRebindCredential := rebindEmail != "" && rebindAPI != ""
 			if sunnyEmailKey(originalEmail) != sunnyEmailKey(targetEmail) {
-				if err := sunnyEmailRenameConflict(s.db, targetEmail); err != nil {
+				if err := sunnyEmailRenameConflict(s.db, targetEmail, originalEmail); err != nil {
 					if strings.Contains(err.Error(), "已被其他") {
 						writeError(w, http.StatusConflict, err.Error())
 					} else {
@@ -4738,28 +3939,17 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 			}
 			emailChanged := originalEmail != targetEmail
 			sess.Email = targetEmail
-			status := strings.TrimSpace(text(body["status"]))
-			planType := ""
-			if _, ok := body["plan_type"]; ok {
-				planType = normalizeSunnyPlanType(text(body["plan_type"]))
-				allowedPlans := map[string]bool{"free": true, "plus": true, "k12": true, "team": true, "pro": true}
-				if !allowedPlans[planType] {
-					writeError(w, 400, "invalid plan type")
-					return
-				}
-			}
-			var targetGroup *SunnyMailboxGroup
-			if _, ok := body["group_id"]; ok {
-				groupID := uint(intValue(body["group_id"], 0))
-				var group SunnyMailboxGroup
-				if groupID == 0 || s.db.First(&group, groupID).Error != nil {
-					writeError(w, 400, "mailbox group not found")
-					return
-				}
-				targetGroup = &group
-			}
+			status, planType := text(body["status"]), text(body["plan_type"])
 			now := time.Now()
 			if err := s.db.Transaction(func(tx *gorm.DB) error {
+				var targetGroup *SunnyMailboxGroup
+				if value, ok := body["group_id"]; ok {
+					group, err := sunnyGroupForWrite(tx, intValue(value, 0))
+					if err != nil {
+						return err
+					}
+					targetGroup = &group
+				}
 				if unifiedSunnyIdentities(tx) {
 					return updateSunnyIdentitySession(tx, &sess, originalEmail, body, targetGroup, planType, status)
 				}
@@ -4807,14 +3997,17 @@ func (s *Server) sunnySessions(w http.ResponseWriter, r *http.Request, parts []s
 				if rebindAPIProvided {
 					accountUpdates["rebind_mailbox_api"] = rebindAPI
 					mailboxUpdates["rebind_mailbox_api"] = rebindAPI
-					if completeRebindCredential {
-						mailboxUpdates["mailbox_type"] = "domain"
-						mailboxUpdates["mailbox_channel"] = "domain_api"
-						mailboxUpdates["access_key"] = rebindAPI
-						mailboxUpdates["pickup_token_hash"] = domainMailboxTokenHashFromCredential(rebindAPI, rebindEmail)
-						mailboxUpdates["raw"] = sunnyURLAPIRaw(rebindEmail, rebindAPI)
-						sess.RawMailboxLine = mailboxUpdates["raw"].(string)
+				}
+				if linkedMailbox.ID != 0 && (rebindEmailProvided || rebindAPIProvided || emailChanged) {
+					linkedMailbox.Email = targetEmail
+					if rebindEmailProvided {
+						linkedMailbox.RebindEmail = rebindEmail
 					}
+					if rebindAPIProvided {
+						linkedMailbox.RebindMailboxAPI = rebindAPI
+					}
+					mailboxUpdates["pickup_token_hash"] = sunnyMailboxPickupHash(linkedMailbox)
+					sess.RawMailboxLine = sunnyMailboxCredentialLine(linkedMailbox)
 				}
 				if v := text(body["session_json"]); v != "" {
 					sess.SessionJSON = v
@@ -5229,19 +4422,33 @@ func sunnySortClause(sortBy string, sortOrder string, allowed map[string]string,
 	return col + " " + order
 }
 
+// Use one stable order for pagination, filtered reads and select-all. Sorting
+// after formatting timestamps changes the order of nulls and equal timestamps.
+func sunnySessionListSortClause(sortBy, sortOrder string) string {
+	if strings.EqualFold(strings.TrimSpace(sortBy), "rebind_email") {
+		return sunnyRebindSortClause(sortOrder, "session_id")
+	}
+	order := sunnySortClause(sortBy, sortOrder, map[string]string{
+		"updated_at": "session_updated_at", "created_at": "session_created_at", "last_refresh_at": "last_refresh_at",
+		"access_token_expires_at": "expires_at", "last_health_checked_at": "last_health_checked_at",
+	}, "session_updated_at desc")
+	if strings.HasSuffix(order, " asc") {
+		return order + " NULLS FIRST, session_id desc"
+	}
+	return order + " NULLS LAST, session_id desc"
+}
+
+func sunnyRebindSortClause(sortOrder, idColumn string) string {
+	order := "DESC"
+	if strings.EqualFold(strings.TrimSpace(sortOrder), "asc") {
+		order = "ASC"
+	}
+	return "LOWER(TRIM(COALESCE(rebind_email, ''))) " + order + ", " + idColumn + " DESC"
+}
+
 func sunnyMailboxListSortClause(sortBy string, sortOrder string) string {
 	if strings.EqualFold(strings.TrimSpace(sortBy), "rebind_email") {
-		emptyFirst := strings.EqualFold(strings.TrimSpace(sortOrder), "asc")
-		emptyRank, valueRank := "1", "0"
-		if emptyFirst {
-			emptyRank, valueRank = "0", "1"
-		}
-		valueOrder := "ASC"
-		if !emptyFirst {
-			valueOrder = "DESC"
-		}
-		return "CASE WHEN TRIM(COALESCE(rebind_email, '')) = '' THEN " + emptyRank +
-			" ELSE " + valueRank + " END ASC, LOWER(TRIM(COALESCE(rebind_email, ''))) " + valueOrder + ", id DESC"
+		return sunnyRebindSortClause(sortOrder, "id")
 	}
 	clause := sunnySortClause(sortBy, sortOrder, map[string]string{
 		"updated_at": "updated_at", "status_changed_at": "status_changed_at",
@@ -5503,8 +4710,10 @@ func (s *Server) sunnyImportState(w http.ResponseWriter, r *http.Request) {
 				if p, err := parseSunnyMailboxLine(line); err == nil {
 					canonicalRaw := sunnyMicrosoftRaw(p["email"], p["password"], p["client_id"], p["refresh_token"])
 					mb := SunnyMailbox{GroupID: gid, Email: p["email"], Password: p["password"], ClientID: p["client_id"], RefreshToken: p["refresh_token"], OpenAIRT: fallback(text(m["openai_rt"]), p["openai_rt"]), Raw: canonicalRaw, AccountType: fallback(text(m["account_type"]), "free"), Status: fallback(text(m["status"]), "unused"), Enabled: true, LatestMailJSON: "{}"}
-					s.db.FirstOrCreate(&mb, SunnyMailbox{Email: mb.Email})
-					imported++
+					mb.MailboxType, mb.MailboxChannel = "microsoft", "outlook"
+					if err := s.saveSunnyMailboxSource(&mb, false, nil); err == nil {
+						imported++
+					}
 				}
 			}
 		}

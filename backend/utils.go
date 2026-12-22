@@ -237,15 +237,28 @@ func stringSlice(v any) []string {
 }
 
 func parseBody(r *http.Request) (map[string]any, error) {
+	return decodeObjectBody(r, false)
+}
+
+// Identity writes require exactly one object. Other callers may intentionally
+// omit their body and continue to use the original optional-body contract.
+func parseIdentityBody(r *http.Request) (map[string]any, error) {
+	return decodeObjectBody(r, true)
+}
+
+func decodeObjectBody(r *http.Request, strict bool) (map[string]any, error) {
 	defer r.Body.Close()
 	dec := json.NewDecoder(r.Body)
 	dec.UseNumber()
 	var body map[string]any
 	if err := dec.Decode(&body); err != nil {
-		if err == io.EOF {
+		if !strict && err == io.EOF {
 			return map[string]any{}, nil
 		}
 		return nil, err
+	}
+	if strict && (body == nil || dec.Decode(new(json.RawMessage)) != io.EOF) {
+		return nil, fmt.Errorf("请求体只能包含一个 JSON 对象")
 	}
 	if body == nil {
 		body = map[string]any{}

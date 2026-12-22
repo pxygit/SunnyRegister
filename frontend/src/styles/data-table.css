@@ -72,6 +72,10 @@
   --row-bg: color-mix(in srgb, var(--bg-card) 88%, var(--accent-strong));
 }
 .sr-resizable-table tbody tr:has(> td:first-child > input:checked) td:first-child { box-shadow: inset 3px 0 var(--accent-strong); }
+.sr-resizable-table tbody tr[data-saved] {
+  --row-bg: color-mix(in srgb, var(--bg-card) 82%, var(--accent-strong));
+}
+.sr-resizable-table tr[data-saved] td:nth-child(2) { box-shadow: inset 3px 0 var(--accent-strong); }
 .sr-resizable-table td:not([colspan]) > * { max-width: 100%; }
 .sr-resizable-table td > :is(.font-semibold, strong, .sr-status, .sr-copyable-value) {
   overflow: hidden;

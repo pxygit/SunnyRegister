@@ -6,9 +6,9 @@ import { ListSearchInput } from "@/components/ui/list-search-input";
 import { CountryValues, PageCheckbox, ResizableDataTable, RowActions } from "@/components/ui/data-table";
 import { FloatingPanel } from "@/components/ui/floating-panel";
 import { selectionColumn, type TableColumn } from "@/lib/table-layout";
-import { mailboxEditPatch, mailboxEditValues } from "@/lib/mailbox-edit";
+import { mailboxBatchPatch, mailboxEditPatch, mailboxEditValues, mailboxFiltersAfterBatch, mailboxFiltersAfterSave, type MailboxFilters } from "@/lib/mailbox-edit";
 import { useLogSize } from "@/lib/use-log-size";
-import { useDebouncedValue, useLatestList, useListView } from "@/lib/use-list-query";
+import { useDebouncedValue, useLatestList, useListView, useMailboxGroups, useSelectionRequest } from "@/lib/use-list-query";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -904,7 +904,10 @@ async function copyTextToClipboard(text: string): Promise<void> {
 }
 
 function Tip({ text }: { text: string }) { return <span title={text} className="inline-flex"><CircleHelp className="tip-icon h-4 w-4" /></span>; }
-function Label({ children, tip }: { children: React.ReactNode; tip?: string }) { return <div className="form-label mb-2"><span className="inline-flex items-center gap-1.5">{children}{tip && <Tip text={tip} />}</span></div>; }
+function Label({ children, tip, htmlFor }: { children: React.ReactNode; tip?: string; htmlFor?: string }) {
+  const content = <span className="inline-flex items-center gap-1.5">{children}{tip && <Tip text={tip} />}</span>;
+  return htmlFor ? <label className="form-label mb-2 block" htmlFor={htmlFor}>{content}</label> : <div className="form-label mb-2">{content}</div>;
+}
 function Input(props: React.InputHTMLAttributes<HTMLInputElement>) { return <input {...props} className={cn("control-surface h-11", props.className)} />; }
 function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) { return <textarea {...props} className={cn("control-surface min-h-28", props.className)} />; }
 type SelectBoxOption = { value: string | number; label: React.ReactNode; searchText?: string };
@@ -1227,15 +1230,21 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
     workbenchMountedRef.current = true;
     return () => { workbenchMountedRef.current = false; };
   }, []);
-  const load = () => trackListLoad(async () => {
-    const params = new URLSearchParams({ page: String(pageNo), page_size: String(pageSize), enabled: "true", sort_by: "status_changed_at", sort_order: timeSort });
+  function workbenchParams() {
+    const params = new URLSearchParams({ enabled: "true", sort_by: "status_changed_at", sort_order: timeSort });
     params.set("summary", "true");
     if (query.trim()) params.set("q", query.trim());
     if (groupFilter) params.set("group_id", String(groupFilter));
     if (status) params.set("status", status);
     if (planFilter) params.set("plan_type", planFilter);
     if (trialFilter) params.set("trial_eligibility", trialFilter);
-    const m = await getList(`/sunny/mailboxes?${params.toString()}`);
+    return params;
+  }
+  const load = () => trackListLoad(async () => {
+    const params = workbenchParams();
+    params.set("page", String(pageNo));
+    params.set("page_size", String(pageSize));
+    const m = await getList(`/sunny/mailboxes?${params}`);
     if (!m) return;
     setMailboxes(m.items || []);
     setTotal(Number(m.total || 0));
@@ -1248,20 +1257,21 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
       notify("fail", e.message || String(e));
     }
   };
+  function cacheSelection(items: { id: number; email: string }[]) {
+    setSelectedRowCache(Object.fromEntries(items.map(item => [String(item.id), { id: item.id, email: item.email, account: { id: 0 } }])));
+  }
+  const getSelection = useSelectionRequest([query, status, planFilter, trialFilter, groupFilter], {
+    selected, setSelected, onItems: cacheSelection, onError: error => notify("fail", error),
+    path: () => `/sunny/mailboxes?${allSelectionParams(workbenchParams())}`,
+  });
   const selectAllFiltered = async () => {
     setSelectingAll(true);
     try {
-      const params = new URLSearchParams({ enabled: "true", summary: "true", sort_by: "status_changed_at", sort_order: timeSort });
-      if (query.trim()) params.set("q", query.trim());
-      if (groupFilter) params.set("group_id", String(groupFilter));
-      if (status) params.set("status", status);
-      if (planFilter) params.set("plan_type", planFilter);
-      if (trialFilter) params.set("trial_eligibility", trialFilter);
-      const result = await apiFetch(`/sunny/mailboxes?${allSelectionParams(params).toString()}`);
+      const result = await getSelection();
+      if (!result) return;
       const ids = selectionIDs(result);
-      const selectionItems = Array.isArray(result.items) ? result.items : [];
       setSelected(ids);
-      setSelectedRowCache(Object.fromEntries(selectionItems.map((item: AnyObj)=>[String(item.id), { id:Number(item.id), email:String(item.email || ""), account:{id:0} }])));
+      cacheSelection(result.items || []);
       notify("ok", template(t.selectAllDone, { count: ids.length }));
     } catch (e: any) {
       notify("fail", e.message || String(e));
@@ -1270,7 +1280,10 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
     }
   };
   const viewKey = useListView(pageNo, setPageNo, [pageSize, query, status, planFilter, trialFilter, groupFilter, timeSort], load, notify);
-  useEffect(() => { void apiFetch("/sunny/mailbox-groups").then((g) => setGroups(sortMailboxGroups(g.items || []))).catch(() => {}); }, []);
+  const loadGroups = useMailboxGroups<AnyObj>(groups => {
+    setGroups(sortMailboxGroups(groups));
+    setGroupFilter(current => groups.some(g => g.id === current) ? current : 0);
+  }, error => notify("fail", error));
   const rows: AnyObj[] = mailboxes
     .map((m: AnyObj) => ({ ...m, account: { id: Number(m.account_id || 0) } }) as AnyObj);
   const safePageNo = Math.min(Math.max(1, pageNo), pageCount(total, pageSize));
@@ -1282,7 +1295,7 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
       const next = { ...old };
       rows.forEach((row) => {
         const id = Number(row.id);
-        if (selected.includes(id) && !next[String(id)]) {
+        if (selected.includes(id) && next[String(id)]?.email !== row.email) {
           next[String(id)] = row;
           changed = true;
         }
@@ -1566,8 +1579,12 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
   }, [busy, submittingTask, stopRequested, activeTaskId, activeTaskMailboxIds]);
   async function importFile(file?: File) {
     if (!file) return;
-    const text = await file.text();
-    try { await apiFetch("/sunny/mailboxes/import", { method: "POST", body: JSON.stringify({ lines: text }) }); notify("ok", t.importDone); void load(); } catch (e: any) { notify("fail", e.message || String(e)); }
+    try {
+      const lines = await file.text();
+      const result = await apiFetch("/sunny/mailboxes/import", { method: "POST", body: JSON.stringify({ lines }) });
+      reportMailboxImport(t, result, notify);
+      await Promise.all([load(), loadGroups()]);
+    } catch (error: any) { notify("fail", error.message || String(error)); }
   }
   async function exportAccounts() {
     try {
@@ -1602,7 +1619,7 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
       setActiveTaskMailboxIds([]);
     }
   }
-  const selectedRows = selected.map((id)=>selectedRowCache[String(id)] || rows.find((row)=>row.id===id)).filter(Boolean) as AnyObj[];
+  const selectedRows = selected.map((id)=>rows.find((row)=>row.id===id) || selectedRowCache[String(id)]).filter(Boolean) as AnyObj[];
   const selectedIds = useMemo(() => new Set(selected), [selected]);
   const allChecked = pagedRows.length > 0 && pagedRows.every((r) => selectedIds.has(r.id));
   const selectRow = (row: AnyObj, checked: boolean) => {
@@ -1637,7 +1654,7 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
           <span title={busy ? t.registerTaskRunning : !selected.length ? t.chooseMailbox : ""}>
             <Button className="rounded-xl bg-blue-600 px-4 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setAutoOpen(true)} disabled={busy}><Plus className="mr-2 h-4 w-4"/>{t.autoRegister}</Button>
           </span>
-          <label className="sr-btn"><Download className="h-4 w-4"/>{t.import}<input type="file" className="hidden" onChange={(e)=>importFile(e.target.files?.[0])}/></label>
+          <label className="sr-btn"><Download className="h-4 w-4"/>{t.import}<input type="file" className="hidden" onChange={e => { void importFile(e.target.files?.[0]); e.target.value = ""; }}/></label>
           <button className="sr-btn" onClick={exportAccounts} disabled={!rows.length}><Upload className="h-4 w-4"/>{t.export}</button>
         </div>
       </div>
@@ -1774,6 +1791,13 @@ function Choice({ active, disabled, disabledMessage, title, desc, onClick, onDis
   return <button type="button" className={cn("sr-choice", active && "active", disabled && "disabled")} aria-disabled={disabled} onClick={() => { if (disabled) { onDisabledClick?.(disabledMessage || "Disabled"); return; } onClick(); }}><b>{title}</b><span>{desc}</span></button>;
 }
 
+function reportMailboxImport(t: typeof zh, result: AnyObj, notify: (type: "ok" | "fail", text: string) => void) {
+  const failed = Number(result.failed || 0);
+  if (!failed) { notify("ok", t.importDone); return; }
+  const summary = t === zh ? `已导入 ${result.imported} 条，失败 ${failed} 条` : `${result.imported} imported, ${failed} failed`;
+  notify("fail", [summary, result.errors?.[0]].filter(Boolean).join(" · "));
+}
+
 function mailboxLineErrors(lines: string, mailboxType: "microsoft" | "apple" | "remail" | "domain"): string[] {
   const errors: string[] = [];
   String(lines || "").split(/\r?\n/).forEach((raw, index) => {
@@ -1825,9 +1849,18 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
   const [credentialVisible,setCredentialVisible]=useState<Record<string,boolean>>({});
   const [credentialValues,setCredentialValues]=useState<Record<string,string>>({});
   const { loading: listLoading, track: trackListLoad } = useLoadingTracker();
-  const load=()=>trackListLoad(async()=>{
-    const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
-    params.set("summary", "true");
+  const filters: MailboxFilters = { query, group: groupFilter, status: statusFilter, plan: planFilter, rebind: rebindEmailFilter, password: passwordFilter, totp: twoFactorFilter };
+  const filtered = Object.values(filters).some(Boolean);
+  const pendingFocus = useRef<{ id: number; cleared: boolean } | null>(null);
+  const displayedPage = useRef("");
+  const savedRow = useRef<HTMLTableRowElement>(null);
+  const [savedID, setSavedID] = useState(0);
+  const getSelection = useSelectionRequest([filters], {
+    selected, setSelected, onError: error => notify("fail", error),
+    path: () => `/sunny/mailboxes?${allSelectionParams(listParams())}`,
+  });
+  function listParams() {
+    const params = new URLSearchParams({ summary: "true", sort_by: sortBy, sort_order: timeSort });
     if (query.trim()) params.set("q", query.trim());
     if (groupFilter) params.set("group_id", String(groupFilter));
     if (statusFilter) params.set("status", statusFilter);
@@ -1835,41 +1868,124 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
     if (rebindEmailFilter) params.set("rebind_email", rebindEmailFilter);
     if (passwordFilter) params.set("password", passwordFilter);
     if (twoFactorFilter) params.set("totp", twoFactorFilter);
-    params.set("sort_by", sortBy);
-    params.set("sort_order", timeSort);
-    const m=await getList(`/sunny/mailboxes?${params.toString()}`);
+    return params;
+  }
+  const load = () => trackListLoad(async () => {
+    const params = listParams();
+    params.set("page", String(page));
+    params.set("page_size", String(pageSize));
+    // Applying the page returned for focus_id also changes the pagination
+    // control. The response already contains that page, so do not fetch twice.
+    const alreadyLoaded = displayedPage.current === params.toString();
+    displayedPage.current = "";
+    if (alreadyLoaded) return;
+    const focus = pendingFocus.current;
+    pendingFocus.current = null;
+    if (focus) params.set("focus_id", String(focus.id));
+    const m = await getList(`/sunny/mailboxes?${params}`).catch(error => {
+      if (!focus) throw error;
+      throw new Error(t === zh ? "已保存，但列表刷新失败，请点击刷新" : "Saved, but the list could not be refreshed. Please retry.");
+    });
     if (!m) return;
-    setItems(m.items||[]);
-    setTotal(m.total||0);
+    const rows: AnyObj[] = m.items || [];
+    setItems(rows);
+    setTotal(Number(m.total || 0));
     setMailboxTotal(Number(m.mailbox_total || 0));
     setStatusCounts(m.status_counts || {});
+    const nextPage = Number(m.page || page);
+    if (nextPage !== page) {
+      params.delete("focus_id");
+      params.set("page", String(nextPage));
+      displayedPage.current = params.toString();
+      setPage(nextPage);
+    }
+    const found = focus && rows.some(row => row.id === focus.id);
+    setSavedID(found ? focus.id : 0);
+    if (focus) {
+      if (!found) notify("fail", t === zh ? "已保存，当前列表未找到该邮箱，请刷新后重试" : "Saved, but the mailbox is no longer in this list. Please refresh.");
+      else if (focus.cleared) notify("ok", t === zh ? "邮箱已保存，已移除不匹配的筛选条件" : "Saved. Filters hiding this mailbox were cleared.");
+      else notify("ok", t === zh ? "邮箱已保存并定位" : "Saved. The mailbox is highlighted.");
+    }
   });
-  const selectAllFiltered=async()=>{
+  useEffect(() => {
+    if (!savedID) return;
+    savedRow.current?.cells[1]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const timer = window.setTimeout(() => setSavedID(0), 4500);
+    return () => window.clearTimeout(timer);
+  }, [savedID, items]);
+  const selectAllFiltered = async () => {
     setSelectingAll(true);
     try {
-      const params=new URLSearchParams({summary:"true",sort_by:sortBy,sort_order:timeSort});
-      if(query.trim()) params.set("q",query.trim());
-      if(groupFilter) params.set("group_id",String(groupFilter));
-      if(statusFilter) params.set("status",statusFilter);
-      if(planFilter) params.set("plan_type",planFilter);
-      if(rebindEmailFilter) params.set("rebind_email",rebindEmailFilter);
-      if(passwordFilter) params.set("password",passwordFilter);
-      if(twoFactorFilter) params.set("totp",twoFactorFilter);
-      const result=await apiFetch(`/sunny/mailboxes?${allSelectionParams(params).toString()}`);
-      const ids=selectionIDs(result);
+      const result = await getSelection();
+      if (!result) return;
+      const ids = selectionIDs(result);
       setSelected(ids);
-      notify("ok",template(t.selectAllDone,{count:ids.length}));
+      notify("ok", template(t.selectAllDone, {count:ids.length}));
     } catch(e:any) { notify("fail",e.message||String(e)); }
     finally { setSelectingAll(false); }
   };
-  const viewKey = useListView(page, setPage, [query, groupFilter, statusFilter, planFilter, rebindEmailFilter, passwordFilter, twoFactorFilter, sortBy, timeSort, pageSize], load, notify);
-  const loadGroups=()=>apiFetch("/sunny/mailbox-groups").then((g)=>{const next=sortMailboxGroups(g.items||[]);setGroups(next);return next});
-  useEffect(()=>{void loadGroups().catch(()=>{})},[]);
+  const viewKey = useListView(page, setPage, [filters, sortBy, timeSort, pageSize], load, notify);
+  function syncGroups(next: AnyObj[]) {
+    setGroups(sortMailboxGroups(next));
+    setGroupFilter(current => next.some(g => g.id === current) ? current : 0);
+  }
+  const groupNames = new Map(groups.map(g => [g.id, g.name]));
+  const loadGroups = useMailboxGroups(syncGroups, message => notify("fail", message));
+  function setFilters(next: MailboxFilters) {
+    setQuery(next.query);
+    setGroupFilter(next.group);
+    setStatusFilter(next.status);
+    setPlanFilter(next.plan);
+    setRebindEmailFilter(next.rebind);
+    setPasswordFilter(next.password);
+    setTwoFactorFilter(next.totp);
+    setPage(1);
+  }
+  function clearFilters() {
+    setFilters({ query: "", group: 0, status: "", plan: "", rebind: "", password: "", totp: "" });
+  }
+  function reloadMailboxes() {
+    setCredentialVisible({});
+    setCredentialValues({});
+    void load().catch(error => notify("fail", error.message || String(error)));
+    void loadGroups();
+  }
+  function locateMailbox(id: number, next = filters) {
+    const cleared = JSON.stringify(next) !== JSON.stringify(filters);
+    pendingFocus.current = { id, cleared };
+    if (cleared) {
+      setFilters(next);
+      setCredentialVisible({});
+      setCredentialValues({});
+      void loadGroups();
+    } else reloadMailboxes();
+  }
+  async function toggleMailboxEnabled(row: AnyObj) {
+    const key = `${row.id}:enabled`;
+    if (fieldLoading[key]) return;
+    setFieldLoading(old => ({ ...old, [key]: true }));
+    try {
+      await apiFetch(`/sunny/mailboxes/${row.id}`, { method: "PUT", body: JSON.stringify({ enabled: !row.enabled }) });
+      locateMailbox(row.id);
+    } catch (error: any) {
+      if (apiErrorStatus(error) === 404) { setSelected([]); reloadMailboxes(); }
+      notify("fail", error.message || String(error));
+    } finally { setFieldLoading(old => ({ ...old, [key]: false })); }
+  }
   useEffect(()=>{apiFetch("/sunny/mailboxes/config").then((cfg)=>setMailboxCfg(cfg || {pool_enabled:true})).catch(()=>{})},[]);
   useEffect(()=>{apiFetch("/sunny/remail/config").then((cfg)=>setRemailCfg(cfg || {})).catch(()=>{})},[]);
   useEffect(()=>{apiFetch("/sunny/domain-mail/config").then((cfg)=>setDomainCfg(cfg || {enabled:true})).catch(()=>{})},[]);
   useEffect(()=>{const pages=pageCount(total,pageSize); if(page>pages) setPage(pages);},[total,pageSize,page]);
-  async function run(label:string, fn:()=>Promise<any>){try{await fn();notify("ok",label);void load();void loadGroups().catch(()=>{})}catch(e:any){notify("fail",e.message||String(e))}}
+  async function run(label: string, fn: () => Promise<unknown>) {
+    try {
+      await fn();
+      notify("ok", label);
+      reloadMailboxes();
+    } catch (e: any) {
+      if (apiErrorStatus(e) === 409 || apiErrorStatus(e) === 404) { setSelected([]); reloadMailboxes(); }
+      notify("fail", e.message || String(e));
+    }
+  }
   async function toggleMailboxCredential(m: AnyObj, field: "chatgpt_password" | "totp_secret") {
     const key = `${m.id}:${field}`;
     if (credentialVisible[key]) {
@@ -1893,7 +2009,10 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
     setCredentialVisible((old)=>({...old,[key]:true}));
   }
   async function deleteMailbox(m: AnyObj) {
-    await run(t.done,()=>apiFetch(`/sunny/mailboxes/${m.id}`,{method:"DELETE"}));
+    await run(t.done, async () => {
+      await apiFetch(`/sunny/mailboxes/${m.id}`, {method:"DELETE"});
+      setSelected(old => old.filter(id => id !== m.id));
+    });
   }
   async function openMailboxEditor(m: AnyObj) {
     try {
@@ -1928,7 +2047,10 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
   }
   async function batchDelete(){
     if (!selected.length) return;
-    await run(t.done, async()=>{ await Promise.all(selected.map((id)=>apiFetch(`/sunny/mailboxes/${id}`,{method:"DELETE"}))); setSelected([]); });
+    await run(t.done, async () => {
+      await apiFetch("/sunny/mailboxes/batch-delete", { method: "POST", body: JSON.stringify({ mailbox_ids: selected }) });
+      setSelected([]);
+    });
   }
   async function toggleMailboxPoolEnabled() {
     const next = !(mailboxCfg.pool_enabled !== false);
@@ -1983,24 +2105,24 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
               <SelectBox className="sr-select-like" value={statusFilter} onChange={(v)=>setStatusFilter(String(v))} options={[{value:"",label:t.allStatus}, ...MAILBOX_STATUSES.map((s)=>({value:s,label:t.statusLabels[s as keyof typeof t.statusLabels] || s}))]} />
               <SelectBox className="sr-select-like" value={planFilter} onChange={(v)=>setPlanFilter(String(v))} options={[{value:"",label:t.allPlanTypes}, ...PLAN_TYPE_OPTIONS.map((p)=>({value:p,label:formatPlanType(p)}))]} />
             </div>
-            <div className="sr-mailbox-actions flex flex-nowrap items-center gap-2"><SelectionSummary t={t} count={selected.length} total={total} selectingAll={selectingAll} onSelectAll={selectAllFiltered} onClear={()=>setSelected([])}/>{selected.length > 0 && <ConfirmBubble message={t.confirmBatchDeleteMailbox} detail={`${selected.length} ${t.selected}`} onConfirm={batchDelete}><Button variant="outline" className="rounded-xl border-red-200 text-red-500">{t.batchDelete} ({selected.length})</Button></ConfirmBubble>}{selected.length > 0 && <Button variant="outline" className="rounded-xl border-emerald-200 text-emerald-700" onClick={()=>setBatchEditing(true)}>{t.batchEdit} ({selected.length})</Button>}<button className="sr-text-btn sr-action-refresh" onClick={load}><RefreshCw className="h-4 w-4"/>{t.refresh}</button><Button className="rounded-xl bg-emerald-600 px-4 text-white hover:bg-emerald-700" onClick={()=>setImportOpen(true)}><Download className="mr-2 h-4 w-4"/>{t.importMailboxes}</Button></div>
+            <div className="sr-mailbox-actions flex flex-nowrap items-center gap-2"><SelectionSummary t={t} count={selected.length} total={total} selectingAll={selectingAll} onSelectAll={selectAllFiltered} onClear={()=>setSelected([])}/>{selected.length > 0 && <ConfirmBubble message={t.confirmBatchDeleteMailbox} detail={`${selected.length} ${t.selected}`} onConfirm={batchDelete}><Button variant="outline" className="rounded-xl border-red-200 text-red-500">{t.batchDelete} ({selected.length})</Button></ConfirmBubble>}{selected.length > 0 && <Button variant="outline" className="rounded-xl border-emerald-200 text-emerald-700" onClick={()=>setBatchEditing(true)}>{t.batchEdit} ({selected.length})</Button>}{filtered && <button type="button" className="sr-text-btn" onClick={clearFilters}><X className="h-4 w-4"/>{t === zh ? "清除筛选" : "Clear filters"}</button>}<button className="sr-text-btn sr-action-refresh" onClick={reloadMailboxes}><RefreshCw className="h-4 w-4"/>{t.refresh}</button><Button className="rounded-xl bg-emerald-600 px-4 text-white hover:bg-emerald-700" onClick={()=>setImportOpen(true)}><Download className="mr-2 h-4 w-4"/>{t.importMailboxes}</Button></div>
           </div>
         </div>
         <div className="sr-table-card sr-mailbox-table-panel overflow-hidden rounded-[18px] p-0" aria-busy={listLoading}>
           <ListLoadingOverlay loading={listLoading} label={t.loadingData}/>
            <ResizableDataTable label={t.mailbox} tableKey="mailboxes" viewKey={viewKey} actions="compact" pinIdentity columns={DATA_TABLE_COLUMNS.mailboxes} headers={[<PageCheckbox checked={allChecked} disabled={!items.length} mixed={items.some(row=>selectedIds.has(row.id))} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,...items.map((m)=>m.id)])) : selected.filter((id)=>!items.some((m)=>m.id===id)))}/>,t.mailbox,<RebindEmailFilterHeader t={t} value={rebindEmailFilter} onToggle={()=>setRebindEmailFilter((old)=>old===""?"present":old==="present"?"missing":"")}/>,t.mailboxGroup,t.status,t.planType,"AT","SK",<CredentialPresenceFilterHeader label={t.chatgptPasswordColumn} value={passwordFilter} onToggle={()=>setPasswordFilter((old)=>old===""?"present":old==="present"?"missing":"")} title={t.passwordFilterTitle} allLabel={t.passwordFilterAll} presentLabel={t.passwordFilterPresent} missingLabel={t.passwordFilterMissing}/>,<CredentialPresenceFilterHeader label={t.twoFactorColumn} value={twoFactorFilter} onToggle={()=>setTwoFactorFilter((old)=>old===""?"present":old==="present"?"missing":"")} title={t.twoFactorFilterTitle} allLabel={t.twoFactorFilterAll} presentLabel={t.twoFactorFilterPresent} missingLabel={t.twoFactorFilterMissing}/>,t.enabled,t.trafficUsage,<SortTimeHeader label={t.updatedAt} order={sortBy==="updated_at"?timeSort:"desc"} onToggle={()=>toggleSort("updated_at")}/>,t.actions]}>
-            <tbody>{items.length ? items.map((m)=><tr key={m.id}>
+            <tbody>{items.length ? items.map((m)=><tr key={m.id} ref={m.id === savedID ? savedRow : undefined} data-saved={m.id === savedID || undefined}>
               <td><input type="checkbox" aria-label={m.email} checked={selectedIds.has(m.id)} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,m.id])) : selected.filter((id)=>id!==m.id))}/></td>
               <td title={m.email}><div className="font-semibold">{m.email}</div></td>
               <td title={m.rebind_email || "-"}>{m.rebind_email || "-"}</td>
-              <td title={m.group_name || t.defaultGroup}>{m.group_name || t.defaultGroup}</td>
+              <td title={groupNames.get(m.group_id) || m.group_name || t.defaultGroup}>{groupNames.get(m.group_id) || m.group_name || t.defaultGroup}</td>
               <td><StatusBadge t={t} status={m.status || "未注册"} /></td>
               <td><PlanTypeBadge value={m.plan_type} /></td>
               <td>{m.has_access_token ? <button className="sr-session-field-button" title={t.copy} disabled={fieldLoading[`${m.id}:access_token`]} onClick={()=>void copyMailboxField(m,"access_token")}>{fieldLoading[`${m.id}:access_token`] ? <Loader2 className="h-4 w-4 animate-spin"/> : "AT"}</button> : "-"}</td>
               <td>{m.has_secret_key ? <button className="sr-session-field-button" title={t.copy} disabled={fieldLoading[`${m.id}:secret_key`]} onClick={()=>void copyMailboxField(m,"secret_key")}>{fieldLoading[`${m.id}:secret_key`] ? <Loader2 className="h-4 w-4 animate-spin"/> : "SK"}</button> : "-"}</td>
               <td>{m.has_chatgpt_password ? <span className="sr-credential-preview"><span className="text-xs font-mono">{credentialVisible[`${m.id}:chatgpt_password`] ? (credentialValues[`${m.id}:chatgpt_password`] || "-") : (m.chatgpt_password_preview || "••••••")}</span><button type="button" className="sr-icon-command" title={credentialVisible[`${m.id}:chatgpt_password`] ? t.hideCredential : t.showCredential} onClick={()=>void toggleMailboxCredential(m,"chatgpt_password")}>{fieldLoading[`${m.id}:chatgpt_password`] ? <Loader2 className="h-3.5 w-3.5 animate-spin"/> : credentialVisible[`${m.id}:chatgpt_password`] ? <EyeOff className="h-3.5 w-3.5"/> : <Eye className="h-3.5 w-3.5"/>}</button></span> : "-"}</td>
               <td>{m.has_totp_secret ? <span className="sr-credential-preview"><span className="text-xs font-mono">{credentialVisible[`${m.id}:totp_secret`] ? (credentialValues[`${m.id}:totp_secret`] || "-") : (m.totp_secret_preview || "••••••")}</span><button type="button" className="sr-icon-command" title={credentialVisible[`${m.id}:totp_secret`] ? t.hideCredential : t.showCredential} onClick={()=>void toggleMailboxCredential(m,"totp_secret")}>{fieldLoading[`${m.id}:totp_secret`] ? <Loader2 className="h-3.5 w-3.5 animate-spin"/> : credentialVisible[`${m.id}:totp_secret`] ? <EyeOff className="h-3.5 w-3.5"/> : <Eye className="h-3.5 w-3.5"/>}</button></span> : "-"}</td>
-              <td><button className={cn("sr-toggle", m.enabled && "on")} onClick={()=>run(t.done,()=>apiFetch(`/sunny/mailboxes/${m.id}`,{method:"PUT",body:JSON.stringify({enabled:!m.enabled})}))}>{m.enabled ? "ON" : "OFF"}</button></td>
+              <td><button className={cn("sr-toggle", m.enabled && "on")} disabled={fieldLoading[`${m.id}:enabled`]} onClick={()=>void toggleMailboxEnabled(m)}>{m.enabled ? "ON" : "OFF"}</button></td>
               <td className="whitespace-nowrap text-xs tabular-nums" title={`${t.trafficUsageTip}: ${formatTrafficUsage(m)}`}>{formatTrafficUsage(m)}</td>
               <td>{formatDateTime(m.updated_at)}</td>
               <td><RowActions label={m.email}>
@@ -2008,15 +2130,27 @@ function MailboxConfig({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fai
                 <button className="sr-link" onClick={()=>void openMailboxEditor(m)}>{t.edit}</button>
                 <ConfirmBubble message={t.confirmDeleteMailbox} detail={m.email || ""} onConfirm={()=>deleteMailbox(m)}><button className="sr-link text-red-500">{t.delete}</button></ConfirmBubble>
               </RowActions></td>
-            </tr>) : <tr><td colSpan={14}><div className="sr-empty"><div className="sr-empty-icon"><Inbox className="h-7 w-7"/></div><div className="mt-3 text-base font-medium text-slate-900 dark:text-white">{t.noMailbox}</div><p className="mt-2 text-sm text-slate-400">{emptyMailboxDescription}</p></div></td></tr>}</tbody>
+            </tr>) : <tr><td colSpan={14}><div className="sr-empty"><div className="sr-empty-icon"><Inbox className="h-7 w-7"/></div><div className="mt-3 text-base font-medium text-slate-900 dark:text-white">{filtered ? (t === zh ? "没有符合筛选条件的邮箱" : "No matching mailboxes") : t.noMailbox}</div>
+              {filtered ? <button type="button" className="sr-link mt-2" onClick={clearFilters}>{t === zh ? "清除筛选并查看全部邮箱" : "Clear filters and view all mailboxes"}</button> : <p className="mt-2 text-sm text-slate-400">{emptyMailboxDescription}</p>}</div></td></tr>}</tbody>
           </ResizableDataTable>
           <PaginationBar t={t} total={total} page={page} pageSize={pageSize} setPage={setPage} setPageSize={setPageSize} />
         </div>
       </div>}
     </Card>
-    {importOpen && <MailboxImportModal t={t} groups={groups} onGroupsChanged={setGroups} onClose={()=>setImportOpen(false)} onImported={()=>{setImportOpen(false); notify("ok",t.done); void load(); void loadGroups().catch(()=>{});}} notify={notify}/>}
-    {editing && <MailboxEditModal key={editing.id} t={t} mailbox={editing} groups={groups} onClose={()=>setEditing(null)} onSaved={()=>{setEditing(null); notify("ok",t.done); void load();}} notify={notify}/>}
-    {batchEditing && <MailboxBatchEditModal t={t} selected={selected} groups={groups} onClose={()=>setBatchEditing(false)} onSaved={()=>{setBatchEditing(false); setSelected([]); notify("ok",t.done); void load();}} notify={notify}/>}
+    {importOpen && <MailboxImportModal t={t} groups={groups} onGroupsChanged={next => { syncGroups(next); void loadGroups(); }} onClose={()=>setImportOpen(false)} onImported={(complete)=>{
+      if (complete) setImportOpen(false);
+      reloadMailboxes();
+    }} notify={notify}/>}
+    {editing && <MailboxEditModal key={editing.id} t={t} mailbox={editing} groups={groups} onClose={()=>setEditing(null)} onSaved={saved => {
+      setEditing(null);
+      locateMailbox(saved.id, mailboxFiltersAfterSave(filters, saved));
+    }} notify={notify}/>}
+    {batchEditing && <MailboxBatchEditModal t={t} selected={selected} groups={groups} onClose={()=>setBatchEditing(false)} onSaved={changes => {
+      setBatchEditing(false);
+      setSelected([]);
+      if (!changes) { reloadMailboxes(); return; }
+      locateMailbox(selected[0], mailboxFiltersAfterBatch(filters, changes));
+    }} notify={notify}/>}
     {mailboxForMail && <MailboxMailModal t={t} mailbox={mailboxForMail} onClose={()=>setMailboxForMail(null)} notify={notify}/>}
   </div>;
 }
@@ -2196,7 +2330,7 @@ function PlanTypeBadge({ value }: { value: any }) {
   return <span className={cn("sr-plan-badge", `sr-plan-${color}`)}>{label}</span>;
 }
 
-function MailboxEditModal({ t, mailbox, groups, onClose, onSaved, notify }: { t: typeof zh; mailbox: AnyObj; groups: AnyObj[]; onClose:()=>void; onSaved:()=>void; notify:(type:"ok"|"fail", text:string)=>void }) {
+function MailboxEditModal({ t, mailbox, groups, onClose, onSaved, notify }: { t: typeof zh; mailbox: AnyObj; groups: AnyObj[]; onClose:()=>void; onSaved:(saved:AnyObj)=>void; notify:(type:"ok"|"fail", text:string)=>void }) {
   const [form,setForm]=useState<AnyObj>(()=>mailboxEditValues(mailbox));
   const [saving, setSaving] = useState(false);
   const [clearChatGPTPassword,setClearChatGPTPassword]=useState(false);
@@ -2220,21 +2354,21 @@ function MailboxEditModal({ t, mailbox, groups, onClose, onSaved, notify }: { t:
     }
     setSaving(true);
     try {
-      await apiFetch(`/sunny/mailboxes/${mailbox.id}`, { method: "PUT", body: JSON.stringify(changes) });
-      onSaved();
+      const saved = await apiFetch(`/sunny/mailboxes/${mailbox.id}`, { method: "PUT", body: JSON.stringify(changes) });
+      onSaved(saved);
     } catch (e: any) {
       notify("fail", e.message || String(e));
     } finally {
       setSaving(false);
     }
   }
-  return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal">
-    <div className="sr-modal-head"><h3>{t.edit} {t.mailbox}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
-    <div className="sr-modal-body space-y-4">
+  return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal" role="dialog" aria-label={`${t.edit} ${t.mailbox}`}>
+    <div className="sr-modal-head"><h3>{t.edit} {t.mailbox}</h3><button type="button" aria-label={t.close} disabled={saving} onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-body space-y-4" inert={saving}>
       <div className="grid gap-4 md:grid-cols-2">
-      <div><Label>{t.mailboxName}</Label><Input type="email" value={form.email||""} onChange={(e)=>setForm({...form,email:e.target.value})}/></div>
-        <div><Label>换绑邮箱名</Label><Input type="email" placeholder="未换绑" value={form.rebind_email||""} onChange={(e)=>setForm({...form,rebind_email:e.target.value})}/></div>
-        <div className="md:col-span-2"><Label>换绑邮箱 API</Label><Input type="text" autoComplete="new-password" placeholder="可填写任意邮箱取件 API 或凭证" value={form.rebind_mailbox_api||""} onChange={(e)=>setForm({...form,rebind_mailbox_api:e.target.value})}/></div>
+      <div><Label htmlFor="mailbox-primary-email">{t.mailboxName}</Label><Input id="mailbox-primary-email" type="email" value={form.email||""} onChange={(e)=>setForm({...form,email:e.target.value})}/></div>
+        <div><Label htmlFor="mailbox-rebind-email">{t === zh ? "换绑邮箱名" : "Replacement email"}</Label><Input id="mailbox-rebind-email" type="email" placeholder={t === zh ? "未换绑" : "Not set"} value={form.rebind_email||""} onChange={(e)=>setForm({...form,rebind_email:e.target.value})}/></div>
+        <div className="md:col-span-2"><Label htmlFor="mailbox-rebind-api">{t === zh ? "换绑邮箱 API" : "Replacement mailbox API"}</Label><Input id="mailbox-rebind-api" type="text" autoComplete="new-password" placeholder={t === zh ? "可填写任意邮箱取件 API 或凭证" : "Custom mailbox API or credential"} value={form.rebind_mailbox_api||""} onChange={(e)=>setForm({...form,rebind_mailbox_api:e.target.value})}/></div>
         <div><Label>{t.mailboxType}</Label><Input disabled value={isRemail ? "Remail邮箱" : isDomain ? t.domainMailboxIdentity : isApple ? t.appleMailbox : t.microsoftMailbox}/></div>
         {isRemail ? <><div><Label>邮件取件URL</Label><Input type="text" autoComplete="new-password" placeholder="https://remail.best/v1/pickup?email=...&token=..." value={form.access_key||""} onChange={(e)=>setForm({...form,access_key:e.target.value})}/></div></> : isDomain ? <>
           <div><Label>{t.domainMailboxPickupURL}</Label><Input type="text" autoComplete="new-password" placeholder="https://sunny.example.com/api/sunny/domain-mail/pickup?email=...&token=..." value={form.access_key||""} onChange={(e)=>setForm({...form,access_key:e.target.value})}/></div>
@@ -2255,37 +2389,52 @@ function MailboxEditModal({ t, mailbox, groups, onClose, onSaved, notify }: { t:
         <div className="flex items-end"><button className={cn("sr-toggle", form.enabled && "on")} onClick={()=>setForm({...form,enabled:!form.enabled})}>{form.enabled ? "ON" : "OFF"}</button></div>
       </div>
     </div>
-    <div className="sr-modal-foot"><button onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={saving} onClick={save}>{t.save}</Button></div>
+    <div className="sr-modal-foot"><button disabled={saving} onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={saving} onClick={save}>{t.save}</Button></div>
   </div></div>;
 }
 
-function MailboxBatchEditModal({ t, selected, groups, onClose, onSaved, notify }: { t: typeof zh; selected: number[]; groups: AnyObj[]; onClose:()=>void; onSaved:()=>void; notify:(type:"ok"|"fail", text:string)=>void }) {
-  const [form,setForm]=useState<AnyObj>({ group_id: groups[0]?.id || 0, status: MAILBOX_STATUSES[0], plan_type: "free", enabled: true });
+function MailboxBatchEditModal({ t, selected, groups, onClose, onSaved, notify }: {
+  t: typeof zh; selected: number[]; groups: AnyObj[]; onClose: () => void; onSaved: (changes: AnyObj | null) => void;
+  notify: (type: "ok" | "fail", text: string) => void;
+}) {
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const changes = mailboxBatchPatch(form);
+  const unchanged = { value: "", label: t === zh ? "保持不变" : "Keep unchanged" };
+  const fields = [
+    { name: "group_id", label: t.mailboxGroup, options: mailboxGroupOptions(t, groups) },
+    { name: "status", label: t.status, options: MAILBOX_STATUSES.map(value => ({ value, label: t.statusLabels[value] || value })) },
+    { name: "plan_type", label: t.planType, options: PLAN_TYPE_OPTIONS.map(value => ({ value, label: formatPlanType(value) })) },
+    { name: "enabled", label: t.enabled, options: [{ value: "true", label: t === zh ? "启用" : "Enabled" }, { value: "false", label: t === zh ? "停用" : "Disabled" }] },
+  ];
   async function save() {
-    if (!selected.length) {
-      notify("fail", t.chooseMailbox);
-      return;
-    }
+    if (saving || !selected.length || !Object.keys(changes).length) return;
+    setSaving(true);
     try {
-      const body = { group_id:Number(form.group_id), status:String(form.status), plan_type:String(form.plan_type), enabled:!!form.enabled };
-      await Promise.all(selected.map((id)=>apiFetch(`/sunny/mailboxes/${id}`, { method:"PUT", body:JSON.stringify(body) })));
-      onSaved();
-    } catch(e:any) {
-      notify("fail", e.message || String(e));
-    }
+      await apiFetch("/sunny/mailboxes/batch-update", { method: "POST", body: JSON.stringify({ mailbox_ids: selected, changes }) });
+      onSaved(changes);
+    } catch (error: any) {
+      if (apiErrorStatus(error) === 409) onSaved(null);
+      notify("fail", error.message || String(error));
+    } finally { setSaving(false); }
   }
-  return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal">
-    <div className="sr-modal-head"><h3>{t.batchEditMailboxTitle}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
-    <div className="sr-modal-body space-y-4">
-      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm font-bold text-emerald-700 dark:border-emerald-400/20 dark:bg-emerald-400/10 dark:text-emerald-200">{t.selected}: {selected.length}</div>
+  return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal" role="dialog" aria-label={t.batchEditMailboxTitle}>
+    <div className="sr-modal-head"><h3>{t.batchEditMailboxTitle}</h3><button type="button" aria-label={t.close} disabled={saving} onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-body space-y-4" inert={saving}>
+      <p className="text-sm">{template(t.selectedItems, {count: selected.length})} · {t === zh ? "仅修改选定的字段" : "Only the fields you change will be updated"}</p>
       <div className="grid gap-4 md:grid-cols-2">
-        <div><Label>{t.mailboxGroup}</Label><SelectBox searchable searchPlaceholder={t.groupSearch} noResultsLabel={t.groupNoResults} value={form.group_id||0} onChange={(v)=>setForm({...form,group_id:Number(v)})} options={mailboxGroupOptions(t,groups)} /></div>
-        <div><Label>{t.status}</Label><SelectBox value={form.status||MAILBOX_STATUSES[0]} onChange={(v)=>setForm({...form,status:String(v)})} options={MAILBOX_STATUSES.map((s)=>({value:s,label:t.statusLabels[s as keyof typeof t.statusLabels] || s}))} /></div>
-        <div><Label>{t.planType}</Label><SelectBox value={form.plan_type||"free"} onChange={(v)=>setForm({...form,plan_type:String(v)})} options={PLAN_TYPE_OPTIONS.map((p)=>({value:p,label:formatPlanType(p)}))} /></div>
-        <div><Label>{t.enabled}</Label><button className={cn("sr-toggle", form.enabled && "on")} onClick={()=>setForm({...form,enabled:!form.enabled})}>{form.enabled ? "ON" : "OFF"}</button></div>
+        {fields.map(field => <div key={field.name}>
+          <Label>{field.label}</Label>
+          <SelectBox value={form[field.name] || ""} searchable={field.name === "group_id"} searchPlaceholder={t.groupSearch} noResultsLabel={t.groupNoResults}
+            onChange={value => setForm(old => ({ ...old, [field.name]: String(value) }))} options={[unchanged, ...field.options]}/>
+        </div>)}
       </div>
     </div>
-    <div className="sr-modal-foot"><button onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" onClick={save}><Save className="mr-2 h-4 w-4"/>{t.applyToSelected}</Button></div>
+    <div className="sr-modal-foot"><button disabled={saving} onClick={onClose}>{t.cancel}</button>
+      <Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={saving || !selected.length || !Object.keys(changes).length} onClick={save}>
+        {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin"/> : <Save className="mr-2 h-4 w-4"/>}{t.applyToSelected}
+      </Button>
+    </div>
   </div></div>;
 }
 
@@ -2455,26 +2604,31 @@ function MailboxMailModal({ t, mailbox, onClose, notify }: { t: typeof zh; mailb
   </div></div></PagePortal>;
 }
 
-function MailboxImportModal({ t, groups, onGroupsChanged, onClose, onImported, notify }: { t: typeof zh; groups: AnyObj[]; onGroupsChanged:(groups:AnyObj[])=>void; onClose:()=>void; onImported:()=>void; notify:(type:"ok"|"fail", text:string)=>void }) {
+function MailboxImportModal({ t, groups, onGroupsChanged, onClose, onImported, notify }: { t: typeof zh; groups: AnyObj[]; onGroupsChanged:(groups:AnyObj[])=>void; onClose:()=>void; onImported:(complete:boolean)=>void; notify:(type:"ok"|"fail", text:string)=>void }) {
+  const [saving, setSaving] = useState(false);
   const [mode,setMode]=useState<"file"|"manual">("manual");
   const [mailboxType,setMailboxType]=useState<"microsoft"|"apple"|"remail"|"domain">("microsoft");
-  const [lines,setLines]=useState("");
-  const [groupId,setGroupId]=useState<number>(()=>Number(sortMailboxGroups(groups)[0]?.id || 0));
-  const [localGroups,setLocalGroups]=useState<AnyObj[]>(()=>sortMailboxGroups(groups));
+  const [lines, setInput] = useState("");
+  const [importFailure, setImportFailure] = useState<{ imported: number; failed: number; errors: string[] } | null>(null);
+  function setLines(value: string) {
+    setInput(value);
+    setImportFailure(null);
+  }
+  const [chosenGroup, setGroupId] = useState(0);
+  const groupId = chosenGroup || Number(groups[0]?.id || 0);
   const [adding,setAdding]=useState(false);
   const [renaming,setRenaming]=useState(false);
   const [newGroup,setNewGroup]=useState("");
   const [drag,setDrag]=useState(false);
   const errors = mailboxLineErrors(lines, mailboxType);
   const validCount = lines.split(/\r?\n/).filter((x)=>x.trim()).length - errors.length;
-  const selectedGroup = localGroups.find((g)=>Number(g.id)===groupId);
+  const selectedGroup = groups.find((g)=>Number(g.id)===groupId);
   const selectedGroupIsDefault = String(selectedGroup?.name || "") === t.defaultGroup || String(selectedGroup?.name || "") === "默认分组";
-  const groupOptions = sortMailboxGroups(localGroups).map((g)=>({
+  const groupOptions = groups.map((g)=>({
     value:g.id,
     label:<span className="sr-mailbox-group-option"><span>{String(g.name || "")==="默认分组" ? t.defaultGroup : (g.name || t.defaultGroup)}</span><b title={t.mailboxCount}>{Number(g.mailbox_count || 0)}</b></span>,
     searchText:`${g.name || ""} ${String(g.name || "")==="默认分组" ? t.defaultGroup : ""}`,
   }));
-  function syncGroups(next: AnyObj[]) { const sorted=sortMailboxGroups(next); setLocalGroups(sorted); onGroupsChanged(sorted); }
   function groupErrorMessage(error:any) {
     const message = error?.message || String(error);
     if (message.includes("mailbox_group_not_empty")) return t.groupNotEmpty;
@@ -2482,14 +2636,17 @@ function MailboxImportModal({ t, groups, onGroupsChanged, onClose, onImported, n
     if (message.includes("mailbox_group_name_conflict") || message.toLowerCase().includes("unique")) return t.groupNameConflict;
     return message;
   }
-  async function pick(file?: File) { if (!file) return; setLines(await file.text()); setMode("file"); }
+  async function pick(file?: File) {
+    if (!file) return;
+    try { setLines(await file.text()); setMode("file"); }
+    catch (error: any) { notify("fail", error.message || String(error)); }
+  }
   async function createGroup() {
     const name = newGroup.trim();
     if (!name) return;
     try {
       const g = await apiFetch("/sunny/mailbox-groups",{method:"POST",body:JSON.stringify({name})});
-      const next = sortMailboxGroups([...localGroups, g]);
-      syncGroups(next); setGroupId(g.id); setAdding(false); setRenaming(false); setNewGroup("");
+      onGroupsChanged([...groups, g]); setGroupId(g.id); setAdding(false); setRenaming(false); setNewGroup("");
       notify("ok", t.groupCreated);
     } catch(e:any) { notify("fail", groupErrorMessage(e)); }
   }
@@ -2498,7 +2655,7 @@ function MailboxImportModal({ t, groups, onGroupsChanged, onClose, onImported, n
     if (!name || !selectedGroup) return;
     try {
       const updated = await apiFetch(`/sunny/mailbox-groups/${selectedGroup.id}`,{method:"PUT",body:JSON.stringify({name})});
-      syncGroups(localGroups.map((g)=>Number(g.id)===Number(updated.id)?{...g,...updated}:g));
+      onGroupsChanged(groups.map((g)=>Number(g.id)===Number(updated.id)?{...g,...updated}:g));
       setRenaming(false); setAdding(false); setNewGroup("");
       notify("ok", t.groupRenamed);
     } catch(e:any) { notify("fail", groupErrorMessage(e)); }
@@ -2508,27 +2665,32 @@ function MailboxImportModal({ t, groups, onGroupsChanged, onClose, onImported, n
     if (Number(selectedGroup.mailbox_count || 0) > 0) { notify("fail", t.groupNotEmpty); return; }
     try {
       await apiFetch(`/sunny/mailbox-groups/${selectedGroup.id}`,{method:"DELETE"});
-      const next = localGroups.filter((g)=>Number(g.id)!==Number(selectedGroup.id));
-      syncGroups(next); setGroupId(Number(next[0]?.id || 0)); setRenaming(false); setAdding(false); setNewGroup("");
+      const next = groups.filter((g)=>Number(g.id)!==Number(selectedGroup.id));
+      onGroupsChanged(next); setGroupId(Number(next[0]?.id || 0)); setRenaming(false); setAdding(false); setNewGroup("");
       notify("ok", t.groupDeleted);
     } catch(e:any) { notify("fail", groupErrorMessage(e)); }
   }
   async function submit() {
+    if (saving) return;
     const trimmed = lines.trim();
     if (!trimmed) { notify("fail", t.fillOrChooseMailboxFile); return; }
     if (errors.length) { notify("fail", `${t.validationFailed}: ${errors[0]}`); return; }
+    setSaving(true);
     try {
-      await apiFetch("/sunny/mailboxes/import",{method:"POST",body:JSON.stringify({lines:trimmed,group_id:groupId,import_mode:mode,mailbox_type:mailboxType,mailbox_channel:mailboxType==="domain"?"domain_api":mailboxType==="remail"?"remail_api":mailboxType==="apple"?"url_api":"outlook"})});
-      onImported();
+      const result = await apiFetch("/sunny/mailboxes/import",{method:"POST",body:JSON.stringify({lines:trimmed,group_id:groupId,import_mode:mode,mailbox_type:mailboxType,mailbox_channel:mailboxType==="domain"?"domain_api":mailboxType==="remail"?"remail_api":mailboxType==="apple"?"url_api":"outlook"})});
+      if (Number(result.failed)) setImportFailure({ imported: result.imported, failed: result.failed, errors: result.errors || [] });
+      reportMailboxImport(t, result, notify);
+      onImported(!Number(result.failed || 0));
     } catch(e:any) { notify("fail", e.message || String(e)); }
+    finally { setSaving(false); }
   }
-  return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal">
-    <div className="sr-modal-head"><h3>{t.importMailboxes}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
-    <div className="sr-modal-body space-y-5">
+  return <div className="sr-modal-mask"><div className="sr-modal sr-mailbox-modal" role="dialog" aria-label={t.importMailboxes}>
+    <div className="sr-modal-head"><h3>{t.importMailboxes}</h3><button type="button" aria-label={t.close} disabled={saving} onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-body space-y-5" inert={saving}>
       <div className="sr-import-group grid gap-3 md:grid-cols-[minmax(220px,1fr)_180px_44px_44px]">
         <div><Label>{t.importToGroup}</Label><SelectBox searchable searchPlaceholder={t.groupSearch} noResultsLabel={t.groupNoResults} className="sr-mailbox-group-select" value={groupId} onChange={(v)=>{setGroupId(Number(v));setRenaming(false);setAdding(false);setNewGroup("")}} options={groupOptions} /></div>
         <div className="flex items-end">{adding || renaming ? <Input autoFocus placeholder={t.enterGroup} value={newGroup} onChange={(e)=>setNewGroup(e.target.value)} onKeyDown={(e)=>{if(e.key==="Enter") void (adding?createGroup():renameGroup()); if(e.key==="Escape"){setAdding(false);setRenaming(false);setNewGroup("")}}}/> : <Button variant="outline" className="h-11 w-full rounded-xl" onClick={()=>{setAdding(true);setRenaming(false);setNewGroup("")}}><Plus className="mr-2 h-4 w-4"/>{t.addGroup}</Button>}</div>
-        <div className="flex items-end"><button type="button" className="sr-group-action" title={t.editGroup} aria-label={t.editGroup} disabled={!selectedGroup || adding || renaming} onClick={()=>{setRenaming(true);setAdding(false);setNewGroup(String(selectedGroup?.name||""))}}><Pencil className="h-4 w-4"/></button></div>
+        <div className="flex items-end"><button type="button" className="sr-group-action" title={t.editGroup} aria-label={t.editGroup} disabled={!selectedGroup || selectedGroupIsDefault || adding || renaming} onClick={()=>{setRenaming(true);setAdding(false);setNewGroup(String(selectedGroup?.name||""))}}><Pencil className="h-4 w-4"/></button></div>
         <div className="flex items-end"><ConfirmBubble message={t.confirmDeleteGroup} detail={selectedGroup ? `${selectedGroup.name} · ${Number(selectedGroup.mailbox_count||0)}` : undefined} onConfirm={deleteGroup} disabled={!selectedGroup || selectedGroupIsDefault || adding || renaming}><button type="button" className="sr-group-action danger" title={selectedGroupIsDefault?t.defaultGroupCannotDelete:t.deleteGroup} aria-label={t.deleteGroup} disabled={!selectedGroup || selectedGroupIsDefault || adding || renaming}><Trash2 className="h-4 w-4"/></button></ConfirmBubble></div>
       </div>
       <div>
@@ -2539,9 +2701,12 @@ function MailboxImportModal({ t, groups, onGroupsChanged, onClose, onImported, n
       {mode==="file" ? <label className={cn("sr-drop-zone", drag && "drag")} onDragOver={(e)=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={(e)=>{e.preventDefault();setDrag(false);void pick(e.dataTransfer.files?.[0])}}>
         <Download className="h-8 w-8"/><span>{t.dragFile}</span><small>{lines ? t === zh ? `有效 ${validCount} 行，错误 ${errors.length} 行` : `${validCount} valid, ${errors.length} errors` : "TXT / CSV"}</small><input type="file" className="sr-only" onChange={(e)=>pick(e.target.files?.[0])}/>
       </label> : <Textarea className="min-h-56 rounded-2xl" value={lines} onChange={(e)=>setLines(e.target.value)} placeholder={(mailboxType==="domain" || mailboxType==="remail" || mailboxType==="apple") ? "email----https://邮件取件URL" : "email----password----client_id----refresh_token"} />}
-      {lines ? <div className={cn("sr-validation", errors.length ? "bad" : "ok")}><b>{errors.length ? t.validationFailed : t.validationOk}</b><span>{t === zh ? `有效 ${validCount} 行，错误 ${errors.length} 行` : `${validCount} valid, ${errors.length} errors`}</span>{errors.slice(0,4).map((e)=><div key={e}>{e}</div>)}</div> : null}
+      {importFailure ? <div className="sr-validation bad" role="alert">
+        <b>{t === zh ? `已导入 ${importFailure.imported} 条，失败 ${importFailure.failed} 条` : `${importFailure.imported} imported, ${importFailure.failed} failed`}</b>
+        {importFailure.errors.slice(0, 4).map((error, i) => <div key={i}>{error}</div>)}
+      </div> : lines ? <div className={cn("sr-validation", errors.length ? "bad" : "ok")}><b>{errors.length ? t.validationFailed : t.validationOk}</b><span>{t === zh ? `有效 ${validCount} 行，错误 ${errors.length} 行` : `${validCount} valid, ${errors.length} errors`}</span>{errors.slice(0,4).map((e)=><div key={e}>{e}</div>)}</div> : null}
     </div>
-    <div className="sr-modal-foot"><button onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={!lines.trim() || errors.length>0 || !groupId} onClick={submit}>{t.import}</Button></div>
+    <div className="sr-modal-foot"><button disabled={saving} onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={saving || !lines.trim() || errors.length>0 || !selectedGroup || adding || renaming} onClick={submit}>{t.import}</Button></div>
   </div></div>;
 }
 
@@ -3637,8 +3802,8 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
       return next.length===old.length ? old : next;
     });
   },[persistentTasks]);
-  const load=()=>trackListLoad(async()=>{
-    const qs = new URLSearchParams({ page:String(page), page_size:String(pageSize), sort_by:sortBy, sort_order:timeSort });
+  function sessionParams() {
+    const qs = new URLSearchParams({ sort_by: sortBy, sort_order: timeSort });
     if (query.trim()) qs.set("q", query.trim());
     if (status) qs.set("status", status);
     if (plan) qs.set("plan_type", plan);
@@ -3649,7 +3814,13 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
     if (paymentMethods.length) qs.set("payment_methods", paymentMethods.join(","));
     if (paymentProbeFilter) qs.set("payment_probe_status", paymentProbeFilter);
     if (group) qs.set("group_id", group);
-    const res = await getList(`/sunny/sessions?${qs.toString()}`);
+    return qs;
+  }
+  const load = () => trackListLoad(async () => {
+    const qs = sessionParams();
+    qs.set("page", String(page));
+    qs.set("page_size", String(pageSize));
+    const res = await getList(`/sunny/sessions?${qs}`);
     if (!res) return;
     setItems(res.items||[]);
     setTotal(Number(res.total || 0));
@@ -3665,21 +3836,15 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
     });
     if (completed) void load();
   },[persistentTasks]);
+  const getSelection = useSelectionRequest([query, status, loginSecretFilter, rebindEmailFilter, plan, trialEligibility, trialCountryFilters, paymentMethods, paymentProbeFilter, group], {
+    selected, setSelected, onError: error => notify("fail", error),
+    path: () => `/sunny/sessions?${allSelectionParams(sessionParams())}`,
+  });
   const selectAllFiltered=async()=>{
     setSelectingAll(true);
     try {
-      const qs=new URLSearchParams({sort_by:sortBy,sort_order:timeSort});
-      if(query.trim()) qs.set("q",query.trim());
-      if(status) qs.set("status",status);
-      if(plan) qs.set("plan_type",plan);
-      if(trialEligibility) qs.set("trial_eligibility",trialEligibility);
-      if(loginSecretFilter) qs.set("login_secret",loginSecretFilter);
-      if(rebindEmailFilter) qs.set("rebind_email",rebindEmailFilter);
-      if(trialCountryFilters.length) qs.set("trial_countries",trialCountryFilters.join(","));
-      if(paymentMethods.length) qs.set("payment_methods",paymentMethods.join(","));
-      if(paymentProbeFilter) qs.set("payment_probe_status",paymentProbeFilter);
-      if(group) qs.set("group_id",group);
-      const result=await apiFetch(`/sunny/sessions?${allSelectionParams(qs).toString()}`);
+      const result = await getSelection();
+      if (!result) return;
       const ids=selectionIDs(result);
       setSelected(ids);
       notify("ok",template(t.selectAllDone,{count:ids.length}));
@@ -3688,7 +3853,10 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
   };
   const viewKey = useListView(page, setPage, [sortBy, timeSort, pageSize, query, status, loginSecretFilter, rebindEmailFilter, plan, trialEligibility, trialCountryFilters, paymentMethods, paymentProbeFilter, group], load, notify);
   useEffect(()=>{if(sortBy==="rebind_email")setSortBy("last_health_checked_at")},[sortBy,setSortBy]);
-  useEffect(()=>{apiFetch("/sunny/mailbox-groups").then((res)=>setGroups(sortMailboxGroups(res.items||[]))).catch(()=>setGroups([]));},[]);
+  useMailboxGroups<AnyObj>(groups => {
+    setGroups(sortMailboxGroups(groups));
+    setGroup(current => groups.some(g => String(g.id) === current) ? current : "");
+  }, error => notify("fail", error));
   useEffect(()=>{const pages=pageCount(total,pageSize); if(page>pages) setPage(pages);},[total,pageSize,page]);
   const exportFormat = ["at", "ls", "sk", "sub"].includes(fmt) ? fmt : "at";
   const selectedIds = useMemo(() => new Set(selected), [selected]);
@@ -3701,8 +3869,18 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
     catch(e:any){notify("fail",e.message||String(e))}
   }
   async function del(row: AnyObj) {
-    try { await apiFetch(`/sunny/sessions/${row.id}`, { method:"DELETE" }); notify("ok", t.done); setSelected((old)=>old.filter((id)=>id!==row.id)); void load(); }
-    catch(e:any){ notify("fail", e.message || String(e)); }
+    try {
+      await apiFetch(`/sunny/sessions/${row.id}`, { method: "DELETE" });
+      setSelected(old => old.filter(id => id !== row.id));
+      notify("ok", t.done);
+      await load();
+    } catch (e: any) {
+      if (apiErrorStatus(e) === 404) {
+        setSelected(old => old.filter(id => id !== row.id));
+        await load().catch(() => {});
+      }
+      notify("fail", e.message || String(e));
+    }
   }
   async function batchDeleteSessions() {
     if (!selected.length) { notify("fail", t.batchDeleteNoSelection); return; }
@@ -3711,7 +3889,10 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
       setSelected([]);
       notify("ok", template(t.batchDeleteSessionDone, { count:Number(result.deleted || selected.length) }));
       await load();
-    } catch(e:any) { notify("fail", e.message || String(e)); }
+    } catch(e:any) {
+      if (apiErrorStatus(e) === 409) { setSelected([]); await load().catch(() => {}); }
+      notify("fail", e.message || String(e));
+    }
   }
   async function refreshSessionList() {
     try { await load(); notify("ok", t.refreshDone); }

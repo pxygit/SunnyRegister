@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -77,23 +75,7 @@ func TestSunnyIdentitySchemaFreshAndRepeated(t *testing.T) {
 
 func identityRequest(t *testing.T, s *Server, method, target, body string) map[string]any {
 	t.Helper()
-	req := httptest.NewRequest(method, "/api/sunny/"+target, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/api/sunny/"), "/")
-	if parts[0] == "mailboxes" {
-		s.sunnyMailboxes(rec, req, parts[1:])
-	} else {
-		s.sunnySessions(rec, req, parts[1:])
-	}
-	if rec.Code != 200 {
-		t.Fatalf("%s %s: status=%d, %s", method, target, rec.Code, rec.Body.String())
-	}
-	var result map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	return result
+	return identityCRUD(t, s, method, target, body, 200)
 }
 
 func TestSunnyIdentityMailboxAndSessionEditsShareOneRow(t *testing.T) {
@@ -303,6 +285,9 @@ func TestSunnyIdentityMailboxMetadataEditKeepsSessionState(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{db: db}
+	if err := db.Create(&SunnyMailboxGroup{ID: 8, Name: "Target"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	// Older clients echo the entire form even when changing only the group.
 	identityRequest(t, s, "PUT", "mailboxes/1", `{"group_id":8,"access_token":"sample"}`)
 	var count int64

@@ -121,6 +121,8 @@ func migrateSunnyIdentities(tx *gorm.DB) error {
 	return nil
 }
 
+const sunnyFallbackPlanColumn = `CASE WHEN lower(trim(coalesce(account_type,''))) IN ('','unknown','null','none') THEN session_json END AS session_json`
+
 // Mailbox ownership is always an ID lookup. An email alias is display data,
 // and can coincide with the primary address of a different mailbox.
 func (s *Server) sunnyMailboxAccounts(mailboxes []SunnyMailbox, summary bool) (map[uint]sunnyMailboxAccount, error) {
@@ -131,8 +133,7 @@ func (s *Server) sunnyMailboxAccounts(mailboxes []SunnyMailbox, summary bool) (m
 	if !unifiedSunnyIdentities(s.db) {
 		return s.legacyMailboxAccounts(mailboxes)
 	}
-	fields := `mailbox_id, account_id, session_id, trial_eligibility, coalesce(openai_rt,'') <> '' AS has_rt,
-		CASE WHEN account_type IN ('free','') THEN session_json END AS session_json, `
+	fields := `mailbox_id, account_id, session_id, trial_eligibility, coalesce(openai_rt,'') <> '' AS has_rt, ` + sunnyFallbackPlanColumn + ", "
 	if summary {
 		fields += `CASE WHEN coalesce(access_token,'') <> '' THEN 'present' ELSE '' END AS access_token`
 	} else {
@@ -338,12 +339,12 @@ const sunnySessionListColumns = `session_id AS id, account_id, mailbox_id, email
     health_check_status, health_check_error, expires_at, session_updated_at AS updated_at,
     CASE WHEN coalesce(openai_rt,'')<>'' THEN 1 ELSE 0 END AS has_refresh_token,
     CASE WHEN mailbox_id IS NULL THEN CASE WHEN coalesce(raw_mailbox_line,'')<>'' THEN 1 ELSE 0 END
-        WHEN coalesce(rebind_email,'')<>'' AND coalesce(rebind_mailbox_api,'')<>'' THEN 1
-        WHEN coalesce(raw,'')<>'' THEN 1
-        WHEN lower(mailbox_type) IN ('apple','icloud') AND (lower(mailbox_channel) IN ('url_api','url-api') OR access_key<>'') THEN 1
+        WHEN trim(coalesce(rebind_email,''))<>'' THEN CASE WHEN trim(coalesce(rebind_mailbox_api,''))<>'' THEN 1 ELSE 0 END
+        WHEN trim(coalesce(raw,''))<>'' THEN 1
+        WHEN lower(mailbox_type) IN ('apple','icloud','domain','remail') AND trim(coalesce(access_key,''))<>'' THEN 1
         WHEN password<>'' AND client_id<>'' AND refresh_token<>'' THEN 1 ELSE 0 END AS has_secret_key,
-    CASE WHEN coalesce(chat_gpt_password,'')<>'' THEN 1 ELSE 0 END AS has_chatgpt_password,
-    CASE WHEN coalesce(totp_secret,'')<>'' THEN 1 ELSE 0 END AS has_totp_secret`
+    CASE WHEN trim(coalesce(chat_gpt_password,''))<>'' THEN 1 ELSE 0 END AS has_chatgpt_password,
+    CASE WHEN trim(coalesce(totp_secret,''))<>'' THEN 1 ELSE 0 END AS has_totp_secret`
 
 func (s *Server) sunnySessionListFields() string {
 	if unifiedSunnyIdentities(s.db) {
@@ -353,6 +354,15 @@ func (s *Server) sunnySessionListFields() string {
 	return sunnySessionListColumns + ", mailbox_trial_checked_at, account_health_checked_at"
 }
 
+// The identity's explicit plan (including free) wins over a historical session
+// snapshot. Only use the legacy snapshot when the plan has never been set.
+func sunnySessionDisplayPlan(accountType, snapshot string) string {
+	if plan := normalizeSunnyPlanType(accountType); plan != "" {
+		return plan
+	}
+	return fallback(sunnyPlanTypeFromSessionJSON(snapshot), "free")
+}
+
 func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) map[string]any {
 	if row.TrialCheckedAt == nil {
 		row.TrialCheckedAt = row.MailboxTrialCheckedAt
@@ -360,26 +370,17 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 	if row.LastHealthCheckedAt == nil {
 		row.LastHealthCheckedAt = row.AccountHealthCheckedAt
 	}
-	status := row.AccountStatus
-	if row.MailboxID != 0 {
-		status = fallback(row.Status, "unused")
-	}
+	status := sunnySessionStatus(row.MailboxID, row.Status, row.AccountStatus)
 	accessToken := firstText(row.AccessToken, sunnyAccessTokenFromSessionJSON(row.SessionJSON))
 	expiresAt := sunnyAccessTokenExpiry(accessToken, row.ExpiresAt)
 	accessTokenExpired := row.HealthCheckStatus == "expired" && accessToken != "" && expiresAt.Valid &&
 		row.LastHealthCheckedAt != nil && !expiresAt.Time.After(*row.LastHealthCheckedAt)
-	plan := normalizeSunnyPlanType(row.AccountType)
-	if plan == "" || plan == "free" {
-		plan = fallback(sunnyPlanTypeFromSessionJSON(row.SessionJSON), "free")
-	}
+	plan := sunnySessionDisplayPlan(row.AccountType, row.SessionJSON)
 	methodsJSON := row.PaymentMethodsJSON
 	if row.PaymentProbedAt != nil {
 		methodsJSON = row.PaymentProbeMethodsJSON
 	}
-	methods := []string{}
-	if err := json.Unmarshal([]byte(fallback(methodsJSON, "[]")), &methods); err != nil {
-		methods = []string{}
-	}
+	methods := sunnySessionPaymentMethods(methodsJSON)
 	probes := map[string]any{}
 	if err := json.Unmarshal([]byte(fallback(row.PaymentProbeResultsJSON, "{}")), &probes); err != nil {
 		probes = map[string]any{}
@@ -390,7 +391,7 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 	}
 	return map[string]any{
 		"id": row.ID, "account_id": row.AccountID, "mailbox_id": row.MailboxID, "email": strings.TrimSpace(row.Email),
-		"status": normalizeSunnyDisplayStatus(status), "plan_type": plan,
+		"status": status, "plan_type": plan,
 		"trial_eligibility": normalizeSunnyTrialEligibility(row.TrialEligibility), "group_id": row.GroupID, "group_name": groups[row.GroupID],
 		"trial_country_results": sunnyTrialCountryResults(row.TrialCountryResultsJSON, "{}"),
 		"checkout_result":       sunnyCheckoutResultJSON(row.CheckoutResultJSON), "payment_methods": methods, "payment_probe_results": probes,
@@ -442,7 +443,7 @@ func updateSunnyIdentityMailbox(tx *gorm.DB, before, m SunnyMailbox, groupName s
 	if _, ok := body["trial_eligibility"]; ok {
 		updates["trial_eligibility"], updates["trial_check_error"], updates["trial_checked_at"] = m.TrialEligibility, "", m.TrialCheckedAt
 	}
-	if before.Raw != m.Raw || before.Email != m.Email || before.RebindEmail != m.RebindEmail || before.RebindMailboxAPI != m.RebindMailboxAPI {
+	if sunnyMailboxLineChanged(before, m) {
 		updates["raw_mailbox_line"] = gorm.Expr("CASE WHEN session_id IS NOT NULL THEN ? ELSE raw_mailbox_line END", sunnyMailboxCredentialLine(m))
 	}
 	if v, ok := body["access_token"]; ok {
@@ -470,6 +471,9 @@ func updateSunnyIdentityMailbox(tx *gorm.DB, before, m SunnyMailbox, groupName s
 			updates["access_token"] = token
 			updates["account_updated_at"], updates["session_updated_at"] = now, now
 		}
+	}
+	if len(updates) == 1 {
+		return nil
 	}
 	result := tx.Table("sunny_identities").Where("mailbox_id = ? AND email = ?", m.ID, before.Email).Updates(updates)
 	if result.Error != nil {
@@ -511,7 +515,7 @@ func updateSunnyIdentitySession(tx *gorm.DB, sess *SunnySession, originalEmail s
 	if sess.Email != originalEmail || editEmail || editAPI {
 		var m SunnyMailbox
 		// Read through the row ID; an alias may belong to a different primary mailbox.
-		if err := tx.Table("sunny_identities").Select("mailbox_id AS id, email, raw, rebind_email, rebind_mailbox_api, mailbox_type, mailbox_channel, access_key, password, client_id, refresh_token").Where("session_id = ?", sess.ID).Take(&m).Error; err != nil {
+		if err := tx.Table("sunny_identities").Clauses(clause.Locking{Strength: "UPDATE"}).Select("mailbox_id AS id, email, raw, rebind_email, rebind_mailbox_api, mailbox_type, mailbox_channel, access_key, password, client_id, refresh_token").Where("session_id = ?", sess.ID).Take(&m).Error; err != nil {
 			return err
 		}
 		if sess.Email != originalEmail {
@@ -531,13 +535,7 @@ func updateSunnyIdentitySession(tx *gorm.DB, sess *SunnySession, originalEmail s
 			updates["rebind_mailbox_api"] = m.RebindMailboxAPI
 		}
 		if m.ID != 0 {
-			if editAPI && m.RebindEmail != "" && strings.TrimSpace(m.RebindMailboxAPI) != "" {
-				if normalizeSunnyMailboxType(m.MailboxType) == "microsoft" {
-					updates["mailbox_type"], updates["mailbox_channel"] = "domain", "domain_api"
-					updates["access_key"], updates["raw"] = m.RebindMailboxAPI, sunnyURLAPIRaw(m.RebindEmail, m.RebindMailboxAPI)
-				}
-				updates["pickup_token_hash"] = domainMailboxTokenHashFromCredential(m.RebindMailboxAPI, m.RebindEmail)
-			}
+			updates["pickup_token_hash"] = sunnyMailboxPickupHash(m)
 			updates["raw_mailbox_line"] = sunnyMailboxCredentialLine(m)
 		}
 	}

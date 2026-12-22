@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { ChevronDown, ChevronUp, Clipboard, CreditCard, Download, ExternalLink, FileText, Filter, ListChecks, Loader2, Play, RefreshCw, ScrollText, Trash2, X } from "lucide-react";
 import { API_BASE, apiFetch, triggerBrowserDownload } from "@/lib/utils";
@@ -7,6 +7,8 @@ import { CountryValues, PageCheckbox, ResizableDataTable, RowActions } from "@/c
 import { FloatingPanel } from "@/components/ui/floating-panel";
 import { selectionColumn, type TableColumn } from "@/lib/table-layout";
 import { PagePortal } from "@/lib/page-cache";
+import { PageActivityContext } from "@/lib/page-cache-hooks";
+import { useMailboxGroups, useSelectionRequest } from "@/lib/use-list-query";
 import { useLogSize } from "@/lib/use-log-size";
 import { Button } from "@/components/ui/button";
 
@@ -393,6 +395,7 @@ export default function CheckoutManager() {
   const [countries, setCountries] = useState<Record<string, string>>(currencyByCountry);
   const [checkoutProxies, setCheckoutProxies] = useState(initialProxyPools.checkout);
   const [promotionProxies, setPromotionProxies] = useState(initialProxyPools.promotion);
+  const pageActive = useContext(PageActivityContext);
   const [systemAT, setSystemAT] = useState(savedPreferences.systemAT ?? true);
   const [sessions, setSessions] = useState<AnyRow[]>([]);
   const [groups, setGroups] = useState<AnyRow[]>([]);
@@ -475,7 +478,10 @@ export default function CheckoutManager() {
     } catch { /* private browsing may disable local storage */ }
   }, [activeTaskID]);
   useEffect(() => { void apiFetch("/sunny/checkout/providers").then((data) => { if (data.items?.length) setProviders(data.items); if (data.countries) setCountries(data.countries); }).catch(() => {}); }, []);
-  useEffect(() => { void apiFetch("/sunny/mailbox-groups").then((data) => setGroups(data.items || [])).catch(() => setGroups([])); }, []);
+  useMailboxGroups<AnyRow>(groups => {
+    setGroups(groups);
+    if (group && !groups.some(g => String(g.id) === group)) { setGroup(""); setPage(1); }
+  }, setNotice);
   useEffect(() => {
     if (!checkoutSuccesses.some((item) => item.path === "gcash" && item.qrExpiresAt > 0)) return;
     let active = true;
@@ -636,7 +642,7 @@ export default function CheckoutManager() {
     return params.toString();
   }, [query, group, status, planFilter, trialFilter, rebindEmailFilter, trialCountryFilters, paymentMethods, sortBy, sortOrder, page, pageSize]);
   useEffect(() => {
-    if (!systemAT) return;
+    if (!pageActive || !systemAT) return;
     let active = true;
     const controller = new AbortController();
     setSessionsLoading(true);
@@ -651,9 +657,9 @@ export default function CheckoutManager() {
       setSessions(data.items || []);
       setTotal(nextTotal);
       setTrialCountryOptions(Array.isArray(data.trial_country_options) ? data.trial_country_options.map((item: any) => String(item).toUpperCase()) : []);
-    }).catch(() => { if (active) { setSessions([]); setTotal(0); } }).finally(() => { if (active) setSessionsLoading(false); });
+    }).catch(error => { if (active) setNotice(error.message || String(error)); }).finally(() => { if (active) setSessionsLoading(false); });
     return () => { active = false; controller.abort(); };
-  }, [systemAT, listQuery, page, pageSize, refreshKey]);
+  }, [pageActive, systemAT, listQuery, page, pageSize, refreshKey]);
   useEffect(() => { setExternalRows(parseExternalRows(externalText)); }, [externalText]);
   useEffect(() => { if (logOpen && logScrollRef.current) logScrollRef.current.scrollTop = logScrollRef.current.scrollHeight; }, [logOpen, taskLogs]);
   const visibleExternalRows = useMemo(() => externalRows.slice((page - 1) * pageSize, page * pageSize), [externalRows, page, pageSize]);
@@ -712,6 +718,17 @@ export default function CheckoutManager() {
   function changePage(value: number) { setPage(Math.min(pageCount, Math.max(1, value))); }
   function changePageSize(value: number) { setPageSize(value); setPage(1); }
   function refreshRows() { if (systemAT) setRefreshKey((value) => value + 1); else setExternalRows(parseExternalRows(externalText)); setNotice("账户列表已刷新"); window.setTimeout(() => setNotice(""), 1800); }
+  const getSelection = useSelectionRequest(systemAT ? [systemAT, query, group, status, planFilter, trialFilter, rebindEmailFilter, trialCountryFilters, paymentMethods] : [systemAT, externalText], {
+    selected, setSelected, onError: setNotice,
+    path: () => {
+      if (!systemAT) return "";
+      const params = new URLSearchParams(listQuery);
+      params.delete("page");
+      params.delete("page_size");
+      params.set("selection", "all");
+      return `/sunny/sessions?${params}`;
+    },
+  });
   async function selectAllRows() {
     setSelectingAll(true);
     try {
@@ -724,16 +741,8 @@ export default function CheckoutManager() {
         setNotice(`已选择 ${externalRows.length} 个账户`);
         return;
       }
-      const params = new URLSearchParams({ selection: "all" });
-      if (query) params.set("q", query);
-      if (group) params.set("group_id", group);
-      if (status) params.set("status", status);
-      if (planFilter) params.set("plan_type", planFilter);
-      if (trialFilter) params.set("trial_eligibility", trialFilter);
-      if (rebindEmailFilter) params.set("rebind_email", rebindEmailFilter);
-      if (trialCountryFilters.length) params.set("trial_countries", trialCountryFilters.join(","));
-      if (paymentMethods.length) params.set("payment_methods", paymentMethods.join(","));
-      const data = await apiFetch(`/sunny/sessions?${params.toString()}`);
+      const data = await getSelection();
+      if (!data) return;
       const ids = Array.from(new Set<number>((data.ids || []).map((value: any) => Number(value)).filter((value: number) => value > 0)));
       setSelected(ids);
       setNotice(ids.length ? `已选择 ${ids.length} 个账户` : "当前筛选没有可选账户");

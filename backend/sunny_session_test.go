@@ -791,7 +791,7 @@ func TestSunnyMailboxRebindFieldsAreIndependentAndAPIAcceptsCustomCredentials(t 
 			name:            "custom complete credential",
 			body:            map[string]any{"rebind_email": "rebound@example.com", "rebind_mailbox_api": "https://sunny.example/pickup?email=rebound%40example.com&token=pickup-token"},
 			wantRebindEmail: "rebound@example.com", wantRebindAPI: "https://sunny.example/pickup?email=rebound%40example.com&token=pickup-token",
-			wantMailboxType: "domain", wantMailboxChannel: "domain_api", wantAccessKey: "https://sunny.example/pickup?email=rebound%40example.com&token=pickup-token",
+			wantMailboxType: "microsoft", wantMailboxChannel: "outlook",
 		},
 	}
 	for _, test := range tests {
@@ -1033,7 +1033,7 @@ func TestSunnySessionRebindEditSynchronizesMailboxCredentials(t *testing.T) {
 	if err := s.db.First(&mailbox, original.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if mailbox.Email != original.Email || mailbox.RebindEmail != "rebound@example.com" || mailbox.RebindMailboxAPI != pickup || mailbox.MailboxType != "domain" || mailbox.MailboxChannel != "domain_api" {
+	if mailbox.Email != original.Email || mailbox.RebindEmail != "rebound@example.com" || mailbox.RebindMailboxAPI != pickup || mailbox.MailboxType != original.MailboxType || mailbox.MailboxChannel != original.MailboxChannel || mailbox.Raw != original.Raw || mailbox.AccessKey != original.AccessKey {
 		t.Fatalf("mailbox rebind metadata not synchronized: %#v", mailbox)
 	}
 	var account SunnyAccount
