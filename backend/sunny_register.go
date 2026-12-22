@@ -4259,11 +4259,17 @@ func (s *Server) sunnyTasks(w http.ResponseWriter, r *http.Request, parts []stri
 		return
 	}
 	body, _ := parseBody(r)
-	typemap := map[string]string{"register": "sunny_register", "login": "sunny_login", "refresh-session": "sunny_refresh_session", "acquire-rt": "sunny_acquire_rt", "add-ls": "sunny_add_ls", "sub2-import": "sunny_sub2_import"}
+	typemap := map[string]string{"phone-bind": "sunny_phone_bind", "register": "sunny_register", "login": "sunny_login", "refresh-session": "sunny_refresh_session", "acquire-rt": "sunny_acquire_rt", "add-ls": "sunny_add_ls", "sub2-import": "sunny_sub2_import"}
 	typ := typemap[parts[0]]
 	if typ == "" {
 		writeError(w, 404, "not found")
 		return
+	}
+	if typ == "sunny_phone_bind" {
+		if err := s.sunnyPreparePhoneBindTask(body); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if typ == "sunny_register" {
 		identity := strings.ToLower(strings.TrimSpace(text(body["identity"])))
@@ -4366,6 +4372,65 @@ func (s *Server) sunnyTasks(w http.ResponseWriter, r *http.Request, parts []stri
 	body = s.sunnyTaskProxySnapshot(body)
 	task := s.createTask(typ, "sunny", body, total)
 	writeJSON(w, 200, serializeTask(task))
+}
+
+func (s *Server) sunnyPreparePhoneBindTask(body map[string]any) error {
+	ids := uintSlice(body["mailbox_ids"])
+	if len(ids) == 0 {
+		return fmt.Errorf("请选择需要自动接码的已注册账户")
+	}
+	seen := map[uint]bool{}
+	unique := make([]uint, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	body["mailbox_ids"] = unique
+	mailboxes, err := s.sunnyMailboxesForRegisterTask(body)
+	if err != nil {
+		return err
+	}
+	for _, mailbox := range mailboxes {
+		switch normalizeSunnyMailboxCountStatus(mailbox.Status) {
+		case "已注册", "已接码", "已反代", "需二验", "登录刷新":
+		default:
+			return fmt.Errorf("自动接码仅支持已注册账户：%s", mailbox.Email)
+		}
+	}
+	mode := strings.ToLower(strings.TrimSpace(text(body["execution_mode"])))
+	if mode == "" {
+		mode = "protocol"
+	}
+	if mode != "protocol" && mode != "background" && mode != "visible" {
+		return fmt.Errorf("不支持的接码执行方式")
+	}
+	body["execution_mode"] = mode
+	body["use_proxy_pool"] = boolValue(body["use_proxy_pool"], false)
+	body["import_reverse_proxy"] = boolValue(body["import_reverse_proxy"], false)
+	body["registration_stage"] = "codex_phone_bind"
+	if boolValue(body["import_reverse_proxy"], false) {
+		cfg := s.sunnyGetConfig(sunnyCfgSub2API, defaultSub2APIConfig())
+		if !boolValue(cfg["enabled"], false) || strings.TrimSpace(text(cfg["base_url"])) == "" || strings.TrimSpace(text(cfg["admin_token"])) == "" || len(uintSlice(cfg["group_ids"])) == 0 {
+			return fmt.Errorf("请先在反代配置中启用并配置反代平台")
+		}
+		body["registration_stage"] = "import_reverse_proxy"
+	}
+	if boolValue(body["use_proxy_pool"], false) {
+		if !boolValue(s.sunnyRegisterProxyReadiness()["proxy_enabled"], false) {
+			return fmt.Errorf("请先在代理配置中启用登录/注册代理池")
+		}
+		if err := s.sunnyValidateProxyForRegisterTask(false); err != nil {
+			return err
+		}
+	}
+	body["identity"] = "system"
+	body["setup_login_secret"] = false
+	body["proxy_all_traffic"] = false
+	body["account_ids"] = []uint{}
+	body["concurrency"] = max(1, min(intValue(body["concurrency"], 1), len(unique)))
+	return nil
 }
 
 func sunnyRegistrationStage(body map[string]any) string {
@@ -4586,6 +4651,9 @@ func (s *Server) sunnyTaskProxySnapshot(payload map[string]any) map[string]any {
 	cfg := s.sunnyGetConfig(sunnyCfgProxy, defaultProxyConfig())
 	stats := s.sunnyProxyStats()
 	proxyEnabled := boolValue(cfg["proxy_enabled"], true)
+	if _, specified := payload["use_proxy_pool"]; specified {
+		proxyEnabled = proxyEnabled && boolValue(payload["use_proxy_pool"], false)
+	}
 	localProxy := normalizeSunnyProxyAddress(fallback(text(cfg["local_proxy"]), "http://127.0.0.1:7897"))
 	next["proxy_enabled"] = proxyEnabled
 	next["proxy_stats"] = stats

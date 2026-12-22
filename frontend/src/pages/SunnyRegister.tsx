@@ -49,6 +49,7 @@ const DATA_TABLE_COLUMNS: Record<string, TableColumn[]> = {
 
 type LogEntry = { id: number | string; time: string; level: string; module: string; action?: string; scope?: string; operationId?: string; message: string; email?: string; rawMessage?: string; detail?: AnyObj };
 type RegisterStage = "register_only" | "codex_phone_bind" | "import_reverse_proxy" | "agent_identity_reverse_proxy";
+type PhoneBindOptions = { mode: "protocol" | "background" | "visible"; useProxyPool: boolean; concurrency: number; importReverseProxy: boolean };
 type ProtocolChallengeStrategy = "native_headless" | "sentinel_protocol";
 type RegistrationProgressState = "pending" | "running" | "completed" | "abnormal";
 type AccountRegistrationProgress = {
@@ -1210,6 +1211,7 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
   const [activeTaskMailboxIds, setActiveTaskMailboxIds] = useCachedState<number[]>("workbench.activeTaskMailboxIds", []);
   const [stopRequested, setStopRequested] = useCachedState("workbench.stopRequested", false);
   const [autoOpen, setAutoOpen] = useCachedState("workbench.autoOpen", false);
+  const [phoneBindOpen, setPhoneBindOpen] = useState(false);
   const [modalConcurrency, setModalConcurrency] = useCachedState("workbench.concurrency", 1);
   const [identity, setIdentity] = useCachedState<"system" | "domain" | "remail" | "google" | "microsoft">("workbench.identity", "system");
   const [modalRegisterCount, setModalRegisterCount] = useCachedState("workbench.registerCount", 1);
@@ -1309,30 +1311,36 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
     });
   }, [mailboxes, selected]);
   useEffect(()=>{if (pageNo !== safePageNo) setPageNo(safePageNo)},[pageNo, safePageNo]);
-  async function createRegisterTask(directIds?: number[], allowSystemProxyFallback = false) {
+  async function createRegisterTask(directIds?: number[], allowSystemProxyFallback = false, phoneOptions?: PhoneBindOptions) {
     if (busy || activeTaskId) { notify("fail", t.registerTaskRunning); return; }
     const ids = directIds?.length ? directIds : selected;
-    if (identity === "system" && !ids.length) { notify("fail", t.chooseMailbox); return; }
-    const requestedCount = identity === "system" ? ids.length : Math.max(1, Number(modalRegisterCount) || 1);
+    const taskIdentity = phoneOptions ? "system" : identity;
+    const taskStage = phoneOptions ? (phoneOptions.importReverseProxy ? IMPORT_REVERSE_PROXY : CODEX_PHONE_BIND) : stage;
+    const taskSetupLoginSecret = phoneOptions ? false : setupLoginSecret;
+    const taskLabel = phoneOptions ? (t === zh ? "自动接码" : "Auto SMS") : t.autoRegister;
+    const submittedMessage = phoneOptions ? (t === zh ? "自动接码任务已提交，正在开始执行" : "Phone binding task submitted and starting") : t.taskSubmitted;
+    if (taskIdentity === "system" && !ids.length) { notify("fail", t.chooseMailbox); return; }
+    const requestedCount = taskIdentity === "system" ? ids.length : Math.max(1, Number(modalRegisterCount) || 1);
     setBusy(true);
     setSubmittingTask(true);
     setStopRequested(false);
     stopAfterSubmitRef.current = false;
     setAutoOpen(false);
+    setPhoneBindOpen(false);
     const availableRows = [...rows, ...Object.values(selectedRowCache)];
     const taskEmails = ids.map((mailboxId) => String(availableRows.find((row) => Number(row.id) === mailboxId)?.email || "")).filter(Boolean);
-    const progressEmails = identity === "system" ? taskEmails : Array.from({length: requestedCount}, (_, index) => `${identity}-${index + 1}`);
-    setRegistrationProgress(createRegistrationTaskProgress("", stage, progressEmails, setupLoginSecret));
-    const sep = batchSeparatorLog(`========= SunnyRegister ${t.autoRegister} · ${formatDateTime(new Date())} =========`);
-    setGlobalLogs((old) => [localLog(`${t.createTaskLog} ${requestedCount}`), sep, ...old]);
+    const progressEmails = taskIdentity === "system" ? taskEmails : Array.from({length: requestedCount}, (_, index) => `${identity}-${index + 1}`);
+    setRegistrationProgress(createRegistrationTaskProgress("", taskStage, progressEmails, taskSetupLoginSecret));
+    const sep = batchSeparatorLog(`========= SunnyRegister ${taskLabel} · ${formatDateTime(new Date())} =========`);
+    setGlobalLogs((old) => [localLog(`${taskLabel} · ${requestedCount}`), sep, ...old]);
     setSelectedLogs((old) => [sep, ...old]);
     try {
-      const res = await apiFetch("/sunny/tasks/register", { method: "POST", body: JSON.stringify({ mailbox_ids: identity === "system" ? ids : [], count: requestedCount, concurrency: Math.max(1, Math.trunc(Number(modalConcurrency) || 1)), identity, execution_mode: mode, protocol_challenge_strategy: protocolChallengeStrategy, registration_stage: stage, proxy_all_traffic: allTrafficProxyPool, setup_login_secret: setupLoginSecret, allow_system_proxy_fallback: allowSystemProxyFallback }) });
-      notify("ok", t.taskSubmitted);
-      setGlobalLogs((old) => [localLog(t.taskSubmitted), ...old].slice(0, 160));
+      const res = await apiFetch(phoneOptions ? "/sunny/tasks/phone-bind" : "/sunny/tasks/register", { method: "POST", body: JSON.stringify({ mailbox_ids: taskIdentity === "system" ? ids : [], count: requestedCount, concurrency: Math.max(1, Math.trunc(Number(phoneOptions?.concurrency ?? modalConcurrency) || 1)), identity: taskIdentity, execution_mode: phoneOptions?.mode ?? mode, protocol_challenge_strategy: protocolChallengeStrategy, registration_stage: taskStage, proxy_all_traffic: phoneOptions ? false : allTrafficProxyPool, setup_login_secret: taskSetupLoginSecret, allow_system_proxy_fallback: allowSystemProxyFallback, ...(phoneOptions ? { use_proxy_pool: phoneOptions.useProxyPool, import_reverse_proxy: phoneOptions.importReverseProxy } : {}) }) });
+      notify("ok", submittedMessage);
+      setGlobalLogs((old) => [localLog(submittedMessage), ...old].slice(0, 160));
       const taskId = String(res.id || res.task_id || "");
       if (!taskId) throw new Error(t.taskFailed);
-      setRegistrationProgress((old) => old ? { ...old, taskId } : createRegistrationTaskProgress(taskId, stage, progressEmails, setupLoginSecret));
+      setRegistrationProgress((old) => old ? { ...old, taskId } : createRegistrationTaskProgress(taskId, taskStage, progressEmails, taskSetupLoginSecret));
       taskEventCursorRef.current = { taskId, last: 0 };
       setTaskEventCursor(taskEventCursorRef.current);
       // A task submitted in this view is new; only persisted tasks are resumed.
@@ -1659,6 +1667,7 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
           <span title={busy ? t.registerTaskRunning : !selected.length ? t.chooseMailbox : ""}>
             <Button className="rounded-xl bg-blue-600 px-4 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setAutoOpen(true)} disabled={busy}><Plus className="mr-2 h-4 w-4"/>{t.autoRegister}</Button>
           </span>
+          <Button className="rounded-xl bg-blue-600 px-4 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50" onClick={() => setPhoneBindOpen(true)} disabled={busy || !selected.length} title={!selected.length ? t.chooseMailbox : ""}><KeyRound className="mr-2 h-4 w-4"/>{t === zh ? "自动接码" : "Auto SMS"}</Button>
           <label className="sr-btn"><Download className="h-4 w-4"/>{t.import}<input type="file" className="hidden" onChange={e => { void importFile(e.target.files?.[0]); e.target.value = ""; }}/></label>
           <button className="sr-btn" onClick={exportAccounts} disabled={!rows.length}><Upload className="h-4 w-4"/>{t.export}</button>
         </div>
@@ -1681,8 +1690,51 @@ function Workbench({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fail", 
       <ResizableDataTable label={t.email} tableKey="workbench" viewKey={viewKey} pinIdentity columns={DATA_TABLE_COLUMNS.workbench} headers={[<PageCheckbox checked={allChecked} disabled={!pagedRows.length} mixed={pagedRows.some(row=>selectedIds.has(row.id))} onChange={(e)=>selectCurrentPage(e.target.checked)}/>,t.email,t.rebindEmail,t.mailboxGroup,t.status,t.planType,t.trialEligibility,<SortTimeHeader label={t.statusChangedAt} order={timeSort} onToggle={()=>setTimeSort(nextSortOrder(timeSort))}/>,t.operation]}><tbody>{rows.length ? pagedRows.map((r) => <tr key={r.id}><td><input type="checkbox" aria-label={r.email} checked={selectedIds.has(r.id)} onChange={(e)=>selectRow(r,e.target.checked)}/></td><td title={r.email}>{r.email}</td><td title={r.rebind_email || "-"}>{r.rebind_email || "-"}</td><td title={r.group_name || t.defaultGroup}>{r.group_name || t.defaultGroup}</td><td><StatusBadge t={t} status={r.status || "未注册"} /></td><td><PlanTypeBadge value={r.account?.plan_type || r.plan_type} /></td><td><TrialEligibilityBadge t={t} row={r}/></td><td>{formatDateTime(r.status_changed_at)}</td><td><button className="sr-link inline-flex items-center gap-1" title={t.refreshStatus} disabled={busy} onClick={()=>refreshAccountStatus(r)}><RefreshCw className="h-4 w-4"/>{t.refresh}</button></td></tr>) : <tr><td colSpan={9}><div className="sr-empty"><div className="sr-empty-icon"><Inbox className="h-7 w-7"/></div><div className="mt-3 text-base font-medium text-slate-900 dark:text-white">{t.noData}</div><p className="mt-2 text-sm text-slate-400">{t.noDataDesc}</p></div></td></tr>}</tbody></ResizableDataTable>
       <PaginationBar t={t} total={total} page={safePageNo} pageSize={pageSize} setPage={setPageNo} setPageSize={setPageSize} />
     </Card>
+    {phoneBindOpen && <AutoPhoneBindModal t={t} busy={busy} selectedEmails={selectedRows.map(row=>row.email)} onClose={()=>setPhoneBindOpen(false)} onStart={options=>createRegisterTask(undefined, false, options)} notify={notify}/>}
     {autoOpen && <AutoRegisterModal t={t} busy={busy} selectedEmails={selectedRows.map((m)=>m.email)} selectedNeedPhone={selectedRows.some((m)=>m.has_openai_rt !== true)} concurrency={modalConcurrency} setConcurrency={setModalConcurrency} registerCount={modalRegisterCount} setRegisterCount={setModalRegisterCount} identity={identity} setIdentity={setIdentity} mode={mode} setMode={setMode} protocolChallengeStrategy={protocolChallengeStrategy} setProtocolChallengeStrategy={setProtocolChallengeStrategy} stage={stage} setStage={setStage} allTrafficProxyPool={allTrafficProxyPool} setAllTrafficProxyPool={setAllTrafficProxyPool} setupLoginSecret={setupLoginSecret} setSetupLoginSecret={setSetupLoginSecret} onClose={()=>setAutoOpen(false)} onStart={(allowSystemProxyFallback=false)=>createRegisterTask(undefined, allowSystemProxyFallback)} notify={notify} />}
   </div>;
+}
+
+function AutoPhoneBindModal({ t, busy, selectedEmails, onClose, onStart, notify }: { t: typeof zh; busy: boolean; selectedEmails: string[]; onClose: ()=>void; onStart: (options: PhoneBindOptions)=>void; notify: (type: "ok" | "fail", text: string)=>void }) {
+  const english = t === en;
+  const [options, setOptions] = useCachedState<PhoneBindOptions>("workbench.phoneBindOptions", { mode: "protocol", useProxyPool: false, concurrency: 1, importReverseProxy: false });
+  const [reverseReady, setReverseReady] = useState(false);
+  const [configLoading, setConfigLoading] = useState(true);
+  const [proxyReady, setProxyReady] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    Promise.all([apiFetch("/sunny/sub2api-config"), apiFetch("/sunny/proxy-config/register-readiness")]).then(([reverse, proxy]) => {
+      if (!alive) return;
+      const ready = reverse.enabled === true && !!String(reverse.base_url || "").trim() && !!String(reverse.admin_token || "").trim() && Array.isArray(reverse.group_ids) && reverse.group_ids.length > 0;
+      setReverseReady(ready);
+      setProxyReady(proxy.proxy_enabled === true && proxy.usable === true);
+      if (!ready) setOptions(old=>({...old, importReverseProxy: false}));
+    }).catch(error=>{ if (alive) notify("fail", error.message || String(error)); }).finally(()=>{ if (alive) setConfigLoading(false); });
+    return ()=>{ alive = false; };
+  }, []);
+  const modes = [
+    { value: "protocol" as const, title: english ? "Protocol Mode" : "协议模式", desc: english ? "Use the existing OAuth SMS protocol flow." : "使用现有 OAuth 接码协议流程完成手机号验证。" },
+    { value: "background" as const, title: english ? "Headless Browser" : "无头浏览器模式", desc: english ? "Complete OAuth login and SMS verification in a background browser." : "在后台浏览器中完成 OAuth 登录和手机号验证。" },
+    { value: "visible" as const, title: english ? "Visible Browser" : "可视浏览器模式", desc: english ? "Open a browser window for OAuth login and SMS verification." : "打开浏览器窗口完成 OAuth 登录和手机号验证。" },
+  ];
+  const canStart = !busy && !configLoading && selectedEmails.length > 0 && (!options.useProxyPool || proxyReady) && (!options.importReverseProxy || reverseReady);
+  return <div className="sr-modal-mask"><div className="sr-modal sr-register-modal" role="dialog" aria-modal="true" aria-labelledby="phone-bind-title">
+    <div className="sr-modal-head"><h3 id="phone-bind-title">{english ? "Auto SMS" : "自动接码"}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div>
+    <div className="sr-modal-body">
+      <p>{english ? "Run Codex OAuth login and phone verification for the selected registered accounts." : "对所选已注册账户直接发起 Codex OAuth 登录并完成手机号验证。"}</p>
+      <h4>{t.step2Title}</h4>
+      <div className="sr-choice-grid three">{modes.map(item=><Choice key={item.value} active={options.mode === item.value} title={item.title} desc={item.desc} onClick={()=>setOptions(old=>({...old, mode: item.value}))}/>)}</div>
+      <div className="mt-5 space-y-4 rounded-xl border border-[var(--border)] p-4">
+        <label className="flex items-center gap-2"><input type="checkbox" checked={options.useProxyPool} disabled={busy || configLoading} onChange={event=>setOptions(old=>({...old, useProxyPool: event.target.checked}))}/>{english ? "Use Register/Login proxy pool" : "使用代理池（登录/注册用途）"}</label>
+        {options.useProxyPool && !proxyReady && !configLoading && <p className="text-sm text-amber-600">{english ? "Enable an available Register/Login proxy in Proxy settings first." : "请先在代理配置中启用可用的登录/注册代理。"}</p>}
+        <label className="flex items-center gap-2">{t.concurrency}<input className="sr-concurrency-input" aria-label={t.concurrency} type="number" min={1} max={Math.max(1, selectedEmails.length)} disabled={busy} value={options.concurrency} onChange={event=>setOptions(old=>({...old, concurrency: Math.max(1, Math.min(selectedEmails.length, Math.trunc(Number(event.target.value) || 1)))}))}/></label>
+        <label className={cn("flex items-center gap-2", !reverseReady && "opacity-50")}><input type="checkbox" checked={options.importReverseProxy && reverseReady} disabled={busy || configLoading || !reverseReady} onChange={event=>setOptions(old=>({...old, importReverseProxy: event.target.checked}))}/>{t.importReverseProxy}</label>
+        <p className="text-sm text-[var(--text-secondary)]">{!reverseReady ? (english ? "Enable and configure the reverse proxy platform in Reverse Proxy settings to allow import." : "在反代配置中启用并完成反代平台配置后，才可勾选导入。") : options.importReverseProxy ? (english ? "After phone verification, obtain authorization and import the account into the reverse proxy platform." : "接码完成后继续获取授权，并将账户导入反代平台。") : (english ? "Finish after phone verification and save the Phone Bound status." : "手机验证完成后保存为已接码，结束该账户的任务。")}</p>
+      </div>
+      <div className="sr-summary mt-5"><div className="flex items-center gap-2"><b>{english ? "Selected accounts" : "已选账户"}</b><span>{selectedEmails.length}</span></div><div className="sr-register-account-list">{selectedEmails.map(email=><div key={email}>{email}</div>)}</div></div>
+      <div className="sr-register-actions"><Button className="h-12 flex-1 rounded-xl bg-blue-600 text-white hover:bg-blue-700" disabled={!canStart} onClick={()=>onStart(options)}>{configLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin"/>}{english ? "Start Auto SMS" : "开始自动接码"}</Button><button className="sr-register-cancel" onClick={onClose}>{t.cancel}</button></div>
+    </div>
+  </div></div>;
 }
 
 function AutoRegisterModal({ t, busy, selectedEmails, selectedNeedPhone, concurrency, setConcurrency, registerCount, setRegisterCount, identity, setIdentity, mode, setMode, protocolChallengeStrategy, setProtocolChallengeStrategy, stage, setStage, allTrafficProxyPool, setAllTrafficProxyPool, setupLoginSecret, setSetupLoginSecret, onClose, onStart, notify }: { t: typeof zh; busy: boolean; selectedEmails: string[]; selectedNeedPhone: boolean; concurrency: number; setConcurrency: (v:number)=>void; registerCount: number; setRegisterCount: (v:number)=>void; identity: "system"|"domain"|"remail"|"google"|"microsoft"; setIdentity: (v:"system"|"domain"|"remail"|"google"|"microsoft")=>void; mode: "protocol"|"background"|"visible"; setMode:(v:"protocol"|"background"|"visible")=>void; protocolChallengeStrategy: ProtocolChallengeStrategy; setProtocolChallengeStrategy:(v:ProtocolChallengeStrategy)=>void; stage: RegisterStage; setStage:(v:RegisterStage)=>void; allTrafficProxyPool: boolean; setAllTrafficProxyPool: (v:boolean)=>void; setupLoginSecret: boolean; setSetupLoginSecret: (v:boolean)=>void; onClose:()=>void; onStart:(allowSystemProxyFallback?:boolean)=>void; notify:(type:"ok"|"fail", text:string)=>void }) {

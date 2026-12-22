@@ -23,7 +23,7 @@ from .domain_mail_cleanup import cleanup_failed_mailbox
 from .herosms import HeroSMSClient
 from .luban_sms import LubanSMSClient
 from .mailbox import MailboxAccessError, account_from_row, parse_account_line
-from .openai_auth import TaskCancelledError, login_or_register, refresh_openai_access_token
+from .openai_auth import OpenAIEmailRegisterFlow, TaskCancelledError, login_or_register, refresh_openai_access_token
 from .phone_pool import read_sms_candidates, wait_sms_code
 from .protocol_auth import ProtocolChallengeRequired, ProtocolRegistrationError, login_or_register_protocol
 from .login_secret import setup_login_secret, setup_login_secret_protocol
@@ -1565,7 +1565,8 @@ def _run_one_impl(
         db.event(message, "warning", detail={"email": email, "scope": "selected", "account_deactivated": True, "skipped": True})
         return False, message
     stage = _stage(payload)
-    setup_login_secret_enabled = payload.get("setup_login_secret") is True
+    setup_login_secret_enabled = payload.get("setup_login_secret") is True and task_type != "sunny_phone_bind"
+    phone_binding_task = task_type == "sunny_phone_bind"
     explicit_rt_acquire = task_type == "sunny_acquire_rt"
     _emit_registration_progress(db, str(email), stage, "initializing", setup_login_secret=setup_login_secret_enabled)
     try:
@@ -1618,7 +1619,7 @@ def _run_one_impl(
             detail={"email": email, "scope": "selected", "mailbox_proxy": redact_proxy_url(mailbox_proxy_url), "renewal_mailbox_proxy_fallback": True},
         )
     mailbox_id = max(0, int(mailbox.get("id") or 0))
-    is_registered_mailbox = bool(account.openai_rt) or str(mailbox.get("status") or "") in {"registered", "已注册", "phone_bound", "已接码", "已反代", "reverse_proxied", "登录刷新"}
+    is_registered_mailbox = phone_binding_task or bool(account.openai_rt) or str(mailbox.get("status") or "") in {"registered", "已注册", "phone_bound", "已接码", "已反代", "reverse_proxied", "登录刷新"}
     traffic_meter = ProxyTrafficMeter(
         proxy_url=str(proxies.get("register") or ""),
         tracked_proxy=str(proxies.get("mode") or "") == "proxy_pool",
@@ -1833,7 +1834,7 @@ def _run_one_impl(
             f"[{email}] [接码] 接码资源检查：自建号池可用 {db.usable_phone_count()} 个，LubanSMS={'启用' if _provider_is_available(db, 'luban') else '不可用'}，SMSBower={'启用' if _provider_is_available(db, 'smsbower') else '不可用'}，SMSPool={'启用' if _provider_is_available(db, 'smspool') else '不可用'}，Tiger SMS={'启用' if _provider_is_available(db, 'tigersms') else '不可用'}，HeroSMS={'启用' if _provider_is_available(db, 'herosms') else '不可用'}",
             detail={"email": email, "scope": "selected", "sms_provider": "resource_check", "phone_config": {"pool_enabled": sms_cfg.get("pool_enabled"), "luban_enabled": sms_cfg.get("luban_enabled"), "smsbower_enabled": sms_cfg.get("smsbower_enabled"), "smspool_enabled": sms_cfg.get("smspool_enabled"), "herosms_enabled": sms_cfg.get("herosms_enabled"), "tigersms_enabled": sms_cfg.get("tigersms_enabled")}},
         )
-        if account.openai_rt:
+        if account.openai_rt and not phone_binding_task:
             require_refresh_token = True
             db.event(f"[{email}] [接码] 邮箱记录已有 OpenAI RT，将直接刷新 Session", detail={"email": email, "scope": "selected"})
         else:
@@ -1841,7 +1842,7 @@ def _run_one_impl(
         if phone_provider:
             require_refresh_token = True
             db.event(f"[{email}] [接码] 已启用组合接码策略：外部供应商随机尝试，自建手机号池作为兜底", detail={"email": email, "scope": "selected", "sms_provider": "combined"})
-        elif explicit_rt_acquire:
+        elif explicit_rt_acquire or phone_binding_task:
             require_refresh_token = True
             db.event(
                 f"[{email}] [Session] 账户没有已保存 RT，将通过已有账户登录态发起 Codex OAuth 授权；若上游要求手机号验证，则联动当前接码配置",
@@ -1883,7 +1884,27 @@ def _run_one_impl(
 
     try:
         db.ensure_not_cancelled()
-        if execution_mode == "protocol":
+        if phone_binding_task:
+            stored = db.fetch_session_by_email(identity_email) or {}
+            existing_session = dict(stored)
+            for key in ("session_json", "storage_state_json"):
+                if isinstance(existing_session.get(key), str):
+                    try:
+                        existing_session[key] = json.loads(existing_session[key])
+                    except (ValueError, TypeError):
+                        existing_session.pop(key, None)
+            flow = OpenAIEmailRegisterFlow(
+                account, proxies["register"], execution_mode != "visible",
+                lambda m: db.event(m, detail={"email": email, "scope": "selected"}),
+                phone_provider=phone_provider, existing_account=True,
+                should_cancel=db.cancel_requested, execution_mode=execution_mode,
+                on_progress=save_progress, mailbox_proxy_url=mailbox_proxy_url,
+                existing_session=existing_session, traffic_meter=traffic_meter,
+                traffic_config=payload.get("browser_traffic_optimization"),
+            )
+            db.event(f"[{email}] [接码] 直接从 Codex OAuth 授权开始已有账户接码", detail={"email": email, "scope": "selected"})
+            session = flow.run_phone_binding(import_reverse_proxy=stage == IMPORT_REVERSE_PROXY)
+        elif execution_mode == "protocol":
             try:
                 session = login_or_register_protocol(
                     account,
@@ -2054,7 +2075,8 @@ def _run_one_impl(
                 post_registration_callback=setup_login_secret_in_browser if setup_login_secret_enabled else None,
             )
         db.ensure_not_cancelled()
-        _persist_authenticated_login(db, identity_email, mailbox_id, session, account.raw)
+        if not phone_binding_task or session.get("access_token"):
+            _persist_authenticated_login(db, identity_email, mailbox_id, session, account.raw)
         persisted_access_token = str(session.get("access_token") or "").strip()
         persisted_refresh_token = str(session.get("refresh_token") or session.get("openai_rt") or "").strip()
         persisted_id_token = str(session.get("id_token") or "").strip()
@@ -2224,7 +2246,7 @@ def _run_one_impl(
             status=_account_status_for_mailbox(mailbox_status),
             account_type=session.get("plan_type") or account.account_type,
             openai_rt=rt_value,
-            access_token=session.get("access_token", ""),
+            **({"access_token": session.get("access_token", "")} if not phone_binding_task or session.get("access_token") else {}),
             last_error="",
             metadata_json=json.dumps({"task_id": db.task_id, "source": "sunny_register", "stage": stage, "checkpoint": "flow_completed", "completed_status": mailbox_status, "phone_skipped_reason": phone_skipped_reason}, ensure_ascii=False),
         )
@@ -2261,7 +2283,7 @@ def _run_one_impl(
             "has_session": bool(session.get("access_token")),
             "phone_bound": phone_bound,
             "completed_status": mailbox_status,
-            "stage_complete": stage == REGISTER_ONLY or (stage == CODEX_PHONE_BIND and has_rt),
+            "stage_complete": stage == REGISTER_ONLY or (stage == CODEX_PHONE_BIND and (phone_bound if phone_binding_task else has_rt)),
             "phone_skipped_reason": phone_skipped_reason,
         }
         base_stage_complete = bool(result["stage_complete"])
@@ -2385,6 +2407,8 @@ def _run_one_impl(
             setup_login_secret=setup_login_secret_enabled,
         )
         result["proxy_traffic"] = finalize_traffic(True)
+        if phone_binding_task and not result.get("stage_complete"):
+            return False, f"[{email}] {result.get('stage_error') or '自动接码阶段未完成'}"
         return True, result
     except Exception as exc:
         if _is_cancel_exception(exc):
@@ -2403,6 +2427,8 @@ def _run_one_impl(
         traffic_snapshot = finalize_traffic(False)
         traffic = getattr(exc, "traffic", None)
         failure = classify_auth_failure(exc)
+        if phone_binding_task:
+            original_completed_status = _highest_mailbox_progress(original_completed_status, db.mailbox_status(mailbox_id))
         if isinstance(exc, MailboxAccessError) and exc.terminal or failure.category == "mailbox_credential_invalid":
             marker = getattr(db, "mark_mailbox_credential_invalid", None)
             if callable(marker):
@@ -3771,10 +3797,24 @@ def run_sunny_task(task_id: str) -> None:
             db.event(f"邮箱换绑任务总结：成功 {ok}，跳过 {skipped}，失败 {len(errors)}", "info" if not errors else "error", detail={"scope": "global", **result})
             return
 
-        is_remail_task = str(payload.get("identity") or "").strip().lower() == "remail"
+        is_remail_task = task_type != "sunny_phone_bind" and str(payload.get("identity") or "").strip().lower() == "remail"
         requested_total = max(1, int(payload.get("count") or 1))
         existing_remail_ids = _ids(payload.get("mailbox_ids")) if is_remail_task else []
-        mailboxes = db.fetch_mailboxes(existing_remail_ids) if existing_remail_ids else ([] if is_remail_task else _choose_mailboxes(db, payload))
+        if task_type == "sunny_phone_bind":
+            mailbox_ids = _ids(payload.get("mailbox_ids"))
+            if not mailbox_ids:
+                raise RuntimeError("自动接码必须明确选择已有账户")
+            mailboxes = db.fetch_mailboxes(mailbox_ids)
+            if len(mailboxes) != len(set(mailbox_ids)):
+                raise RuntimeError("所选自动接码账户已不存在")
+            if any(str(m.get("status") or "") not in {"已注册", "registered", "已接码", "phone_bound", "已反代", "reverse_proxied", "需二验", "登录刷新"} for m in mailboxes):
+                raise RuntimeError("自动接码仅支持已注册账户")
+            payload["registration_stage"] = IMPORT_REVERSE_PROXY if payload.get("import_reverse_proxy") is True else CODEX_PHONE_BIND
+            payload["setup_login_secret"] = False
+            if payload.get("import_reverse_proxy") is True:
+                _sub2api_config(db)
+        else:
+            mailboxes = db.fetch_mailboxes(existing_remail_ids) if existing_remail_ids else ([] if is_remail_task else _choose_mailboxes(db, payload))
         if not is_remail_task and not mailboxes:
             raise RuntimeError("邮箱配置不可用：请先导入并启用 Outlook 邮箱池")
         total = requested_total if is_remail_task else len(mailboxes)

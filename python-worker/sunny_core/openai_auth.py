@@ -766,6 +766,48 @@ class OpenAIEmailRegisterFlow:
             if self.otp_reader:
                 self.otp_reader.close()
 
+    def run_phone_binding(self, *, import_reverse_proxy: bool = False) -> dict[str, Any]:
+        """Start at Codex OAuth for an existing account and stop at the requested stage."""
+        self.existing_account = True
+        self.auth_action = "login"
+        try:
+            self._check_cancelled()
+            with open_registration_browser(
+                headless=self.headless,
+                proxy_url=self.proxy_url,
+                fingerprint=self.fingerprint,
+                log=self.log,
+                storage_state=self._existing_storage_state(),
+            ) as browser_session:
+                context = browser_session.context
+                self.browser_backend = browser_session.backend
+                self.traffic_optimizer.attach(context)
+                context.set_extra_http_headers({"Accept-Language": self.fingerprint.accept_language})
+                page = context.new_page()
+                self._emit_progress("protocol_started" if self.execution_mode == "protocol" else "browser_started")
+                record = self._authorize_rt_from_browser(
+                    context, page, login_existing=True, phone_binding_only=not import_reverse_proxy,
+                )
+                result = dict(self.existing_session)
+                if import_reverse_proxy:
+                    result.update({
+                        "access_token": record.get("access_token") or "",
+                        "refresh_token": record.get("refresh_token") or "",
+                        "openai_rt": record.get("refresh_token") or "",
+                        "id_token": record.get("id_token") or "",
+                        "expires_at": record.get("expires_at") or 0,
+                        "token_record": record,
+                        "session_json": record,
+                    })
+                result.update({"phone_bound": True, "auth_action": "login", "execution_mode": self.execution_mode})
+                result["storage_state_json"] = context.storage_state()
+                self._emit_progress("phone_bound", result)
+                return result
+        finally:
+            self.traffic_optimizer.detach()
+            if self.otp_reader:
+                self.otp_reader.close()
+
     def _log_runtime_fingerprint(self, page) -> None:
         try:
             snapshot = page.evaluate(
@@ -946,7 +988,7 @@ class OpenAIEmailRegisterFlow:
                     break
         return csrf_value, device_id
 
-    def _drive_register_or_login(self, page, otp_min_timestamp: float) -> None:
+    def _drive_register_or_login(self, page, otp_min_timestamp: float, *, oauth_login: bool = False) -> None:
         deadline = time.time() + (
             LOGIN_SECRET_FLOW_TIMEOUT_SECONDS if self._uses_login_secret() else 600
         )
@@ -1013,7 +1055,19 @@ class OpenAIEmailRegisterFlow:
                 totp_submitted = True
                 totp_submitted_at = time.time()
                 continue
-            if self._has_chatgpt_session(page):
+            if oauth_login:
+                auth_path = urlparse(str(page.url or "")).path.lower()
+                if "/create-account" in auth_path or "about-you" in auth_path:
+                    raise RuntimeError("自动接码仅支持已有账户，OAuth 返回了账户注册页面")
+                if (
+                    str(page.url or "").startswith(DEFAULT_REDIRECT_URI)
+                    or "add-phone" in auth_path or "phone-verification" in auth_path
+                    or "/consent" in auth_path or self._has_phone_form(page)
+                    or self._has_workspace_selection(page)
+                ):
+                    self._emit_progress("auth_completed")
+                    return
+            elif self._has_chatgpt_session(page):
                 if require_totp_after_email and not totp_submitted:
                     self._sleep_checked(1)
                     continue
@@ -3336,7 +3390,7 @@ class OpenAIEmailRegisterFlow:
                 break
         raise RuntimeError(f"Code 换 Token 失败: {last_error}")
 
-    def _authorize_rt_from_browser(self, context, page) -> dict[str, Any]:
+    def _authorize_rt_from_browser(self, context, page, *, login_existing: bool = False, phone_binding_only: bool = False) -> dict[str, Any]:
         oauth_url, code_verifier, expected_state = self._prepare_browser_oauth_url()
         self._codex_consent_submit_count = 0
         self._codex_consent_last_submit_at = 0.0
@@ -3387,6 +3441,7 @@ class OpenAIEmailRegisterFlow:
         page.on("response", capture_callback_response)
         page.route(callback_pattern, fulfill_callback)
         self.log("[Session] 在当前登录态发起 OAuth 授权获取 Refresh Token")
+        login_attempted = False
         try:
             _goto_auth_page(page, oauth_url, self.log, timeout=90000)
             started = time.time()
@@ -3397,6 +3452,8 @@ class OpenAIEmailRegisterFlow:
                 if callback_url or remember_callback_url(current_url):
                     callback_url = captured_callback["url"]
                     data = self._extract_oauth_callback_from_url(callback_url, expected_state)
+                    if phone_binding_only:
+                        return {"phone_bound": True}
                     self.log("[Session] 已捕获 OAuth callback，正在交换 Refresh Token")
                     return self._exchange_browser_code_for_token(context, data["code"], code_verifier)
                 if "add-phone" in current_url or "phone-verification" in current_url or self._has_phone_form(page):
@@ -3409,6 +3466,8 @@ class OpenAIEmailRegisterFlow:
                         continue
                     self.log("[Session] OAuth 授权要求手机号验证，开始联动接码配置")
                     if self._handle_phone_if_possible(page):
+                        if phone_binding_only and self.phone_verification_completed:
+                            return {"phone_bound": True}
                         self._sleep_checked(2)
                         continue
                     raise RuntimeError("OAuth phone verification required, but no usable SMS provider is configured")
@@ -3422,6 +3481,9 @@ class OpenAIEmailRegisterFlow:
                     continue
                 consent_path = urlparse(current_url).path.rstrip("/").lower()
                 if consent_path == "/sign-in-with-chatgpt/codex/consent":
+                    if phone_binding_only:
+                        return {"phone_bound": True}
+
                     selected = self._select_codex_consent_workspace_if_visible(page)
                     if selected:
                         self.log("[Session] 已选择 Codex 授权 workspace（默认）")
@@ -3452,6 +3514,11 @@ class OpenAIEmailRegisterFlow:
                     or self._has_visible_password(page)
                     or bool(self._visible_inputs(page, ['input[type="email"]', 'input[name="email"]', 'input[name="username"]']))
                 )
+                if needs_login and login_existing and not login_attempted:
+                    login_attempted = True
+                    self._drive_register_or_login(page, time.time() - 10, oauth_login=True)
+                    started = time.time()
+                    continue
                 if needs_login:
                     raise SessionReauthenticationRequired("OAuth requires a fresh account login")
                 if self._click_codex_consent_if_visible(page):

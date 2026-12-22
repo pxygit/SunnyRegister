@@ -1005,6 +1005,8 @@ func auditTaskClassification(taskType string, scheduled bool) (logType, category
 		category, action, entityType, displayName = "account", "subscription_check", "account_subscription", "订阅检测"
 	case "sunny_refresh_session":
 		category, action, entityType, displayName = "account", "refresh_access_token", "account_token", "AT 续期"
+	case "sunny_phone_bind":
+		category, action, entityType, displayName = "account", "phone_bind", "account", "自动接码"
 	case "sunny_acquire_rt":
 		category, action, entityType, displayName = "account", "acquire_refresh_token", "account_token", "获取 RT"
 	case "sunny_register", "sunny_login", "register":

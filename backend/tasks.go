@@ -912,6 +912,7 @@ func pythonWorkerTypes() map[string]bool {
 	}
 	// SunnyRegister 的核心注册/登录/换绑任务必须始终允许派发给本项目 Python Worker。
 	// 这样即使用户系统环境变量里残留了旧的 PYTHON_TASK_TYPES，也不会把注册机流程误判为不支持。
+	out["sunny_phone_bind"] = true
 	out["sunny_register"] = true
 	out["sunny_login"] = true
 	out["sunny_refresh_session"] = true
