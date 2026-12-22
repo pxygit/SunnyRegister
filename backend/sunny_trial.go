@@ -49,16 +49,48 @@ type sunnyTrialResult struct {
 	Email, TrialError, SkipReason, Error string
 	InvalidToken, Retried                bool
 	Offers                               trialOffers
+	Checks                               []trialCheckRecord
 	TrafficBytes                         int64
 }
 
 type sunnyTrialProbeResult struct {
-	Eligibility  string
-	TrialState   string
-	TrialMessage string
-	TrialError   string
-	InvalidToken bool
-	TrafficBytes int64
+	Eligibility  string `json:"eligibility"`
+	TrialState   string `json:"state,omitempty"`
+	TrialMessage string `json:"-"`
+	TrialError   string `json:"error,omitempty"`
+	InvalidToken bool   `json:"invalid_token,omitempty"`
+	TrafficBytes int64  `json:"-"`
+	HTTP         int    `json:"http,omitempty"`
+	Reason       string `json:"ineligibility_reason,omitempty"`
+	Redeemed     bool   `json:"redeemed,omitempty"`
+	RedeemedAt   string `json:"redeemed_at,omitempty"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+}
+
+// Both the worker and the native client supply the same coupon evidence.
+// Transport errors and unknown states are not negative eligibility decisions.
+func (p *sunnyTrialProbeResult) classify() {
+	p.Eligibility = sunnyTrialUnknown
+	p.TrialState = strings.ToLower(strings.TrimSpace(p.TrialState))
+	p.InvalidToken = p.HTTP == http.StatusUnauthorized
+	if p.HTTP != http.StatusOK || p.TrialError != "" {
+		p.TrialError = fallback(p.TrialError, fmt.Sprintf("试用接口返回 HTTP %d", p.HTTP))
+		return
+	}
+	switch {
+	case p.Redeemed || p.TrialState == "redeemed" || p.TrialState == "already_redeemed":
+		p.Redeemed = true
+		p.Eligibility = sunnyTrialIneligible
+		p.TrialMessage = "该优惠已兑换"
+	case p.TrialState == "not_eligible" || p.TrialState == sunnyTrialIneligible || p.TrialState == "expired":
+		p.Eligibility = sunnyTrialIneligible
+		p.TrialMessage = fallback(p.Reason, "该账户没有此优惠资格")
+	case p.TrialState == sunnyTrialEligible:
+		p.Eligibility = sunnyTrialEligible
+		p.TrialMessage = "该账户有此优惠资格"
+	default:
+		p.TrialError = fmt.Sprintf("试用接口返回未确认状态 %q", fallback(p.TrialState, "empty"))
+	}
 }
 
 func normalizeSunnyTrialEligibility(value string) string {
@@ -199,7 +231,8 @@ func trialPersonalID(ctx context.Context, client *http.Client, token string) (st
 	return "", false, fmt.Errorf("未找到个人账户，无法确认 Team 资格")
 }
 
-func probeSunnyTrial(ctx context.Context, client *http.Client, accessToken string) (string, string, string, bool, error) {
+func probeSunnyTrial(ctx context.Context, client *http.Client, accessToken string) sunnyTrialProbeResult {
+	result := sunnyTrialProbeResult{Eligibility: sunnyTrialUnknown}
 	method := http.MethodGet
 	var body io.Reader
 	if strings.HasPrefix(strings.TrimSpace(sunnyTrialCheckEndpoint), "http://127.0.0.1:") || strings.HasPrefix(strings.TrimSpace(sunnyTrialCheckEndpoint), "http://localhost:") {
@@ -209,7 +242,8 @@ func probeSunnyTrial(ctx context.Context, client *http.Client, accessToken strin
 	}
 	req, err := http.NewRequestWithContext(ctx, method, sunnyTrialCheckEndpoint, body)
 	if err != nil {
-		return sunnyTrialUnknown, "", "", false, err
+		result.TrialError = err.Error()
+		return result
 	}
 	sunnyCommerceHeaders(req, accessToken)
 	offer := sunnyTrialOffer(ctx)
@@ -220,7 +254,9 @@ func probeSunnyTrial(ctx context.Context, client *http.Client, accessToken strin
 	if offer == sunnyFreeTeam {
 		id, invalid, err := trialPersonalID(ctx, client, accessToken)
 		if err != nil {
-			return sunnyTrialUnknown, "", "", invalid, err
+			result.InvalidToken = invalid
+			result.TrialError = err.Error()
+			return result
 		}
 		req.Header.Set("ChatGPT-Account-ID", id)
 	}
@@ -229,39 +265,32 @@ func probeSunnyTrial(ctx context.Context, client *http.Client, accessToken strin
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return sunnyTrialUnknown, "", "", false, fmt.Errorf("连接 ChatGPT 试用接口失败: %w", err)
+		result.TrialError = fmt.Sprintf("连接 ChatGPT 试用接口失败: %v", err)
+		return result
 	}
 	defer resp.Body.Close()
-	payload, raw, err := readSunnyCommerceResponse(resp)
+	result.HTTP = resp.StatusCode
+	payload, _, err := readSunnyCommerceResponse(resp)
 	if err != nil {
-		return sunnyTrialUnknown, "", "", false, fmt.Errorf("读取 ChatGPT 试用接口失败: %w", err)
-	}
-	message := sunnyCommerceErrorMessage(payload, raw)
-	if resp.StatusCode == http.StatusUnauthorized {
-		return sunnyTrialUnknown, "", message, true, fmt.Errorf("%s", fallback(message, "Access Token 无效或已过期"))
-	}
-	if resp.StatusCode != http.StatusOK {
-		return sunnyTrialUnknown, "", message, false, fmt.Errorf("ChatGPT 试用接口返回 HTTP %d: %s", resp.StatusCode, fallback(message, "无法确认试用资格"))
-	}
-	if actual := text(payload["coupon"]); actual != offer && (actual != "" || offer == sunnyFreeTeam) {
-		return sunnyTrialUnknown, "", "", false, fmt.Errorf("返回的优惠条目不匹配")
-	}
-	state := strings.ToLower(firstText(text(payload["state"]), text(payload["status"])))
-	if eligible, ok := payload["eligible"].(bool); ok {
-		if eligible {
-			state = "eligible"
-		} else {
-			state = "ineligible"
+		result.TrialError = err.Error()
+	} else if actual := text(payload["coupon"]); result.HTTP == http.StatusOK && actual != offer && (actual != "" || offer == sunnyFreeTeam) {
+		result.TrialError = "返回的优惠条目不匹配"
+	} else if result.HTTP == http.StatusOK {
+		result.TrialState = firstText(payload["state"], payload["status"])
+		if eligible, ok := payload["eligible"].(bool); ok && result.TrialState == "" {
+			result.TrialState = sunnyTrialIneligible
+			if eligible {
+				result.TrialState = sunnyTrialEligible
+			}
 		}
+		redemption, _ := payload["redemption"].(map[string]any)
+		result.Redeemed, _ = redemption["redeemed"].(bool)
+		result.RedeemedAt = firstText(redemption["user_redeemed_at"], redemption["redeemed_at"], redemption["workspace_redeemed_at"])
+		result.ExpiresAt = text(redemption["expires_at"])
+		result.Reason = text(payload["ineligibility_reason"])
 	}
-	switch state {
-	case "eligible":
-		return sunnyTrialEligible, state, fallback(message, "该账户有此优惠资格"), false, nil
-	case "not_eligible", "ineligible":
-		return sunnyTrialIneligible, state, fallback(message, "该账户没有此优惠资格"), false, nil
-	default:
-		return sunnyTrialUnknown, state, message, false, fmt.Errorf("ChatGPT 试用接口返回未确认状态 %q", fallback(state, "empty"))
-	}
+	result.classify()
+	return result
 }
 
 func sunnyFindStringByKeys(value any, keys map[string]bool) string {
@@ -410,9 +439,7 @@ func probeSunnyTrialViaWorker(ctx context.Context, accessToken, proxyURL string)
 	var payload struct {
 		Trial struct {
 			Offer string `json:"offer"`
-			State string `json:"state"`
-			HTTP  int    `json:"http"`
-			Error string `json:"error"`
+			sunnyTrialProbeResult
 		} `json:"trial"`
 		Traffic struct {
 			TotalBytes int64 `json:"total_bytes"`
@@ -425,21 +452,8 @@ func probeSunnyTrialViaWorker(ctx context.Context, accessToken, proxyURL string)
 	if payload.Trial.Offer != offer && !(payload.Trial.Offer == "" && offer == sunnyFreePlus) {
 		return result, false
 	}
-	result.TrialState = strings.ToLower(strings.TrimSpace(payload.Trial.State))
-	if payload.Trial.HTTP != http.StatusOK || payload.Trial.Error != "" {
-		result.TrialState = ""
-	}
-	switch result.TrialState {
-	case sunnyTrialEligible:
-		result.Eligibility = sunnyTrialEligible
-		result.TrialMessage = "该账户有此优惠资格"
-	case "not_eligible", sunnyTrialIneligible:
-		result.Eligibility = sunnyTrialIneligible
-		result.TrialMessage = "该账户没有此优惠资格"
-	default:
-		result.TrialError = fallback(strings.TrimSpace(payload.Trial.Error), fmt.Sprintf("ChatGPT 试用接口返回 HTTP %d，未提供有效状态", payload.Trial.HTTP))
-	}
-	result.InvalidToken = payload.Trial.HTTP == http.StatusUnauthorized
+	result = payload.Trial.sunnyTrialProbeResult
+	result.classify()
 	result.TrafficBytes = payload.Traffic.TotalBytes
 	return result, true
 }
@@ -457,18 +471,16 @@ func checkSunnyTrialOnly(ctx context.Context, accessToken string) sunnyTrialProb
 		return workerResult
 	}
 	client := sunnyCommerceHTTPClientWithMeter(sunnyTrafficMeterFromContext(ctx), proxyURL)
-	eligibility, state, message, invalid, err := probeSunnyTrial(ctx, client, token)
-	result.Eligibility, result.TrialState, result.TrialMessage, result.InvalidToken = eligibility, state, message, invalid
-	if err != nil {
-		result.TrialError = err.Error()
-	}
-	return result
+	return probeSunnyTrial(ctx, client, token)
 }
 
 func checkSunnyTrialEligibility(ctx context.Context, accessToken string, proxyURLs ...string) (bool, string, bool, error) {
 	client := sunnyCommerceHTTPClientWithMeter(sunnyTrafficMeterFromContext(ctx), proxyURLs...)
-	eligibility, _, message, invalid, err := probeSunnyTrial(ctx, client, accessToken)
-	return eligibility == sunnyTrialEligible, message, invalid, err
+	result := probeSunnyTrial(ctx, client, accessToken)
+	if result.TrialError != "" {
+		return false, result.TrialMessage, result.InvalidToken, fmt.Errorf("%s", result.TrialError)
+	}
+	return result.Eligibility == sunnyTrialEligible, result.TrialMessage, result.InvalidToken, nil
 }
 
 func (s *Server) sunnyTrialConcurrency() int {
@@ -477,7 +489,7 @@ func (s *Server) sunnyTrialConcurrency() int {
 
 func checkSunnyTrialWithRetry(ctx context.Context, accessToken string) (sunnyTrialProbeResult, bool) {
 	initial := sunnyCheckTrialOnly(ctx, accessToken)
-	if initial.InvalidToken || normalizeSunnyTrialEligibility(initial.Eligibility) != sunnyTrialUnknown {
+	if ctx.Err() != nil || initial.InvalidToken || normalizeSunnyTrialEligibility(initial.Eligibility) != sunnyTrialUnknown {
 		return initial, false
 	}
 	retried := sunnyCheckTrialOnly(ctx, accessToken)
@@ -800,7 +812,7 @@ func (s *Server) executeSunnyTrialTask(task *Task, payload map[string]any) {
 			candidates[index].SkipReason = "已有试用资格检测任务正在执行，已跳过"
 		}
 	}
-	result := map[string]any{"requested": len(candidates), "eligible": 0, "ineligible": 0, "retried": 0, "skipped": 0, "failed": 0, "items": []any{}}
+	result := map[string]any{"requested": len(candidates), "eligible": 0, "ineligible": 0, "partial": 0, "unconfirmed": 0, "success": 0, "retried": 0, "skipped": 0, "failed": 0, "items": []any{}}
 	invalidAccounts := []uint{}
 	invalidSessions := []uint{}
 	seenAccounts := map[uint]bool{}
@@ -832,30 +844,45 @@ func (s *Server) executeSunnyTrialTask(task *Task, payload map[string]any) {
 			item["status"], item["message"] = "skipped", outcome.SkipReason
 		default:
 			checkError := firstText(outcome.Error, outcome.TrialError)
-			history, eligibility, updateErr := s.persistSunnyTrialSidecars(candidateBySession[outcome.SessionID], outcome.Offers, checksFreePlus, checkError, now)
-			item["trial_state"] = outcome.Offers.state("")
-			item["trial_offer_results"] = outcome.Offers
+			updateFreePlus := checksFreePlus && (trialState(outcome.Offers[sunnyFreePlus]) != sunnyTrialUnknown || outcome.InvalidToken)
+			history, historicalState, updateErr := s.persistSunnyTrialSidecars(candidateBySession[outcome.SessionID], outcome.Offers, updateFreePlus, checkError, now)
+			// Count only this run. A hit remains conclusive even with failed siblings.
+			status := outcome.verdict()
+			state := sunnyTrialUnknown
+			if status == sunnyTrialEligible || status == sunnyTrialIneligible {
+				state = status
+			}
+			item["trial_state"], item["trial_eligibility"] = state, state
+			item["trial_offer_results"], item["trial_checks"] = outcome.Offers, outcome.Checks
 			if checkError != "" {
 				item["trial_error"] = checkError
 			}
-			if updateErr == nil {
-				item["trial_country_results"] = history[sunnyFreePlus]
-				item["trial_eligibility"] = eligibility
-			}
-			if updateErr != nil || checkError != "" || eligibility == sunnyTrialUnknown {
-				result["failed"] = result["failed"].(int) + 1
-				item["status"], item["error"] = "failed", fallback(checkError, "无法确认试用资格")
-				if updateErr != nil {
-					item["error"] = updateErr.Error()
-				}
+			if updateErr != nil {
+				status = "failed"
+				item["error"] = updateErr.Error()
 			} else {
-				result[eligibility] = result[eligibility].(int) + 1
-				item["status"] = eligibility
+				item["trial_country_results"] = history[sunnyFreePlus]
+				item["history_eligibility"] = historicalState
+				if status == "failed" {
+					item["error"] = fallback(checkError, "无法确认试用资格")
+				}
 			}
-			if item["status"] == "failed" {
+			item["status"] = status
+			result[status] = result[status].(int) + 1
+			if status == "failed" {
 				s.appendAccountTaskEvent(task.ID, outcome.Email, "trial", "trial.check_failed", fmt.Sprintf("账户 %s 试用资格检测失败：%s", outcome.Email, item["error"]), "warning", map[string]any{"error": item["error"]})
 			} else {
-				s.appendAccountTaskEvent(task.ID, outcome.Email, "trial", "trial.checked", fmt.Sprintf("账户 %s 试用资格检测完成：%s", outcome.Email, eligibility), "info", map[string]any{"trial_eligibility": eligibility})
+				result["success"] = result["success"].(int) + 1
+				level := "info"
+				if checkError != "" {
+					level = "warning"
+				}
+				s.appendAccountTaskEvent(task.ID, outcome.Email, "trial", "trial.checked", fmt.Sprintf("账户 %s 试用检测：%s", outcome.Email, trialCheckSummary(outcome.Checks)), level, map[string]any{"trial_eligibility": state, "status": status})
+			}
+			for _, check := range outcome.Checks {
+				if check.Eligibility == sunnyTrialUnknown {
+					result["unconfirmed"] = result["unconfirmed"].(int) + 1
+				}
 			}
 			if outcome.InvalidToken {
 				errorMessage := fallback(outcome.TrialError, "Access Token 无效或已过期")
@@ -869,7 +896,7 @@ func (s *Server) executeSunnyTrialTask(task *Task, payload map[string]any) {
 		}
 		items = append(items, item)
 		task.ProgressCurrent++
-		s.persistTaskProgress(task, intValue(result["eligible"], 0)+intValue(result["ineligible"], 0), intValue(result["failed"], 0), now)
+		s.persistTaskProgress(task, intValue(result["success"], 0), intValue(result["failed"], 0), now)
 	}
 	result["items"] = items
 	if s.finishCancelledTask(task, result, "用户已停止试用资格检测任务") {
@@ -941,12 +968,18 @@ func (s *Server) failSunnyTrialTask(task *Task, message string) {
 
 func (s *Server) completeSunnyTrialTask(task *Task, result map[string]any) {
 	task.Status = TaskSucceeded
-	task.SuccessCount = intValue(result["eligible"], 0) + intValue(result["ineligible"], 0)
+	task.SuccessCount = intValue(result["success"], 0)
 	task.ErrorCount = intValue(result["failed"], 0)
+	message, level := "账户试用资格检测任务完成", "info"
+	if task.SuccessCount == 0 && task.ErrorCount > 0 {
+		task.Status = TaskFailed
+		task.Error = "本轮没有成功记录任何试用资格结果"
+		message, level = task.Error, "error"
+	}
 	task.ResultJSON = dumpJSON(result)
 	task.FinishedAt = sql.NullTime{Time: time.Now(), Valid: true}
 	s.db.Save(task)
-	s.appendTaskEvent(task.ID, "账户试用资格检测任务完成", "log", "info", result)
+	s.appendTaskEvent(task.ID, message, "log", level, result)
 }
 
 func compactStrings(values ...string) []string {

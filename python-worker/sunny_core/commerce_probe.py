@@ -221,9 +221,24 @@ def _trial_response(session: Any, token: str, offer: str) -> dict[str, Any]:
     if response.status_code == 200 and actual != offer and (actual or offer == "team-1-month-free"):
         error = error or "Coupon mismatch"
     state = str(payload.get("state") or payload.get("status") or "").strip().lower()
-    if isinstance(payload.get("eligible"), bool):
+    if not state and isinstance(payload.get("eligible"), bool):
         state = "eligible" if payload["eligible"] else "ineligible"
-    return {"state": state if response.status_code == 200 and not error else "", "http": response.status_code, "error": error}
+    if response.status_code != 200 or error:
+        return {"state": "", "http": response.status_code, "error": error}
+    redemption = payload.get("redemption")
+    if not isinstance(redemption, dict):
+        redemption = {}
+    evidence = {
+        "ineligibility_reason": payload.get("ineligibility_reason"),
+        "redeemed": redemption.get("redeemed") is True,
+        "redeemed_at": (redemption.get("user_redeemed_at") or redemption.get("redeemed_at")
+                        or redemption.get("workspace_redeemed_at")),
+        "expires_at": redemption.get("expires_at"),
+    }
+    return {
+        "state": state, "http": response.status_code, "error": "",
+        **{key: value for key, value in evidence.items() if value and isinstance(value, (str, bool))},
+    }
 
 
 def probe_trial(access_token: str, proxy_url: str = "", offer: str = "plus-1-month-free") -> dict[str, Any]:

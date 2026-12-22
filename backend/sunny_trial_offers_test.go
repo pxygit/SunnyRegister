@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -131,8 +132,104 @@ func TestTrialTeamFailurePreservesManualPlus(t *testing.T) {
 	if err := s.db.Where("email = ?", session.Email).First(&account).Error; err != nil {
 		t.Fatal(err)
 	}
-	if account.TrialEligibility != sunnyTrialEligible || !strings.Contains(account.TrialCheckError, "timeout") || len(readTrialOffers(account.TrialCountryResultsJSON)) != 0 {
-		t.Fatal("Team failure changed Plus eligibility or wrote an unconfirmed result")
+	if account.TrialEligibility != sunnyTrialEligible || !strings.Contains(account.TrialCheckError, "timeout") || readTrialOffers(account.TrialCountryResultsJSON)[sunnyFreeTeam]["JP"] != sunnyTrialUnknown {
+		t.Fatal("Team failure changed Plus eligibility or was not recorded as unknown")
+	}
+}
+
+func TestTrialRoundVerdictAndStoredChecks(t *testing.T) {
+	const half = "plus-1-month-50-pct-off"
+	for _, tc := range []struct {
+		name, free, discount, team, status string
+		unconfirmed                        int
+	}{
+		{"one hit", "eligible", "ineligible", "ineligible", "eligible", 0},
+		{"team hit after timeout", "ineligible", "unknown", "eligible", "eligible", 1},
+		{"hit before timeout", "eligible", "ineligible", "unknown", "eligible", 1},
+		{"all negative", "ineligible", "ineligible", "ineligible", "ineligible", 0},
+		{"partial", "ineligible", "unknown", "ineligible", "partial", 1},
+		{"unavailable", "unknown", "unknown", "unknown", "failed", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSunnySessionTestServer(t)
+			session := prepareSunnyTrialAccount(t, s)
+			states := map[string]string{sunnyFreePlus: tc.free, half: tc.discount, sunnyFreeTeam: tc.team}
+			previous := sunnyCheckTrialOnly
+			t.Cleanup(func() { sunnyCheckTrialOnly = previous })
+			sunnyCheckTrialOnly = func(ctx context.Context, _ string) sunnyTrialProbeResult {
+				state := states[sunnyTrialOffer(ctx)]
+				if state == sunnyTrialUnknown {
+					return sunnyTrialProbeResult{TrialError: "timeout"}
+				}
+				return sunnyTrialProbeResult{Eligibility: state, TrialState: state, HTTP: 200}
+			}
+			payload := map[string]any{"session_ids": []uint{session.ID}, "countries": []string{"JP"}, "offers": []string{sunnyFreePlus, half, sunnyFreeTeam}}
+			task := s.createTask(sunnyTrialTaskType, "sunny", payload, 1)
+			s.executeSunnyTrialTask(&task, payload)
+			result := jsonMap(task.ResultJSON)
+			if intValue(result[tc.status], 0) != 1 || intValue(result["unconfirmed"], -1) != tc.unconfirmed || (task.ErrorCount == 1) != (tc.status == "failed") || task.SuccessCount+task.ErrorCount != 1 {
+				t.Fatalf("result: %v", result)
+			}
+			if (task.Status == TaskFailed) != (tc.status == "failed") {
+				t.Fatalf("incorrect terminal status: %s", task.Status)
+			}
+			var saved struct {
+				Items []struct {
+					Status string
+					Checks []trialCheckRecord `json:"trial_checks"`
+				}
+			}
+			if err := json.Unmarshal([]byte(task.ResultJSON), &saved); err != nil || len(saved.Items) != 1 || len(saved.Items[0].Checks) != 3 || saved.Items[0].Status != tc.status {
+				t.Fatalf("missing checks: %v %v", err, saved)
+			}
+			var account SunnyAccount
+			if err := s.db.Where("email = ?", session.Email).First(&account).Error; err != nil {
+				t.Fatal(err)
+			}
+			history := readTrialOffers(account.TrialCountryResultsJSON)
+			if history.matches("unknown", account.TrialEligibility, nil) || history.matches("unknown", "", []string{"JP"}) {
+				t.Fatal("attempted probes must not be listed as never checked")
+			}
+			for _, c := range saved.Items[0].Checks {
+				if c.Country != "JP" || c.Eligibility != states[c.Offer] || history[c.Offer][c.Country] != c.Eligibility || (c.TrialError == "timeout" && c.Retried) != (c.Eligibility == sunnyTrialUnknown) {
+					t.Fatalf("invalid check: %+v, history: %v", c, history)
+				}
+			}
+			if history.matches("none", account.TrialEligibility, nil) != (tc.status == sunnyTrialIneligible) || history.matches("none", "", []string{"JP"}) != (tc.status == sunnyTrialIneligible) {
+				t.Fatalf("none filter: %v", history)
+			}
+		})
+	}
+}
+
+func TestTrialEvidenceNativeAndWorker(t *testing.T) {
+	for _, tc := range []struct{ body, worker, want string }{
+		{`{"state":"not_eligible","eligible":true,"ineligibility_reason":"prior_offer"}`, `{"state":"not_eligible","ineligibility_reason":"prior_offer"}`, sunnyTrialIneligible},
+		{`{"status":"redeemed","redemption":{"redeemed":true,"workspace_redeemed_at":"2026-01-01"}}`, `{"state":"redeemed","redeemed":true,"redeemed_at":"2026-01-01"}`, sunnyTrialIneligible},
+		{`{"state":"eligible","redemption":{"redeemed":true}}`, `{"state":"eligible","redeemed":true}`, sunnyTrialIneligible},
+		{`{"status":"pending"}`, `{"state":"pending"}`, sunnyTrialUnknown},
+	} {
+		t.Run(tc.worker, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/probe-trial" {
+					trial := jsonMap(tc.worker)
+					trial["http"] = 200
+					writeJSON(w, 200, map[string]any{"trial": trial})
+					return
+				}
+				w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			t.Setenv("PYTHON_WORKER_URL", srv.URL)
+			orig := sunnyTrialCheckEndpoint
+			t.Cleanup(func() { sunnyTrialCheckEndpoint = orig })
+			sunnyTrialCheckEndpoint = srv.URL
+			native := probeSunnyTrial(context.Background(), srv.Client(), "token")
+			worker, ok := probeSunnyTrialViaWorker(context.Background(), "token", "")
+			if !ok || native != worker || native.Eligibility != tc.want || (native.TrialError != "") != (tc.want == sunnyTrialUnknown) {
+				t.Fatalf("native=%+v worker=%+v", native, worker)
+			}
+		})
 	}
 }
 
@@ -159,8 +256,8 @@ func TestTrialOfferNativeTeamAndOldWorker(t *testing.T) {
 	if _, ok := probeSunnyTrialViaWorker(ctx, "token", ""); ok {
 		t.Fatal("old Worker response applied to Team")
 	}
-	eligibility, _, _, _, err := probeSunnyTrial(ctx, srv.Client(), "token")
-	if err != nil || eligibility != sunnyTrialEligible {
-		t.Fatalf("%s %v", eligibility, err)
+	probe := probeSunnyTrial(ctx, srv.Client(), "token")
+	if probe.TrialError != "" || probe.Eligibility != sunnyTrialEligible {
+		t.Fatalf("Team: %+v", probe)
 	}
 }

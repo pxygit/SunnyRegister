@@ -54,6 +54,23 @@ def test_discount_uses_selected_offer_and_rejects_wrong_coupon() -> None:
         assert not mismatch["state"] and mismatch["error"]
 
 
+def test_trial_retains_only_coupon_evidence_and_prefers_state_over_legacy_flag() -> None:
+    session = MagicMock()
+    session.get.return_value = response(200, {
+        "status": "not_eligible", "eligible": True,
+        "ineligibility_reason": "prior_introductory_offer_redeemed",
+        "redemption": {"redeemed": True, "workspace_redeemed_at": "2026-01-01", "expires_at": "2026-02-01"},
+        "unrelated": "unused",
+    })
+    with patch("sunny_core.commerce_probe.curl_requests.Session", return_value=session):
+        trial = probe_trial("token")["trial"]
+    assert trial == {
+        "offer": "plus-1-month-free", "state": "not_eligible", "http": 200, "error": "",
+        "ineligibility_reason": "prior_introductory_offer_redeemed", "redeemed": True,
+        "redeemed_at": "2026-01-01", "expires_at": "2026-02-01",
+    }
+
+
 def test_team_uses_personal_account_and_requires_matching_coupon() -> None:
     session = MagicMock()
     offer = "team-1-month-free"

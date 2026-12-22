@@ -377,8 +377,8 @@ func TestSunnyTrialTaskUsesOnlySelectedCountriesAndMergesHistory(t *testing.T) {
 		t.Fatalf("overall eligibility should remain eligible because historical JP is eligible: account=%q mailbox=%q", account.TrialEligibility, mailbox.TrialEligibility)
 	}
 	result := jsonMap(task.ResultJSON)
-	if intValue(result["eligible"], 0) != 1 || intValue(result["ineligible"], 0) != 0 {
-		t.Fatalf("task summary did not use merged country eligibility: %#v", result)
+	if intValue(result["eligible"], 0) != 0 || intValue(result["ineligible"], 0) != 1 {
+		t.Fatalf("historical JP hit leaked into the VN-only task summary: %#v", result)
 	}
 }
 

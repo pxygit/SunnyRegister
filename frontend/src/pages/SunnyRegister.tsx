@@ -189,6 +189,7 @@ function appendAccountTaskResult(kind: PersistentSessionTaskKind, task: AnyObj) 
   const result = task?.result || {};
   const items = Array.isArray(result.items) ? result.items : [];
   const summary = [
+    kind === "trial-check" ? `有资格 ${Number(result.eligible || 0)}，无资格 ${Number(result.ineligible || 0)}，部分完成 ${Number(result.partial || 0)}，未确认 ${Number(result.unconfirmed || 0)} 项` :
     result.success != null ? `成功 ${Number(result.success || 0)}` : "",
     result.failed != null ? `失败 ${Number(result.failed || 0)}` : "",
     result.skipped != null ? `跳过 ${Number(result.skipped || 0)}` : "",
@@ -444,7 +445,7 @@ function markSessionTaskTerminal(clientId: string, current: AnyObj) {
       const existing = progress[key];
       const resultItem = items.find((entry: AnyObj) => String(entry.email || "").toLowerCase() === key);
       const resultStatus = String(resultItem?.status || "").toLowerCase();
-      const succeeded = Boolean(resultItem) && !error && (task.kind !== "add-ls" || ["success", "skipped"].includes(resultStatus));
+      const succeeded = Boolean(resultItem) && !error && (task.kind !== "trial-check" || resultStatus !== "failed") && (task.kind !== "add-ls" || ["success", "skipped"].includes(resultStatus));
       const terminalCheckpoint = task.kind === "add-ls"
         ? resultStatus === "skipped"
           ? "login_secret_skipped"
@@ -469,7 +470,7 @@ function markSessionTaskTerminal(clientId: string, current: AnyObj) {
         updatedAt: Date.now(),
       };
     });
-    const failed = errors.length > 0 || current.status === "failed";
+    const failed = errors.length > 0 || current.status === "failed" || (task.kind === "trial-check" && Number(result.failed) > 0);
     const state: SessionTaskState = cancelled ? "cancelled" : failed && Number(result.success || current.success_count || 0) === 0 ? "failed" : "succeeded";
     return { ...task, progress, state, error: errors[0] || String(current.error || "") };
   });
@@ -652,13 +653,15 @@ const accountDetectionSummaryCopy = {
     refreshATSummary: "AT检测完成：有效 {valid} 个，无效 {invalid} 个，跳过 {skipped} 个，检测失败 {failed} 个",
     refreshATSummaryRenewal: "AT检测完成：有效 {valid} 个，无效 {invalid} 个，跳过 {skipped} 个，检测失败 {failed} 个；已对无效账户启动续期",
     healthCheckSummary: "测活完成：检查 {total} 个，AT未过期 {notExpired} 个，AT无效或已过期 {expired} 个，跳过 {skipped} 个，失败 {failed} 个",
-    trialCheckSummary: "试用资格检测完成：检测 {total} 个，有资格 {eligible} 个，无资格 {ineligible} 个，重试 {retried} 个，跳过 {skipped} 个，失败 {failed} 个",
+    trialCheckSummary: "本轮 {total} 个账户：有资格 {eligible}，无资格 {ineligible}，部分完成 {partial}，跳过 {skipped}，失败 {failed}。共 {unconfirmed} 项未确认，{retried} 个账户重试",
+    trialPartial: "部分完成", trialUnconfirmed: "未确认", trialNotConfirmed: "{count} 项未确认", trialHit: "本轮命中", trialMiss: "本轮所选项目均无资格",
   },
   en: {
     refreshATSummary: "AT check complete: {valid} valid, {invalid} invalid, {skipped} skipped, {failed} failed",
     refreshATSummaryRenewal: "AT check complete: {valid} valid, {invalid} invalid, {skipped} skipped, {failed} failed; renewal started for invalid accounts",
     healthCheckSummary: "Health check complete: checked {total}, AT not expired {notExpired}, AT invalid or expired {expired}, skipped {skipped}, failed {failed}",
-    trialCheckSummary: "Trial check complete: checked {total}, eligible {eligible}, ineligible {ineligible}, retried {retried}, skipped {skipped}, failed {failed}",
+    trialCheckSummary: "{total} accounts: {eligible} eligible, {ineligible} ineligible, {partial} partial, {skipped} skipped, {failed} failed. {unconfirmed} checks unconfirmed, {retried} accounts retried",
+    trialPartial: "Partial", trialUnconfirmed: "Unconfirmed", trialNotConfirmed: "{count} unconfirmed", trialHit: "Eligible this run", trialMiss: "None of the selected offers qualified this run",
   },
 };
 
@@ -3579,12 +3582,14 @@ function TrialOfferBadges({t, row}: {t:AnyObj; row:AnyObj}) {
   const badges = trialOfferOptions(t).flatMap(({value,label})=>{
     const states = results[value] || {};
     const countries = Object.keys(states).filter(country=>states[country]==="eligible").sort();
-    const manual = value===FREE_PLUS && !Object.keys(states).length && row.trial_eligibility==="eligible";
+    const manual = value===FREE_PLUS && !Object.values(states).includes("ineligible") && row.trial_eligibility==="eligible";
     if (!countries.length && !manual) return [];
     return [<BadgeSummary key={value} labels={[label]} summary={countries.join(", ") || t.trialCountryMissing}/>];
   });
   if (badges.length) return <div className="sr-trial-offers">{badges}</div>;
-  const checked = row.trial_eligibility==="ineligible" || Object.values(results).some(states=>states && Object.keys(states).length);
+  const verdicts = Object.values(results).flatMap(states=>Object.values(states || {}));
+  const checked = row.trial_eligibility==="ineligible" || verdicts.includes("ineligible");
+  if (verdicts.includes("unknown")) return <span className="text-amber-600">{checked ? t.trialPartial : t.trialUnconfirmed}</span>;
   return <span className="text-slate-400">{checked ? t.trialNoOffers : "-"}</span>;
 }
 
@@ -3975,13 +3980,17 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
       const invalidSessionIds = Array.isArray(result.invalid_session_ids) ? result.invalid_session_ids.map(Number).filter(Boolean) : [];
       if (row) {
         const item = (result.items || []).find((entry:AnyObj)=>Number(entry.session_id)===Number(row.id));
-        if (item?.status === "eligible") notify("ok", template(t.trialEligibleResult,{email:row.email}));
-        else if (item?.status === "ineligible") notify("ok", template(t.trialIneligibleResult,{email:row.email}));
-        else notify("fail", item?.error || item?.message || template(t.trialCheckFailed,{email:row.email}));
+        if (item && ["eligible", "ineligible", "partial"].includes(item.status)) {
+          const hits = trialOfferOptions(t).filter(({value})=>Object.values(item.trial_offer_results?.[value] || {}).includes("eligible"));
+          const outcome = item.status === "eligible" ? [t.trialHit, hits.map(hit=>hit.label).join(", ")].filter(Boolean).join(": ")
+            : item.status === "partial" ? t.trialPartial : t.trialMiss;
+          const note = result.unconfirmed ? template(t.trialNotConfirmed,{count:result.unconfirmed}) : "";
+          notify("ok", [row.email, outcome, note].filter(Boolean).join(" · "));
+        } else notify("fail", item?.error || item?.message || template(t.trialCheckFailed,{email:row.email}));
       } else {
         const failed=Number(result.failed || 0);
-        notify(failed > 0 && failed === Number(result.requested || 0) ? "fail" : "ok", template(t.trialCheckSummary, {
-          total:Number(result.requested || 0), eligible:Number(result.eligible || 0), ineligible:Number(result.ineligible || 0), retried:Number(result.retried || 0), skipped:Number(result.skipped || 0), failed,
+        notify(task.status === "failed" || (failed > 0 && failed === Number(result.requested || 0)) ? "fail" : "ok", template(t.trialCheckSummary, {
+          total:Number(result.requested || 0), eligible:Number(result.eligible || 0), ineligible:Number(result.ineligible || 0), partial:Number(result.partial || 0), unconfirmed:Number(result.unconfirmed || 0), retried:Number(result.retried || 0), skipped:Number(result.skipped || 0), failed,
         }));
       }
       if (renewalTaskId && invalidSessionIds.length) {
