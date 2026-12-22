@@ -1098,65 +1098,45 @@ func TestReconcileSunnyRebindCredentialsBackfillsMailboxAndSession(t *testing.T)
 	}
 }
 
-func TestSunnyHealthBanMarkers(t *testing.T) {
-	for _, title := range []string{
-		"Access Deactivated",
-		"Your account [C-75ROCz5moZsB] has been deactivated",
-		"账户已被停用",
-		"アカウントが無効になりました",
-	} {
-		if !sunnyHealthBanMarker.MatchString(title) {
-			t.Fatalf("title %q was not recognized as banned", title)
-		}
-	}
-	for _, title := range []string{
-		"Welcome to ChatGPT",
-		"Access restored",
-		"Account notice [C-75ROCz5moZsB]",
-		"OpenAI ChatGPT - 規定違反と無効化についての警告 [C-gzvRqiPNpDSe]",
-		"規定違反が繰り返される場合は、サービスへのアクセスを無効にする可能性があります。",
-	} {
-		if sunnyHealthBanMarker.MatchString(title) {
-			t.Fatalf("title %q was incorrectly recognized as banned", title)
-		}
-	}
-}
-
-func TestSunnyScheduledHealthCandidatesIncludeRegisteredMailboxesAcrossGroups(t *testing.T) {
+func TestSunnyScheduledHealthCandidatesIncludeSessionsAcrossGroups(t *testing.T) {
 	s := newSunnySessionTestServer(t)
-	groupA := SunnyMailboxGroup{Name: "分组 A"}
-	groupB := SunnyMailboxGroup{Name: "分组 B"}
-	s.db.Create(&groupA)
-	s.db.Create(&groupB)
-
-	rows := []SunnyMailbox{
-		{GroupID: groupA.ID, Email: "group-a@example.com", ClientID: "client-a", RefreshToken: "refresh-a", Status: "已注册", Enabled: true},
-		{GroupID: groupB.ID, Email: "group-b@example.com", ClientID: "client-b", RefreshToken: "refresh-b", Status: "已接码", Enabled: true},
-		{GroupID: groupB.ID, Email: "unused@example.com", ClientID: "client-u", RefreshToken: "refresh-u", Status: "未注册", Enabled: true},
-		{GroupID: groupB.ID, Email: "banned@example.com", ClientID: "client-x", RefreshToken: "refresh-x", Status: "已封禁", Enabled: true},
-	}
-	for index := range rows {
-		if err := s.db.Create(&rows[index]).Error; err != nil {
-			t.Fatalf("create mailbox: %v", err)
+	for _, entry := range []struct {
+		email, status string
+		hasSession    bool
+	}{
+		{"group-a@example.com", "已注册", true},
+		{"group-b@example.com", "已接码", true},
+		{"mailbox-only@example.com", "已注册", false},
+		{"banned@example.com", "已封禁", true},
+	} {
+		group := SunnyMailboxGroup{Name: entry.email}
+		if err := s.db.Create(&group).Error; err != nil {
+			t.Fatal(err)
+		}
+		mailbox := SunnyMailbox{GroupID: group.ID, Email: entry.email, Status: entry.status}
+		if err := s.db.Create(&mailbox).Error; err != nil {
+			t.Fatal(err)
+		}
+		if entry.hasSession {
+			account := SunnyAccount{MailboxID: mailbox.ID, Email: mailbox.Email, Status: entry.status}
+			if err := s.db.Create(&account).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := s.db.Create(&SunnySession{AccountID: account.ID, Email: account.Email}).Error; err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-
 	candidates, skipped, err := s.sunnyHealthCandidates(nil, true)
 	if err != nil {
-		t.Fatalf("scheduled candidates: %v", err)
+		t.Fatal(err)
 	}
 	found := map[string]bool{}
 	for _, candidate := range candidates {
 		found[candidate.Email] = true
 	}
-	if !found["group-a@example.com"] || !found["group-b@example.com"] {
-		t.Fatalf("registered mailboxes in non-default groups were omitted: %#v", candidates)
-	}
-	if found["unused@example.com"] || found["banned@example.com"] {
-		t.Fatalf("ineligible mailbox was scheduled: %#v", candidates)
-	}
-	if skipped < 1 {
-		t.Fatalf("banned account should be reported as skipped")
+	if len(found) != 3 || !found["group-a@example.com"] || !found["group-b@example.com"] || !found["session@example.com"] || skipped != 1 {
+		t.Fatalf("scheduled candidates=%v skipped=%d", found, skipped)
 	}
 }
 
@@ -1228,55 +1208,94 @@ func TestSunnySessionListReturnsPersistedHealthStates(t *testing.T) {
 func TestSunnyHealthFailurePersistsAttemptTimeAndReason(t *testing.T) {
 	s := newSunnySessionTestServer(t)
 	var session SunnySession
-	if err := s.db.Where("email = ?", "session@example.com").First(&session).Error; err != nil {
-		t.Fatalf("load session: %v", err)
+	if err := s.db.First(&session).Error; err != nil {
+		t.Fatal(err)
 	}
-	originalFetch := sunnyFetchOutlookMailSubjects
-	defer func() { sunnyFetchOutlookMailSubjects = originalFetch }()
-	sunnyFetchOutlookMailSubjects = func(_, _, _ string, _ int, _ string) ([]string, error) { return nil, fmt.Errorf("Graph token expired") }
-	task := s.createTask(sunnyHealthTaskType, "sunny", map[string]any{"session_ids": []uint{session.ID}}, 1)
-	s.executeSunnyAccountHealthCheckTask(&task, map[string]any{"session_ids": []any{float64(session.ID)}})
-	var refreshed SunnySession
-	if err := s.db.First(&refreshed, session.ID).Error; err != nil {
-		t.Fatalf("reload session: %v", err)
+	task, err := s.createSunnyHealthTask(map[string]any{"session_ids": []uint{session.ID}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if refreshed.HealthCheckStatus != "failed" || !strings.Contains(refreshed.HealthCheckError, "Graph token expired") {
-		t.Fatalf("unexpected health failure state: %#v", refreshed)
+	s.executeSunnyAccountHealthCheckTask(&task, jsonMap(task.PayloadJSON))
+	if err := s.db.First(&session, session.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if session.HealthCheckStatus != "failed" || !strings.Contains(session.HealthCheckError, "无法确定 Access Token 的过期时间") {
+		t.Fatalf("unexpected health failure state: status=%q error=%q", session.HealthCheckStatus, session.HealthCheckError)
 	}
 	var mailbox SunnyMailbox
 	if err := s.db.Where("email = ?", session.Email).First(&mailbox).Error; err != nil {
-		t.Fatalf("reload mailbox: %v", err)
+		t.Fatal(err)
 	}
 	if mailbox.LastHealthCheckedAt == nil {
-		t.Fatalf("health attempt time was not persisted")
+		t.Fatal("health attempt time was not persisted")
 	}
 }
 
-func TestSunnyHealthTaskDoesNotInspectOrRenewAccessToken(t *testing.T) {
+func TestSunnyHealthCheckReportsExpiryWithoutRenewing(t *testing.T) {
 	s := newSunnySessionTestServer(t)
 	var session SunnySession
-	if err := s.db.Where("email = ?", "session@example.com").First(&session).Error; err != nil {
-		t.Fatalf("load session: %v", err)
+	if err := s.db.First(&session).Error; err != nil {
+		t.Fatal(err)
 	}
-	originalFetch := sunnyFetchOutlookMailSubjects
-	defer func() { sunnyFetchOutlookMailSubjects = originalFetch }()
-	sunnyFetchOutlookMailSubjects = func(_, _, _ string, _ int, _ string) ([]string, error) {
-		return []string{"Welcome to ChatGPT"}, nil
+	var mailbox SunnyMailbox
+	if err := s.db.First(&mailbox).Error; err != nil {
+		t.Fatal(err)
 	}
-	healthTask := s.createTask(sunnyHealthTaskType, "sunny", map[string]any{"session_ids": []uint{session.ID}}, 1)
-	s.executeSunnyAccountHealthCheckTask(&healthTask, map[string]any{"session_ids": []any{float64(session.ID)}})
-
-	var refreshed SunnySession
-	if err := s.db.Where("id = ?", session.ID).First(&refreshed).Error; err != nil {
-		t.Fatalf("reload session: %v", err)
+	if err := s.db.Model(&mailbox).UpdateColumns(map[string]any{"client_id": "", "refresh_token": ""}).Error; err != nil {
+		t.Fatal(err)
 	}
-	if refreshed.AccessTokenStatus != "unknown" || refreshed.HealthCheckStatus != "alive" {
-		t.Fatalf("unexpected session health state: AT=%q health=%q", refreshed.AccessTokenStatus, refreshed.HealthCheckStatus)
+	exp := time.Now().Add(-time.Hour).Unix()
+	token := "e30." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, exp))) + ".test"
+	if err := s.db.Model(&session).UpdateColumns(map[string]any{"access_token": token, "expires_at": time.Now().Add(time.Hour)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/sunny/sessions/health-check", strings.NewReader(fmt.Sprintf(`{"session_ids":[%d]}`, session.ID)))
+	rec := httptest.NewRecorder()
+	s.sunnySessions(rec, req, []string{"health-check"})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+	}
+	var task Task
+	if err := s.db.First(&task, "id = ?", text(jsonMap(rec.Body.String())["id"])).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.executeSunnyAccountHealthCheckTask(&task, jsonMap(task.PayloadJSON))
+	result := jsonMap(task.ResultJSON)
+	if task.Status != TaskSucceeded || task.SuccessCount != 1 || intValue(result["expired"], 0) != 1 || intValue(result["failed"], 0) != 0 {
+		t.Fatalf("unexpected health task status=%q result=%v", task.Status, result)
+	}
+	if err := s.db.First(&session, session.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if session.HealthCheckStatus != "expired" || session.AccessToken != token || session.AccessTokenStatus != "unknown" || session.RefreshToken != "session-refresh-token" {
+		t.Fatal("expired health check changed credentials or failed to persist result")
 	}
 	var renewalCount int64
-	s.db.Model(&Task{}).Where("type = ?", "sunny_refresh_session").Count(&renewalCount)
+	if err := s.db.Model(&Task{}).Where("type = ?", "sunny_refresh_session").Count(&renewalCount).Error; err != nil {
+		t.Fatal(err)
+	}
 	if renewalCount != 0 {
-		t.Fatalf("mail health check queued %d AT renewal task(s)", renewalCount)
+		t.Fatalf("health check queued %d renewal tasks", renewalCount)
+	}
+
+	list := func() map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.sunnySessions(rec, httptest.NewRequest(http.MethodGet, "/api/sunny/sessions", nil), nil)
+		var result struct{ Items []map[string]any }
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || len(result.Items) != 1 {
+			t.Fatalf("list: status=%d err=%v body=%s", rec.Code, err, rec.Body)
+		}
+		return result.Items[0]
+	}
+	if row := list(); row["access_token_expired"] != true || text(row["last_health_checked_at"]) == "" || row["status"] != "已注册" {
+		t.Fatalf("unexpected expired account list row: %#v", row)
+	}
+	if err := s.db.Model(&session).UpdateColumn("access_token", "replacement-token").Error; err != nil {
+		t.Fatal(err)
+	}
+	if row := list(); row["access_token_expired"] != false {
+		t.Fatalf("newly renewed token inherited expired result: %#v", row)
 	}
 }
 
@@ -1613,75 +1632,15 @@ func TestExtractSunnyHeaderReadsSubjectOnly(t *testing.T) {
 	}
 }
 
-func TestSunnyHealthTaskMarksAccountBanned(t *testing.T) {
+func TestSunnyHealthTaskUnexpiredDoesNotChangeEditOrStatusTime(t *testing.T) {
 	s := newSunnySessionTestServer(t)
-	previousFetch := sunnyFetchOutlookMailSubjects
-	sunnyFetchOutlookMailSubjects = func(email, clientID, refreshToken string, limit int, proxyURL string) ([]string, error) {
-		if email != "session@example.com" || limit != 5 {
-			t.Fatalf("unexpected health query: email=%s limit=%d", email, limit)
-		}
-		return []string{"Your account [C-75ROCz5moZsB] has been deactivated"}, nil
-	}
-	defer func() { sunnyFetchOutlookMailSubjects = previousFetch }()
-
-	var session SunnySession
-	if err := s.db.Where("email = ?", "session@example.com").First(&session).Error; err != nil {
-		t.Fatalf("load session: %v", err)
-	}
-	task := s.createTask(sunnyHealthTaskType, "sunny", map[string]any{"session_ids": []uint{session.ID}}, 1)
-	s.executeSunnyAccountHealthCheckTask(&task, map[string]any{"session_ids": []uint{session.ID}})
-
-	var mailbox SunnyMailbox
-	var account SunnyAccount
-	if err := s.db.Where("email = ?", session.Email).First(&mailbox).Error; err != nil {
-		t.Fatalf("load mailbox: %v", err)
-	}
-	if err := s.db.Where("email = ?", session.Email).First(&account).Error; err != nil {
-		t.Fatalf("load account: %v", err)
-	}
-	if mailbox.Status != "已封禁" || account.Status != "已封禁" {
-		t.Fatalf("banned status not synchronized: mailbox=%q account=%q", mailbox.Status, account.Status)
-	}
-	if mailbox.LastHealthCheckedAt == nil || account.LastHealthCheckedAt == nil {
-		t.Fatalf("last health timestamps were not persisted")
-	}
-	if mailbox.StatusChangedAt == nil || account.StatusChangedAt == nil {
-		t.Fatalf("status change timestamps were not persisted")
-	}
-	if err := s.db.First(&task, "id = ?", task.ID).Error; err != nil {
-		t.Fatalf("reload task: %v", err)
-	}
-	result := jsonMap(task.ResultJSON)
-	if task.Status != TaskSucceeded || intValue(result["banned"], 0) != 1 || intValue(result["alive"], 0) != 0 {
-		t.Fatalf("unexpected health task result: status=%s result=%#v", task.Status, result)
-	}
-}
-
-func TestSunnyHealthTaskAliveDoesNotChangeEditOrStatusTime(t *testing.T) {
-	s := newSunnySessionTestServer(t)
-	previousFetch := sunnyFetchOutlookMailSubjects
-	previousEndpoint := sunnyProbeAccessTokenEndpoint
-	sunnyFetchOutlookMailSubjects = func(email, clientID, refreshToken string, limit int, proxyURL string) ([]string, error) {
-		return []string{
-			"OpenAI ChatGPT - 規定違反と無効化についての警告 [C-gzvRqiPNpDSe]\n" +
-				"規定違反が繰り返される場合は、サービスへのアクセスを無効にする可能性があります。",
-		}, nil
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer server.Close()
-	sunnyProbeAccessTokenEndpoint = server.URL
-	defer func() {
-		sunnyFetchOutlookMailSubjects = previousFetch
-		sunnyProbeAccessTokenEndpoint = previousEndpoint
-	}()
-
 	var session SunnySession
 	var beforeMailbox SunnyMailbox
 	var beforeAccount SunnyAccount
 	s.db.Where("email = ?", "session@example.com").First(&session)
+	if err := s.db.Model(&session).UpdateColumn("expires_at", time.Now().Add(time.Hour)).Error; err != nil {
+		t.Fatal(err)
+	}
 	s.db.Where("email = ?", session.Email).First(&beforeMailbox)
 	s.db.Where("email = ?", session.Email).First(&beforeAccount)
 	statusTime := beforeMailbox.UpdatedAt.Add(-time.Hour)
@@ -1691,6 +1650,9 @@ func TestSunnyHealthTaskAliveDoesNotChangeEditOrStatusTime(t *testing.T) {
 	task := s.createTask(sunnyHealthTaskType, "sunny", map[string]any{"session_ids": []uint{session.ID}}, 1)
 	s.executeSunnyAccountHealthCheckTask(&task, map[string]any{"session_ids": []uint{session.ID}})
 
+	if result := jsonMap(task.ResultJSON); intValue(result["not_expired"], 0) != 1 {
+		t.Fatalf("unexpected result: %v", result)
+	}
 	var afterMailbox SunnyMailbox
 	var afterAccount SunnyAccount
 	s.db.First(&afterMailbox, beforeMailbox.ID)

@@ -364,7 +364,10 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 	if row.MailboxID != 0 {
 		status = fallback(row.Status, "unused")
 	}
-	expiresAt := sunnyAccessTokenExpiry(row.AccessToken, row.ExpiresAt)
+	accessToken := firstText(row.AccessToken, sunnyAccessTokenFromSessionJSON(row.SessionJSON))
+	expiresAt := sunnyAccessTokenExpiry(accessToken, row.ExpiresAt)
+	accessTokenExpired := row.HealthCheckStatus == "expired" && accessToken != "" && expiresAt.Valid &&
+		row.LastHealthCheckedAt != nil && !expiresAt.Time.After(*row.LastHealthCheckedAt)
 	plan := normalizeSunnyPlanType(row.AccountType)
 	if plan == "" || plan == "free" {
 		plan = fallback(sunnyPlanTypeFromSessionJSON(row.SessionJSON), "free")
@@ -397,7 +400,8 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 		"has_secret_key": row.HasSecretKey != 0, "has_chatgpt_password": row.HasChatGPTPassword != 0, "has_totp_secret": row.HasTOTPSecret != 0,
 		"has_login_secret": row.HasChatGPTPassword != 0 && row.HasTOTPSecret != 0,
 		"updated_at":       formatTime(row.UpdatedAt), "access_token_expires_at": nullableTime(expiresAt.Valid, expiresAt.Time), "last_health_checked_at": lastCheck,
-		"access_token_status": fallback(row.AccessTokenStatus, "unknown"), "access_token_error": row.AccessTokenError,
+		"access_token_expired": accessTokenExpired,
+		"access_token_status":  fallback(row.AccessTokenStatus, "unknown"), "access_token_error": row.AccessTokenError,
 		"access_token_checked_at": nullableTime(row.AccessTokenCheckedAt != nil, pointerTime(row.AccessTokenCheckedAt)),
 		"health_check_status":     fallback(row.HealthCheckStatus, "unknown"), "health_check_error": row.HealthCheckError,
 		"trial_checked_at": nullableTime(row.TrialCheckedAt != nil, pointerTime(row.TrialCheckedAt)),

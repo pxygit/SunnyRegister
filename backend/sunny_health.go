@@ -14,48 +14,35 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 const sunnyHealthTaskType = "sunny_account_health_check"
 
-// The [C-...] value is a trust-and-safety case identifier, not a ban signal.
-// Only completed deactivation statements are terminal evidence; warning and
-// restriction notices must remain eligible for normal account checks.
-var sunnyHealthBanMarker = regexp.MustCompile(`(?i)(?:access|account)(?:\s+\[\s*C-[A-Za-z0-9_-]{6,64}\s*\])?\s+(?:has\s+been\s+|was\s+|is\s+)?(?:deactivated|disabled)|(?:账户|账号)(?:已被|已经被|已|已经|被)(?:封禁|停用|禁用)|(?:アカウント|アクセス)(?:が|は)?(?:無効になりました|無効化されました|停止されました)|(?:계정|액세스)(?:이|가|은|는)?\s*(?:비활성화되었습니다|사용\s*중지되었습니다)`)
 var sunnyFetchOutlookMailSubjects = fetchOutlookMailSubjects
 var sunnyFetchMailSubjectsViaGraph = fetchMailSubjectsViaGraph
 var sunnyFetchMailHeadersViaIMAP = fetchMailHeadersViaIMAP
-
-type sunnyHealthCandidate struct {
-	SessionID    uint
-	AccountID    uint
-	MailboxID    uint
-	Email        string
-	MailboxType  string
-	Channel      string
-	AccessKey    string
-	ClientID     string
-	RefreshToken string
-	Error        string
-}
 
 type sunnyHealthMailHeader struct {
 	Subject string
 	Date    time.Time
 }
 
-type sunnyHealthResult struct {
-	SessionID    uint
-	Email        string
-	Banned       bool
-	Checked      bool
-	Error        string
-	TrafficBytes int64
+type sunnyHealthCandidate struct {
+	SessionID     uint
+	AccountID     uint
+	MailboxID     uint
+	Email         string
+	AccessToken   string
+	SessionJSON   string
+	ExpiresAt     sql.NullTime
+	Status        string
+	AccountStatus string
 }
 
 func (s *Server) sunnyHealthCheckConcurrency() int {
@@ -82,29 +69,15 @@ func sunnyHealthBannedStatus(status string) bool {
 	return sunnyHealthStatus(status) == "已封禁"
 }
 
-func (s *Server) sunnyHealthCandidatesUnified(ids []uint, all bool) ([]sunnyHealthCandidate, int, error) {
-	if len(ids) == 0 && !all {
+func (s *Server) sunnyHealthCandidates(ids []uint, scheduled bool) ([]sunnyHealthCandidate, int, error) {
+	if len(ids) == 0 && !scheduled {
 		return nil, 0, fmt.Errorf("请选择需要测活的账户")
 	}
-	var rows []struct {
-		SessionID      uint   `gorm:"column:session_id"`
-		AccountID      uint   `gorm:"column:account_id"`
-		MailboxID      uint   `gorm:"column:mailbox_id"`
-		Email          string `gorm:"column:email"`
-		MailboxType    string `gorm:"column:mailbox_type"`
-		MailboxChannel string `gorm:"column:mailbox_channel"`
-		AccessKey      string `gorm:"column:access_key"`
-		ClientID       string `gorm:"column:client_id"`
-		RefreshToken   string `gorm:"column:refresh_token"`
-		Status         string `gorm:"column:status"`
-		AccountStatus  string `gorm:"column:account_status"`
-	}
-	query := s.db.Table("sunny_identities").Select(`session_id, coalesce(account_id,0) AS account_id,
-        coalesce(mailbox_id,0) AS mailbox_id, email, mailbox_type, mailbox_channel, access_key,
-        client_id, refresh_token, status, account_status`).Where("session_id IS NOT NULL")
+	query := s.sunnySessionListSource().Select("session_id, account_id, mailbox_id, email, access_token, session_json, expires_at, status, account_status")
 	if len(ids) > 0 {
 		query = query.Where("session_id IN ?", ids)
 	}
+	var rows []sunnyHealthCandidate
 	if err := query.Order("session_id asc").Scan(&rows).Error; err != nil {
 		return nil, 0, err
 	}
@@ -116,106 +89,7 @@ func (s *Server) sunnyHealthCandidatesUnified(ids []uint, all bool) ([]sunnyHeal
 			skipped++
 			continue
 		}
-		candidate := sunnyHealthCandidate{
-			SessionID: row.SessionID, AccountID: row.AccountID, MailboxID: row.MailboxID,
-			Email: row.Email, MailboxType: normalizeSunnyMailboxType(row.MailboxType),
-			Channel:   normalizeSunnyMailboxChannel(row.MailboxType, row.MailboxChannel),
-			AccessKey: row.AccessKey, ClientID: row.ClientID, RefreshToken: row.RefreshToken,
-		}
-		if row.MailboxID == 0 {
-			candidate.Error = "邮箱凭证不完整"
-		} else if (candidate.MailboxType == "apple" && strings.TrimSpace(candidate.AccessKey) == "") ||
-			(candidate.MailboxType == "remail" && strings.TrimSpace(candidate.AccessKey) == "") ||
-			(candidate.MailboxType == "microsoft" && (strings.TrimSpace(candidate.ClientID) == "" || strings.TrimSpace(candidate.RefreshToken) == "")) {
-			candidate.Error = "邮箱凭证不完整"
-		}
-		candidates = append(candidates, candidate)
-	}
-	return candidates, skipped, nil
-}
-
-func (s *Server) sunnyHealthCandidates(ids []uint, all bool) ([]sunnyHealthCandidate, int, error) {
-	if unifiedSunnyIdentities(s.db) {
-		return s.sunnyHealthCandidatesUnified(ids, all)
-	}
-	var sessions []SunnySession
-	query := s.db.Model(&SunnySession{}).Select("id", "email")
-	if len(ids) > 0 {
-		query = query.Where("id IN ?", ids)
-	} else if !all {
-		return nil, 0, fmt.Errorf("请选择需要测活的账户")
-	}
-	if err := query.Order("id asc").Find(&sessions).Error; err != nil {
-		return nil, 0, err
-	}
-	emails := make([]string, 0, len(sessions))
-	sessionByEmail := map[string]SunnySession{}
-	for _, session := range sessions {
-		key := sunnyEmailKey(session.Email)
-		sessionByEmail[key] = session
-		emails = append(emails, session.Email)
-	}
-	var mailboxes []SunnyMailbox
-	mailboxQuery := s.db.Model(&SunnyMailbox{})
-	if !all {
-		mailboxQuery = mailboxQuery.Where("email IN ?", emails)
-	}
-	if err := mailboxQuery.Order("id asc").Find(&mailboxes).Error; err != nil {
-		return nil, 0, err
-	}
-	mailboxByEmail := map[string]SunnyMailbox{}
-	for _, mailbox := range mailboxes {
-		key := sunnyEmailKey(mailbox.Email)
-		mailboxByEmail[key] = mailbox
-		if all {
-			emails = append(emails, mailbox.Email)
-		}
-	}
-	var accounts []SunnyAccount
-	accountQuery := s.db.Model(&SunnyAccount{}).Select("id", "email", "status")
-	if !all {
-		accountQuery = accountQuery.Where("email IN ?", emails)
-	}
-	if err := accountQuery.Order("id asc").Find(&accounts).Error; err != nil {
-		return nil, 0, err
-	}
-	accountStatus := map[string]string{}
-	for _, account := range accounts {
-		key := sunnyEmailKey(account.Email)
-		accountStatus[key] = account.Status
-		if all {
-			emails = append(emails, account.Email)
-		}
-	}
-	if !all && len(sessions) == 0 {
-		return []sunnyHealthCandidate{}, 0, nil
-	}
-	candidates := make([]sunnyHealthCandidate, 0, len(emails))
-	skipped := 0
-	seen := map[string]bool{}
-	for _, email := range emails {
-		key := sunnyEmailKey(email)
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		session := sessionByEmail[key]
-		mailbox, ok := mailboxByEmail[key]
-		if sunnyHealthBannedStatus(mailbox.Status) || sunnyHealthBannedStatus(accountStatus[key]) ||
-			(!sunnyHealthRegisteredStatus(mailbox.Status) && !sunnyHealthRegisteredStatus(accountStatus[key])) {
-			skipped++
-			continue
-		}
-		if !ok {
-			candidates = append(candidates, sunnyHealthCandidate{SessionID: session.ID, Email: email, Error: "邮箱凭证不完整"})
-			continue
-		}
-		mailboxType := normalizeSunnyMailboxType(mailbox.MailboxType)
-		if (mailboxType == "apple" && strings.TrimSpace(mailbox.AccessKey) == "") || (mailboxType == "remail" && strings.TrimSpace(mailbox.AccessKey) == "") || (mailboxType == "microsoft" && (strings.TrimSpace(mailbox.ClientID) == "" || strings.TrimSpace(mailbox.RefreshToken) == "")) {
-			candidates = append(candidates, sunnyHealthCandidate{SessionID: session.ID, Email: email, Error: "邮箱凭证不完整"})
-			continue
-		}
-		candidates = append(candidates, sunnyHealthCandidate{SessionID: session.ID, Email: mailbox.Email, MailboxType: mailboxType, Channel: normalizeSunnyMailboxChannel(mailboxType, mailbox.MailboxChannel), AccessKey: mailbox.AccessKey, ClientID: mailbox.ClientID, RefreshToken: mailbox.RefreshToken})
+		candidates = append(candidates, row)
 	}
 	return candidates, skipped, nil
 }
@@ -250,165 +124,106 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 	s.db.Save(task)
 	ctx, cancel := s.taskCancellationContext(task)
 	defer cancel()
-	ids := uintSlice(payload["session_ids"])
-	all := boolValue(payload["scheduled"], false)
-	candidates, skipped, err := s.sunnyHealthCandidates(ids, all)
+	candidates, skipped, err := s.sunnyHealthCandidates(uintSlice(payload["session_ids"]), boolValue(payload["scheduled"], false))
 	if err != nil {
-		s.failSunnyHealthTask(task, err.Error())
+		task.Status = TaskFailed
+		task.Error = err.Error()
+		task.ErrorCount = task.ProgressTotal
+		task.FinishedAt = sql.NullTime{Time: time.Now(), Valid: true}
+		s.db.Save(task)
+		s.appendTaskEvent(task.ID, err.Error(), "log", "error", nil)
 		return
 	}
-	result := map[string]any{"requested": len(candidates), "checked": 0, "alive": 0, "banned": 0, "failed": 0, "skipped": skipped, "items": []any{}}
-	if len(candidates) == 0 {
-		s.completeSunnyHealthTask(task, result)
-		return
+	type healthOutcome struct {
+		Candidate sunnyHealthCandidate
+		Status    string
+		Message   string
+		CheckedAt time.Time
 	}
-	proxyURL := s.sunnyMailboxProxyURL()
-	concurrency := s.sunnyHealthCheckConcurrency()
-	items := make([]any, 0, len(candidates))
-	results := streamSunnyWorkerPoolContext(ctx, candidates, concurrency, func(candidate sunnyHealthCandidate) sunnyHealthResult {
-		if candidate.Error != "" {
-			return sunnyHealthResult{SessionID: candidate.SessionID, Email: candidate.Email, Error: candidate.Error}
+	results := streamSunnyWorkerPoolContext(ctx, candidates, s.sunnyHealthCheckConcurrency(), func(candidate sunnyHealthCandidate) healthOutcome {
+		now := time.Now()
+		token := firstText(candidate.AccessToken, sunnyAccessTokenFromSessionJSON(candidate.SessionJSON))
+		expiry := sunnyAccessTokenExpiry(token, candidate.ExpiresAt)
+		outcome := healthOutcome{Candidate: candidate, CheckedAt: now}
+		switch {
+		case token == "":
+			outcome.Status, outcome.Message = "failed", "账户缺少 Access Token"
+		case !expiry.Valid:
+			outcome.Status, outcome.Message = "failed", "无法确定 Access Token 的过期时间"
+		case !expiry.Time.After(now):
+			outcome.Status, outcome.Message = "expired", "AT无效或已过期"
+		default:
+			outcome.Status, outcome.Message = "not_expired", "AT未过期"
 		}
-		var subjects []string
-		var fetchErr error
-		meter := &sunnyTrafficMeter{}
-		if candidate.MailboxType == "remail" {
-			var latest map[string]any
-			latest, fetchErr = remailLatestMail(candidate.AccessKey, candidate.Email, 5)
-			if fetchErr == nil {
-				subjects = []string{text(latest["subject"]), text(latest["body"])}
-				if rawItems, ok := latest["items"].([]map[string]any); ok && len(rawItems) > 0 {
-					subjects = append(subjects, text(rawItems[0]["subject"]), text(rawItems[0]["body"]), text(rawItems[0]["body_preview"]))
-				} else if rawItems, ok := latest["items"].([]any); ok && len(rawItems) > 0 {
-					if item, itemOK := rawItems[0].(map[string]any); itemOK {
-						subjects = append(subjects, text(item["subject"]), text(item["body"]), text(item["body_preview"]))
-					}
-				}
-			}
-		} else if candidate.MailboxType == "apple" {
-			subjects, fetchErr = fetchURLAPIMailSubjects(candidate.Email, candidate.AccessKey, 5, proxyURL)
-		} else if strings.TrimSpace(proxyURL) != "" {
-			var token string
-			for _, endpoint := range hotmailGraphTokenEndpoints {
-				token, fetchErr = refreshHotmailAccessTokenFromEndpoint(candidate.ClientID, candidate.RefreshToken, endpoint, proxyURL, meter)
-				if fetchErr == nil {
-					subjects, fetchErr = fetchMailSubjectsViaGraphWithMeter(token, 5, proxyURL, meter)
-					break
-				}
-			}
-		} else {
-			subjects, fetchErr = sunnyFetchOutlookMailSubjects(candidate.Email, candidate.ClientID, candidate.RefreshToken, 5, proxyURL)
-		}
-		trafficBytes := meter.totalBytes()
-		if fetchErr != nil {
-			return sunnyHealthResult{SessionID: candidate.SessionID, Email: candidate.Email, Error: fetchErr.Error(), TrafficBytes: trafficBytes}
-		}
-		banned := false
-		for _, subject := range subjects {
-			if sunnyHealthBanMarker.MatchString(subject) {
-				banned = true
-				break
-			}
-		}
-		return sunnyHealthResult{SessionID: candidate.SessionID, Email: candidate.Email, Banned: banned, Checked: true, TrafficBytes: trafficBytes}
+		return outcome
 	})
+	items := make([]any, 0, len(candidates))
+	counts := map[string]int{"not_expired": 0, "expired": 0, "failed": 0}
 	for outcome := range results {
 		if ctx.Err() != nil {
 			break
 		}
-		s.recordSunnyProxyTraffic(outcome.SessionID, outcome.Email, outcome.TrafficBytes)
-		item := map[string]any{"email": outcome.Email, "status": "alive"}
-		item["proxy_traffic_bytes"] = outcome.TrafficBytes
-		if outcome.Error != "" {
-			now := time.Now()
-			result["failed"] = result["failed"].(int) + 1
-			item["status"] = "failed"
-			item["error"] = outcome.Error
-			s.appendAccountTaskEvent(task.ID, outcome.Email, "health", "health.check_failed", fmt.Sprintf("账户 %s 测活失败：%s", outcome.Email, outcome.Error), "warning", map[string]any{"error": outcome.Error})
-			if unifiedSunnyIdentities(s.db) {
-				s.db.Table("sunny_identities").Where("session_id = ?", outcome.SessionID).Updates(map[string]any{
-					"last_health_checked_at": now, "updated_at": now,
-					"health_check_status": "failed", "health_check_error": outcome.Error,
-				})
-			} else {
-				s.db.Model(&SunnyMailbox{}).Where("email = ?", outcome.Email).UpdateColumns(map[string]any{"last_health_checked_at": now, "updated_at": now})
-				s.db.Model(&SunnyAccount{}).Where("email = ?", outcome.Email).UpdateColumns(map[string]any{"last_health_checked_at": now, "updated_at": now})
-				s.db.Model(&SunnySession{}).Where("email = ?", outcome.Email).Updates(map[string]any{"health_check_status": "failed", "health_check_error": outcome.Error})
-			}
-		} else {
-			result["checked"] = result["checked"].(int) + 1
-			now := time.Now()
-			if outcome.Banned {
-				result["banned"] = result["banned"].(int) + 1
-				item["status"] = "banned"
-				s.appendAccountTaskEvent(task.ID, outcome.Email, "health", "health.banned", fmt.Sprintf("账户 %s：已封禁", outcome.Email), "warning", nil)
-				if unifiedSunnyIdentities(s.db) {
-					s.db.Table("sunny_identities").Where("session_id = ?", outcome.SessionID).Updates(map[string]any{
-						"last_health_checked_at": now, "status": "已封禁", "status_changed_at": now,
-						"last_error": "测活邮件内容明确显示账户已封禁或停用", "updated_at": now,
-						"account_status": "已封禁", "account_status_changed_at": now,
-						"account_error":       "测活邮件内容明确显示账户已封禁或停用",
-						"health_check_status": "banned", "health_check_error": "",
-					})
-				} else {
-					s.db.Model(&SunnyMailbox{}).Where("email = ?", outcome.Email).UpdateColumns(map[string]any{
-						"last_health_checked_at": now, "status": "已封禁", "status_changed_at": now,
-						"last_error": "测活邮件内容明确显示账户已封禁或停用", "updated_at": now,
-					})
-					s.db.Model(&SunnyAccount{}).Where("email = ?", outcome.Email).UpdateColumns(map[string]any{
-						"last_health_checked_at": now, "status": "已封禁", "status_changed_at": now,
-						"last_error": "测活邮件内容明确显示账户已封禁或停用", "updated_at": now,
-					})
-					s.db.Model(&SunnySession{}).Where("email = ?", outcome.Email).Updates(map[string]any{
-						"health_check_status": "banned", "health_check_error": "",
-					})
-				}
-			} else {
-				result["alive"] = result["alive"].(int) + 1
-				item["status"] = "alive"
-				s.appendAccountTaskEvent(task.ID, outcome.Email, "health", "health.alive", fmt.Sprintf("账户 %s：存活", outcome.Email), "info", nil)
-				if unifiedSunnyIdentities(s.db) {
-					s.db.Table("sunny_identities").Where("session_id = ?", outcome.SessionID).Updates(map[string]any{
-						"last_health_checked_at": now, "health_check_status": "alive", "health_check_error": "",
-					})
-				} else {
-					// A successful health check is not a mailbox edit or an account status change.
-					s.db.Model(&SunnyMailbox{}).Where("email = ?", outcome.Email).UpdateColumn("last_health_checked_at", now)
-					s.db.Model(&SunnyAccount{}).Where("email = ?", outcome.Email).UpdateColumn("last_health_checked_at", now)
-					s.db.Model(&SunnySession{}).Where("email = ?", outcome.Email).Updates(map[string]any{"health_check_status": "alive", "health_check_error": ""})
-				}
-			}
+		candidate := outcome.Candidate
+		status, message := outcome.Status, outcome.Message
+		healthStatus, healthError := status, ""
+		// Keep the scheduled AT check's existing eligibility for accounts with an unexpired token.
+		if status == "not_expired" {
+			healthStatus = "alive"
 		}
+		if status == "failed" {
+			healthError = message
+		}
+		if err := s.persistSunnyHealthCheck(candidate, healthStatus, healthError, outcome.CheckedAt); err != nil {
+			status, message = "failed", fmt.Sprintf("保存测活结果失败：%v", err)
+		}
+		counts[status]++
+		item := map[string]any{"session_id": candidate.SessionID, "email": candidate.Email, "status": status}
+		level := "info"
+		if status != "not_expired" {
+			level = "warning"
+		}
+		if status == "failed" {
+			item["error"] = message
+		}
+		s.appendAccountTaskEvent(task.ID, candidate.Email, "health", "health."+status, fmt.Sprintf("账户 %s：%s", candidate.Email, message), level, item)
 		items = append(items, item)
-		current := task.ProgressCurrent + 1
-		task.ProgressCurrent = current
-		s.persistTaskProgress(task, intValue(result["alive"], 0)+intValue(result["banned"], 0), intValue(result["failed"], 0), time.Now())
+		task.ProgressCurrent++
+		s.persistTaskProgress(task, counts["not_expired"]+counts["expired"], counts["failed"], outcome.CheckedAt)
 	}
-	result["items"] = items
+	checked := counts["not_expired"] + counts["expired"]
+	result := map[string]any{
+		"requested": len(candidates), "checked": checked, "not_expired": counts["not_expired"],
+		"expired": counts["expired"], "failed": counts["failed"], "skipped": skipped, "items": items,
+	}
 	if s.finishCancelledTask(task, result, "用户已停止账户测活任务") {
 		return
 	}
-	s.completeSunnyHealthTask(task, result)
-}
-
-func (s *Server) failSunnyHealthTask(task *Task, message string) {
-	task.Status = TaskFailed
-	task.Error = message
-	task.ErrorCount = task.ProgressTotal
-	task.FinishedAt = sql.NullTime{Time: time.Now(), Valid: true}
-	task.ResultJSON = dumpJSON(map[string]any{"requested": task.ProgressTotal, "checked": 0, "alive": 0, "banned": 0, "failed": task.ProgressTotal, "skipped": 0})
-	s.db.Save(task)
-	s.appendTaskEvent(task.ID, message, "log", "error", nil)
-}
-
-func (s *Server) completeSunnyHealthTask(task *Task, result map[string]any) {
 	task.Status = TaskSucceeded
-	task.SuccessCount = intValue(result["alive"], 0) + intValue(result["banned"], 0)
-	task.ErrorCount = intValue(result["failed"], 0)
+	task.SuccessCount = checked
+	task.ErrorCount = counts["failed"]
 	task.ResultJSON = dumpJSON(result)
 	task.FinishedAt = sql.NullTime{Time: time.Now(), Valid: true}
 	s.db.Save(task)
 	s.appendTaskEvent(task.ID, "账户测活任务完成", "log", "info", result)
+}
+
+func (s *Server) persistSunnyHealthCheck(candidate sunnyHealthCandidate, status, detail string, checkedAt time.Time) error {
+	updates := map[string]any{"health_check_status": status, "health_check_error": detail}
+	if unifiedSunnyIdentities(s.db) {
+		updates["last_health_checked_at"] = checkedAt
+		return updateSunnyIdentitySessionByID(s.db, candidate.SessionID, updates).Error
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&SunnySession{}).Where("id = ?", candidate.SessionID).UpdateColumns(updates).Error; err != nil {
+			return err
+		}
+		if candidate.MailboxID != 0 {
+			if err := tx.Model(&SunnyMailbox{}).Where("id = ?", candidate.MailboxID).UpdateColumn("last_health_checked_at", checkedAt).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Model(&SunnyAccount{}).Where("id = ?", candidate.AccountID).UpdateColumn("last_health_checked_at", checkedAt).Error
+	})
 }
 
 func fetchOutlookMailSubjects(emailAddr, clientID, refreshToken string, limit int, proxyURL string) ([]string, error) {

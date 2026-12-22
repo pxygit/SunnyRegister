@@ -982,7 +982,7 @@ func (s *Server) auditCompletedTasks() {
 func auditTaskResultSummary(raw string) map[string]any {
 	result := jsonMap(raw)
 	summary := map[string]any{}
-	for _, key := range []string{"requested", "checked", "alive", "banned", "subscribed", "not_subscribed", "failed", "skipped", "success", "imported", "refreshed"} {
+	for _, key := range []string{"requested", "checked", "not_expired", "expired", "alive", "banned", "subscribed", "not_subscribed", "failed", "skipped", "success", "imported", "refreshed"} {
 		if value, ok := result[key]; ok {
 			summary[key] = intValue(value, 0)
 		}
