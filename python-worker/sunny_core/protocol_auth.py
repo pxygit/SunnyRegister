@@ -1391,8 +1391,8 @@ class ProtocolRegistrationFlow:
                         state = self._verify_login_password(continue_url or self.auth_page_url)
                         login_secret_attempted = True
                     except ProtocolLoginSecretRejected as exc:
-                        self.log(f"[认证] LS 密码验证失败，将改用邮箱凭证登录重试：{str(exc)[:220]}")
-                        state = self._verify_email(continue_url, min_timestamp=auth_started_at)
+                        self.log(f"[认证] LS 密码验证失败，官方未返回邮箱验证状态，停止当前 LS 登录：{str(exc)[:220]}")
+                        raise
                 else:
                     if self.account.chatgpt_password or self.account.totp_secret:
                         self.log("[认证] 登录密钥不完整，本次继续使用邮箱凭证登录")
@@ -1409,12 +1409,16 @@ class ProtocolRegistrationFlow:
                 credential_complete = True
 
             if not credential_complete:
-                state = self._verify_email(
-                    continue_url,
-                    request_code=(page_type != "email_otp_send") and not initial_otp_redirect,
-                    load_page=not initial_otp_redirect,
-                    min_timestamp=auth_started_at,
-                )
+                if self._is_email_verification_state(state):
+                    state = self._verify_email(
+                        continue_url,
+                        request_code=(page_type != "email_otp_send") and not initial_otp_redirect,
+                        load_page=not initial_otp_redirect,
+                        min_timestamp=auth_started_at,
+                    )
+                    credential_complete = True
+                else:
+                    self.log("[认证] 官方未返回邮箱验证状态，跳过邮箱验证码并继续协议登录")
 
             # Registration can reach the password page after email OTP validation.
             # The initial auth response may be email_otp_verification, so handle
@@ -1438,10 +1442,12 @@ class ProtocolRegistrationFlow:
             try:
                 state = self._complete_mfa(state)
             except ProtocolLoginSecretRejected as exc:
-                if not login_secret_attempted:
-                    raise
-                self.log(f"[认证] LS 2FA 验证失败，将重新初始化并使用邮箱凭证登录：{str(exc)[:220]}")
-                state = self._restart_with_email_login(time.time() - 5)
+                if login_secret_attempted:
+                    self.log(f"[认证] LS 2FA 验证失败，官方未返回邮箱验证状态，停止当前 LS 登录：{str(exc)[:220]}")
+                raise
+            # Complete mailbox OTP only when the server explicitly returns the
+            # email-verification state after password/TOTP.
+            state = self._complete_login_challenges(state, auth_started_at)
             self._require_completed_verification(state)
             page_type = self._page_type(state)
             continue_url = str(state.get("continue_url") or continue_url)
@@ -1451,6 +1457,7 @@ class ProtocolRegistrationFlow:
             else:
                 self.auth_action = "login"
             state = self._select_workspace(state)
+            state = self._complete_login_challenges(state, auth_started_at)
             self._require_completed_verification(state)
             continue_url = str(state.get("continue_url") or continue_url)
             result = self._finish_session(continue_url)

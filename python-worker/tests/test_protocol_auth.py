@@ -697,23 +697,47 @@ def test_protocol_password_only_login_uses_saved_password_before_adding_2fa() ->
     {"page": {"type": "email_otp_send"}},
     {"continue_url": "https://example.org/email-verification/?test=1"},
 ])
-def test_extra_verification_never_reads_a_previous_session(pending):
-    account = MailAccount("user@example.org", "", "", "", "", chatgpt_password="sample")
+def test_extra_verification_reads_mailbox_only_when_server_returns_email_state(pending):
+    account = MailAccount("user@example.org", "", "", "", "", chatgpt_password="sample", totp_secret="JBSWY3DPEHPK3PXP")
     flow = ProtocolRegistrationFlow(account, existing_account=True, session=FakeSession([]))
     flow.auth_page_url = "https://example.org/log-in/password"
     flow._start_next_auth = Mock()
     flow._authorize_email = Mock(return_value={"page": {"type": "login_password"}})
     flow._verify_login_password = Mock(return_value={"page": {"type": "mfa_challenge"}})
     flow._complete_mfa = Mock(return_value=pending)
-    flow._finish_session = Mock()
+    flow._verify_email = Mock(return_value={"page": {"type": "login_success"}, "continue_url": "https://chatgpt.com/callback"})
+    flow._select_workspace = Mock(side_effect=lambda state: state)
+    flow._finish_session = Mock(return_value={"access_token": "access", "session_json": {"accessToken": "access"}})
+
+    with patch("sunny_core.protocol_auth.create_mailbox_reader", FakeReader):
+        result = flow.run()
+
+    assert result["access_token"] == "access"
+    flow._verify_email.assert_called_once()
+    flow._finish_session.assert_called_once()
+
+
+def test_successful_ls_login_does_not_read_mailbox_when_server_returns_login_success():
+    account = MailAccount("user@example.org", "", "", "", "", chatgpt_password="sample", totp_secret="JBSWY3DPEHPK3PXP")
+    flow = ProtocolRegistrationFlow(account, existing_account=True, session=FakeSession([]))
+    flow.auth_page_url = "https://example.org/log-in/password"
+    flow._start_next_auth = Mock()
+    flow._authorize_email = Mock(return_value={"page": {"type": "login_password"}})
+    flow._verify_login_password = Mock(return_value={"page": {"type": "mfa_challenge"}})
+    flow._complete_mfa = Mock(return_value={"page": {"type": "login_success"}, "continue_url": "https://chatgpt.com/callback"})
     flow._verify_email = Mock()
-    with pytest.raises(ProtocolRegistrationError, match="additional_verification_required"):
-        flow.run()
-    flow._finish_session.assert_not_called()
+    flow._select_workspace = Mock(side_effect=lambda state: state)
+    flow._finish_session = Mock(return_value={"access_token": "access", "session_json": {"accessToken": "access"}})
+
+    with patch("sunny_core.protocol_auth.create_mailbox_reader", FakeReader):
+        result = flow.run()
+
+    assert result["access_token"] == "access"
     flow._verify_email.assert_not_called()
+    flow._finish_session.assert_called_once()
 
 
-def test_protocol_rejected_password_falls_back_to_mailbox_otp() -> None:
+def test_protocol_rejected_password_does_not_force_mailbox_otp():
     account = MailAccount(
         "user@outlook.com", "mail-password", "client", "refresh", "raw",
         chatgpt_password="ChatGPT-password", totp_secret="JBSWY3DPEHPK3PXP",
@@ -726,21 +750,16 @@ def test_protocol_rejected_password_falls_back_to_mailbox_otp() -> None:
         "continue_url": "https://auth.openai.com/log-in/password",
     }
     flow._verify_login_password = Mock(side_effect=ProtocolLoginSecretRejected("HTTP 401 wrong password"))
-    flow._verify_email = Mock(return_value={"page": {"type": "login_success"}, "continue_url": "https://chatgpt.com/callback"})
-    flow._finish_session = lambda _url: {
-        "access_token": "access", "session_json": {"accessToken": "access"},
-        "auth_action": "login", "protocol_traffic": flow.traffic.snapshot(),
-    }
+    flow._verify_email = Mock()
 
-    with patch("sunny_core.protocol_auth.create_mailbox_reader", FakeReader):
-        result = flow.run()
+    with pytest.raises(ProtocolLoginSecretRejected):
+        flow.run()
 
-    assert result["access_token"] == "access"
     flow._verify_login_password.assert_called_once()
-    flow._verify_email.assert_called_once()
+    flow._verify_email.assert_not_called()
 
 
-def test_protocol_rejected_totp_restarts_with_mailbox_otp() -> None:
+def test_protocol_rejected_totp_does_not_force_mailbox_otp():
     account = MailAccount(
         "user@outlook.com", "mail-password", "client", "refresh", "raw",
         chatgpt_password="ChatGPT-password", totp_secret="JBSWY3DPEHPK3PXP",
@@ -757,19 +776,14 @@ def test_protocol_rejected_totp_restarts_with_mailbox_otp() -> None:
         "continue_url": "https://auth.openai.com/mfa-challenge/factor",
     })
     flow._complete_mfa = Mock(side_effect=ProtocolLoginSecretRejected("HTTP 401 wrong code"))
-    flow._restart_with_email_login = Mock(return_value={
-        "page": {"type": "login_success"}, "continue_url": "https://chatgpt.com/callback",
-    })
-    flow._finish_session = lambda _url: {
-        "access_token": "access", "session_json": {"accessToken": "access"},
-        "auth_action": "login", "protocol_traffic": flow.traffic.snapshot(),
-    }
+    flow._restart_with_email_login = Mock()
+    flow._verify_email = Mock()
 
-    with patch("sunny_core.protocol_auth.create_mailbox_reader", FakeReader):
-        result = flow.run()
+    with pytest.raises(ProtocolLoginSecretRejected):
+        flow.run()
 
-    assert result["access_token"] == "access"
-    flow._restart_with_email_login.assert_called_once()
+    flow._restart_with_email_login.assert_not_called()
+    flow._verify_email.assert_not_called()
 
 
 def test_protocol_account_deactivated_after_password_does_not_enter_totp() -> None:
