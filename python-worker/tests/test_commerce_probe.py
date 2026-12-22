@@ -31,12 +31,47 @@ def test_probe_trial_does_not_run_checkout() -> None:
     ):
         result = probe_trial("token", "http://register-proxy")
 
-    assert result["trial"] == {"state": "eligible", "http": 200, "error": ""}
+    assert result["trial"] == {"offer": "plus-1-month-free", "state": "eligible", "http": 200, "error": ""}
     assert session.proxies == {
         "http": "http://register-proxy",
         "https": "http://register-proxy",
     }
     payment_probe.assert_not_called()
+
+
+def test_discount_uses_selected_offer_and_rejects_wrong_coupon() -> None:
+    session = MagicMock()
+    offer = "plus-2-months-50-pct-off"
+    session.get.side_effect = [
+        response(200, {"coupon": offer, "state": "eligible"}),
+        response(200, {"coupon": "plus-1-month-free", "state": "eligible"}),
+    ]
+    with patch("sunny_core.commerce_probe.curl_requests.Session", return_value=session):
+        result = probe_trial("token", offer=offer)["trial"]
+        assert result["offer"] == offer and result["state"] == "eligible"
+        assert f"coupon={offer}&" in session.get.call_args.args[0]
+        mismatch = probe_trial("token", offer=offer)["trial"]
+        assert not mismatch["state"] and mismatch["error"]
+
+
+def test_team_uses_personal_account_and_requires_matching_coupon() -> None:
+    session = MagicMock()
+    offer = "team-1-month-free"
+    accounts = response(200, {"accounts": {
+        "biz": {"account": {"structure": "workspace"}},
+        "default": {"account": {"structure": "personal", "account_id": "personal-id"}},
+    }})
+    session.get.side_effect = [
+        accounts, response(200, {"coupon": offer, "state": "eligible"}),
+        accounts, response(200, {"state": "eligible"}),
+        response(401, {}),
+    ]
+    with patch("sunny_core.commerce_probe.curl_requests.Session", return_value=session):
+        assert probe_trial("token", offer=offer)["trial"]["state"] == "eligible"
+        assert session.get.call_args.kwargs["headers"]["ChatGPT-Account-ID"] == "personal-id"
+        assert not probe_trial("token", offer=offer)["trial"]["state"]
+        assert probe_trial("token", offer=offer)["trial"]["http"] == 401
+        assert session.get.call_count == 5
 
 
 def test_probe_payment_methods_only_runs_checkout_for_requested_country() -> None:

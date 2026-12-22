@@ -11,8 +11,8 @@ import (
 // These fields determine which rows match. Loading the entire session snapshot,
 // payment history and other large columns is only necessary for the visible page.
 type sunnySessionFilters struct {
-	status, plan, trial string
-	countries, methods  []string
+	status, plan, trial, offer string
+	countries, methods         []string
 }
 
 func sunnySessionStatus(mailboxID uint, mailboxStatus, accountStatus string) string {
@@ -31,15 +31,15 @@ func sunnySessionPaymentMethods(raw string) []string {
 }
 
 func (f sunnySessionFilters) active() bool {
-	return f.status != "" || f.plan != "" || f.trial != "" || len(f.countries) != 0 || len(f.methods) != 0
+	return f.status != "" || f.plan != "" || f.trial != "" || f.offer != "" || len(f.countries) != 0 || len(f.methods) != 0
 }
 
 func (f sunnySessionFilters) matchingIDs(query *gorm.DB, order string) ([]uint, error) {
 	fields := "session_id, mailbox_id, status, account_status"
-	if f.trial != "" || f.plan != "" {
+	if f.trial != "" || f.plan != "" || f.offer != "" {
 		fields += ", account_type, trial_eligibility, " + sunnyFallbackPlanColumn
 	}
-	if len(f.countries) > 0 {
+	if len(f.countries) > 0 || f.offer != "" {
 		fields += ", trial_country_results_json"
 	}
 	if len(f.methods) > 0 {
@@ -59,17 +59,23 @@ func (f sunnySessionFilters) matchingIDs(query *gorm.DB, order string) ([]uint, 
 		if f.status != "" && status != f.status {
 			continue
 		}
-		if f.plan != "" || f.trial != "" {
+		if f.plan != "" || f.trial != "" || f.offer != "" {
 			plan := sunnySessionDisplayPlan(row.AccountType, row.SessionJSON)
 			if f.plan != "" && plan != f.plan {
 				continue
 			}
-			if f.trial != "" && (!sunnyTrialApplies(status, plan) || normalizeSunnyTrialEligibility(row.TrialEligibility) != f.trial) {
+			if (f.trial != "" || f.offer != "") && !sunnyTrialApplies(status, plan) {
+				continue
+			}
+			if f.trial != "" && normalizeSunnyTrialEligibility(row.TrialEligibility) != f.trial {
 				continue
 			}
 		}
-		if len(f.countries) > 0 && !sunnyHasAllEligibleTrialCountries(sunnyTrialCountryResults(row.TrialCountryResultsJSON, "{}"), f.countries) {
-			continue
+		if f.offer != "" || len(f.countries) > 0 {
+			// Existing country-only queries (checkout) refer to free Plus.
+			if !readTrialOffers(row.TrialCountryResultsJSON).matches(fallback(f.offer, sunnyFreePlus), row.TrialEligibility, f.countries) {
+				continue
+			}
 		}
 		if len(f.methods) > 0 && !sunnyHasAllPaymentMethods(sunnySessionPaymentMethods(row.Methods), f.methods) {
 			continue
@@ -84,6 +90,9 @@ func (s *Server) sunnySessionList(q url.Values) (map[string]any, error) {
 	filters := sunnySessionFilters{
 		plan: normalizeSunnyPlanType(q.Get("plan_type")), trial: normalizeSunnyTrialFilter(q.Get("trial_eligibility")),
 		countries: normalizeSunnyTrialCountryFilter(q.Get("trial_countries")), methods: normalizeSunnyPaymentMethodFilter(q.Get("payment_methods")),
+	}
+	if offer := strings.TrimSpace(q.Get("trial_offer")); offer != "all" || len(filters.countries) > 0 {
+		filters.offer = offer
 	}
 	if status := strings.TrimSpace(q.Get("status")); status != "" {
 		filters.status = normalizeSunnyMailboxCountStatus(status)

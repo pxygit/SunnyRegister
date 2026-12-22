@@ -12,7 +12,7 @@ from .browser_traffic import ProxyTrafficMeter, use_traffic_meter
 
 TRIAL_URL = (
     "https://chatgpt.com/backend-api/promo_campaign/check_coupon"
-    "?coupon=plus-1-month-free&is_coupon_from_query_param=true"
+    "?coupon={offer}&is_coupon_from_query_param=true"
 )
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:144.0) Gecko/20100101 Firefox/144.0"
 STRIPE_HOSTED_PAYMENT_COUNTRIES = {"SG", "MY", "TH", "IN", "JP", "BR", "NL", "PL", "PT"}
@@ -191,11 +191,46 @@ def _task_style_payment_probe(
             close()
 
 
-def probe_trial(access_token: str, proxy_url: str = "") -> dict[str, Any]:
+def _trial_personal_id(payload: dict[str, Any]) -> str:
+    accounts = payload.get("accounts")
+    if not isinstance(accounts, dict):
+        return ""
+    for key, row in accounts.items():
+        account = row.get("account", row) if isinstance(row, dict) else None
+        if isinstance(account, dict) and account.get("structure") == "personal":
+            identifier = str(account.get("account_id") or account.get("id") or key).strip()
+            if identifier and identifier != "default":
+                return identifier
+    return ""
+
+
+def _trial_response(session: Any, token: str, offer: str) -> dict[str, Any]:
+    headers = _headers(token)
+    if offer == "team-1-month-free":
+        response = _request_with_retry(lambda: session.get(
+            "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27", headers=headers.copy(), timeout=30,
+        ))
+        payload, error = _safe_json(response)
+        personal_id = _trial_personal_id(payload)
+        if response.status_code != 200 or not personal_id:
+            return {"state": "", "http": response.status_code, "error": error or "Personal account unavailable"}
+        headers["ChatGPT-Account-ID"] = personal_id
+    response = _request_with_retry(lambda: session.get(TRIAL_URL.format(offer=offer), headers=headers, timeout=30))
+    payload, error = _safe_json(response)
+    actual = str(payload.get("coupon") or "").strip()
+    if response.status_code == 200 and actual != offer and (actual or offer == "team-1-month-free"):
+        error = error or "Coupon mismatch"
+    state = str(payload.get("state") or payload.get("status") or "").strip().lower()
+    if isinstance(payload.get("eligible"), bool):
+        state = "eligible" if payload["eligible"] else "ineligible"
+    return {"state": state if response.status_code == 200 and not error else "", "http": response.status_code, "error": error}
+
+
+def probe_trial(access_token: str, proxy_url: str = "", offer: str = "plus-1-month-free") -> dict[str, Any]:
     token = str(access_token or "").strip()
     if not token:
         return {
-            "trial": {"state": "", "http": 0, "error": "missing access token"},
+            "trial": {"offer": offer, "state": "", "http": 0, "error": "missing access token"},
             "traffic": {"requests": 0, "total_bytes": 0},
         }
     selected_proxy = str(proxy_url or "").strip()
@@ -206,19 +241,13 @@ def probe_trial(access_token: str, proxy_url: str = "") -> dict[str, Any]:
         operation="commerce_trial",
     )
     result: dict[str, Any] = {
-        "trial": {"state": "", "http": 0, "error": ""},
+        "trial": {"offer": offer, "state": "", "http": 0, "error": ""},
         "traffic": {"requests": 0, "total_bytes": 0},
     }
     try:
         try:
             with use_traffic_meter(meter):
-                response = _request_with_retry(lambda: session.get(TRIAL_URL, headers=_headers(token), timeout=30))
-            payload, error = _safe_json(response)
-            result["trial"] = {
-                "state": str(payload.get("state") or "").strip().lower(),
-                "http": response.status_code,
-                "error": error,
-            }
+                result["trial"].update(_trial_response(session, token, offer))
         except Exception as exc:
             result["trial"]["error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
         result["traffic"] = meter.snapshot()

@@ -380,6 +380,7 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 	if row.PaymentProbedAt != nil {
 		methodsJSON = row.PaymentProbeMethodsJSON
 	}
+	offers := readTrialOffers(row.TrialCountryResultsJSON)
 	methods := sunnySessionPaymentMethods(methodsJSON)
 	probes := map[string]any{}
 	if err := json.Unmarshal([]byte(fallback(row.PaymentProbeResultsJSON, "{}")), &probes); err != nil {
@@ -393,7 +394,8 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 		"id": row.ID, "account_id": row.AccountID, "mailbox_id": row.MailboxID, "email": strings.TrimSpace(row.Email),
 		"status": status, "plan_type": plan,
 		"trial_eligibility": normalizeSunnyTrialEligibility(row.TrialEligibility), "group_id": row.GroupID, "group_name": groups[row.GroupID],
-		"trial_country_results": sunnyTrialCountryResults(row.TrialCountryResultsJSON, "{}"),
+		"trial_country_results": offers[sunnyFreePlus],
+		"trial_offer_results":   offers,
 		"checkout_result":       sunnyCheckoutResultJSON(row.CheckoutResultJSON), "payment_methods": methods, "payment_probe_results": probes,
 		"payment_probe_error": row.PaymentProbeError, "payment_probed_at": nullableTime(row.PaymentProbedAt != nil, pointerTime(row.PaymentProbedAt)),
 		"phone_bound":  sunnyPhoneBindingCompleted(row.PhoneNumber, row.AccountStatus, row.Status),

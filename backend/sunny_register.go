@@ -3321,6 +3321,7 @@ func (s *Server) serializeSunnySession(sess SunnySession, accounts map[string]Su
 	accessToken := sunnyPreferredAccessToken(sess.AccessToken, sunnyAccessTokenFromSessionJSON(sess.SessionJSON), acc.AccessToken)
 	expiresAt := sunnyAccessTokenExpiry(accessToken, sess.ExpiresAt)
 	trialEligibility := sunnyTrialEligibilityFor(acc.TrialEligibility, mb.TrialEligibility)
+	offers := readTrialOffers(mb.TrialCountryResultsJSON, acc.TrialCountryResultsJSON)
 	trialCheckedAt := acc.TrialCheckedAt
 	if trialCheckedAt == nil {
 		trialCheckedAt = mb.TrialCheckedAt
@@ -3336,7 +3337,8 @@ func (s *Server) serializeSunnySession(sess SunnySession, accounts map[string]Su
 		"rebind_email":          fallback(strings.TrimSpace(mb.RebindEmail), strings.TrimSpace(acc.RebindEmail)),
 		"rebind_mailbox_api":    fallback(mb.RebindMailboxAPI, acc.RebindMailboxAPI),
 		"trial_eligibility":     trialEligibility,
-		"trial_country_results": sunnyTrialCountryResults(acc.TrialCountryResultsJSON, mb.TrialCountryResultsJSON),
+		"trial_country_results": offers[sunnyFreePlus],
+		"trial_offer_results":   offers,
 		"access_token":          accessToken, "refresh_token": refreshToken, "id_token": sess.IDToken,
 		"session_json": sess.SessionJSON, "storage_state_json": sess.StorageStateJSON,
 		"raw_mailbox_line": raw,
@@ -3373,24 +3375,6 @@ func sunnyPreferredAccessToken(values ...string) string {
 	return best
 }
 
-func sunnyTrialCountryResults(accountJSON, mailboxJSON string) map[string]string {
-	result := map[string]string{}
-	for _, raw := range []string{accountJSON, mailboxJSON} {
-		var values map[string]string
-		if json.Unmarshal([]byte(raw), &values) != nil {
-			continue
-		}
-		for country, eligibility := range values {
-			country = strings.ToUpper(strings.TrimSpace(country))
-			eligibility = normalizeSunnyTrialEligibility(eligibility)
-			if country != "" && eligibility != sunnyTrialUnknown {
-				result[country] = eligibility
-			}
-		}
-	}
-	return result
-}
-
 func normalizeSunnyTrialCountryFilter(value string) []string {
 	countries := make([]string, 0)
 	seen := map[string]bool{}
@@ -3418,22 +3402,6 @@ func normalizeSunnyRebindEmailFilter(value string) string {
 	}
 }
 
-func sunnyHasAllEligibleTrialCountries(value any, required []string) bool {
-	if len(required) == 0 {
-		return true
-	}
-	results, ok := value.(map[string]string)
-	if !ok {
-		return false
-	}
-	for _, country := range required {
-		if normalizeSunnyTrialEligibility(results[country]) != sunnyTrialEligible {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *Server) sunnyTrialCountryOptions() []string {
 	type row struct {
 		TrialCountryResultsJSON string `gorm:"column:trial_country_results_json"`
@@ -3446,9 +3414,9 @@ func (s *Server) sunnyTrialCountryOptions() []string {
 	}
 	seen := map[string]bool{}
 	for _, item := range rows {
-		for country := range sunnyTrialCountryResults(item.TrialCountryResultsJSON, "{}") {
-			if normalized, err := normalizeSunnyProxyCountry(country); err == nil {
-				seen[normalized] = true
+		for _, states := range readTrialOffers(item.TrialCountryResultsJSON) {
+			for country := range states {
+				seen[country] = true
 			}
 		}
 	}

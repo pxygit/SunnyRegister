@@ -10,6 +10,7 @@ import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -129,6 +130,7 @@ class ProbeAccessTokenRequest(BaseModel):
 
 
 class ProbeTrialRequest(BaseModel):
+    offer: Literal["plus-1-month-free", "plus-1-month-50-pct-off", "plus-2-months-50-pct-off", "plus-3-months-50-pct-off", "team-1-month-free"] = "plus-1-month-free"
     access_token: str
     proxy_url: str = ""
 
@@ -254,7 +256,7 @@ def probe_trial(req: ProbeTrialRequest, authorization: str | None = Header(defau
     _check_token(authorization)
     from sunny_core.commerce_probe import probe_trial as run_probe
 
-    return run_probe(req.access_token, req.proxy_url)
+    return run_probe(req.access_token, req.proxy_url, req.offer)
 
 
 @app.post("/probe-payment-methods")

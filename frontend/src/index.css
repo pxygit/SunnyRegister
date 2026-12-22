@@ -1303,6 +1303,14 @@ button:not(:disabled):active { transform: translateY(0) scale(.985); }
 .sr-modal-body h4 { font-size:18px; font-weight:900; margin:4px 0 4px; }
 .sr-modal-body p { color:#9ca3af; margin-bottom:14px; }
 .sr-payment-country-modal { width:min(560px, 100%); border-radius:16px; }
+.sr-trial-offers { display:flex; flex-wrap:wrap; justify-content:center; gap:4px; }
+.sr-trial-offers .sr-methods-summary { margin:0; max-width:100%; padding:4px 6px; }
+.sr-trial-offer-options { margin:0 0 22px; min-width:0; }
+.sr-trial-offer-options legend { margin-bottom:10px; font-weight:600; }
+.sr-trial-offer-options > div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr)); gap:10px; }
+.sr-trial-offer-options .sr-payment-country-option { min-height:44px; padding:8px 10px; gap:8px; }
+.sr-trial-offer-options .sr-payment-country-option input { position:static; flex:none; }
+.sr-trial-offer-options .sr-payment-country-option span { font-size:13px; }
 .sr-payment-country-toolbar { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; margin-bottom:18px; }
 .sr-payment-country-toolbar p { margin:0; color:#64748b; font-size:14px; line-height:1.55; }
 .sr-payment-country-toolbar > div { display:flex; flex:none; align-items:center; gap:6px; }

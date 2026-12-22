@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,9 +26,10 @@ const (
 )
 
 var (
-	sunnyTrialCheckEndpoint = "https://chatgpt.com/backend-api/promo_campaign/check_coupon?coupon=plus-1-month-free&is_coupon_from_query_param=true"
-	sunnyCheckoutEndpoint   = "https://chatgpt.com/backend-api/payments/checkout"
-	sunnyCheckTrialOnly     = checkSunnyTrialOnly
+	sunnyTrialCheckEndpoint    = "https://chatgpt.com/backend-api/promo_campaign/check_coupon"
+	sunnyTrialAccountsEndpoint = "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27"
+	sunnyCheckoutEndpoint      = "https://chatgpt.com/backend-api/payments/checkout"
+	sunnyCheckTrialOnly        = checkSunnyTrialOnly
 )
 
 type sunnyTrialProxyContextKey struct{}
@@ -43,19 +45,11 @@ type sunnyTrialCandidate struct {
 }
 
 type sunnyTrialResult struct {
-	SessionID      uint
-	AccountID      uint
-	Email          string
-	Eligibility    string
-	TrialState     string
-	Message        string
-	TrialError     string
-	SkipReason     string
-	InvalidToken   bool
-	Retried        bool
-	CountryResults map[string]string
-	Error          string
-	TrafficBytes   int64
+	SessionID, AccountID                 uint
+	Email, TrialError, SkipReason, Error string
+	InvalidToken, Retried                bool
+	Offers                               trialOffers
+	TrafficBytes                         int64
 }
 
 type sunnyTrialProbeResult struct {
@@ -171,6 +165,40 @@ func sunnyCommerceErrorMessage(payload map[string]any, raw []byte) string {
 	return message
 }
 
+func trialPersonalID(ctx context.Context, client *http.Client, token string) (string, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sunnyTrialAccountsEndpoint, nil)
+	if err != nil {
+		return "", false, err
+	}
+	sunnyCommerceHeaders(req, token)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", resp.StatusCode == http.StatusUnauthorized, fmt.Errorf("读取个人账户失败 HTTP %d", resp.StatusCode)
+	}
+	payload, _, err := readSunnyCommerceResponse(resp)
+	if err != nil {
+		return "", false, err
+	}
+	accounts, _ := payload["accounts"].(map[string]any)
+	for key, raw := range accounts {
+		row, _ := raw.(map[string]any)
+		if account, ok := row["account"].(map[string]any); ok {
+			row = account
+		}
+		if text(row["structure"]) == "personal" {
+			id := firstText(text(row["account_id"]), text(row["id"]), key)
+			if id != "" && id != "default" {
+				return id, false, nil
+			}
+		}
+	}
+	return "", false, fmt.Errorf("未找到个人账户，无法确认 Team 资格")
+}
+
 func probeSunnyTrial(ctx context.Context, client *http.Client, accessToken string) (string, string, string, bool, error) {
 	method := http.MethodGet
 	var body io.Reader
@@ -184,6 +212,18 @@ func probeSunnyTrial(ctx context.Context, client *http.Client, accessToken strin
 		return sunnyTrialUnknown, "", "", false, err
 	}
 	sunnyCommerceHeaders(req, accessToken)
+	offer := sunnyTrialOffer(ctx)
+	query := req.URL.Query()
+	query.Set("coupon", offer)
+	query.Set("is_coupon_from_query_param", "true")
+	req.URL.RawQuery = query.Encode()
+	if offer == sunnyFreeTeam {
+		id, invalid, err := trialPersonalID(ctx, client, accessToken)
+		if err != nil {
+			return sunnyTrialUnknown, "", "", invalid, err
+		}
+		req.Header.Set("ChatGPT-Account-ID", id)
+	}
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -203,7 +243,10 @@ func probeSunnyTrial(ctx context.Context, client *http.Client, accessToken strin
 	if resp.StatusCode != http.StatusOK {
 		return sunnyTrialUnknown, "", message, false, fmt.Errorf("ChatGPT 试用接口返回 HTTP %d: %s", resp.StatusCode, fallback(message, "无法确认试用资格"))
 	}
-	state := strings.ToLower(strings.TrimSpace(text(payload["state"])))
+	if actual := text(payload["coupon"]); actual != offer && (actual != "" || offer == sunnyFreeTeam) {
+		return sunnyTrialUnknown, "", "", false, fmt.Errorf("返回的优惠条目不匹配")
+	}
+	state := strings.ToLower(firstText(text(payload["state"]), text(payload["status"])))
 	if eligible, ok := payload["eligible"].(bool); ok {
 		if eligible {
 			state = "eligible"
@@ -213,9 +256,9 @@ func probeSunnyTrial(ctx context.Context, client *http.Client, accessToken strin
 	}
 	switch state {
 	case "eligible":
-		return sunnyTrialEligible, state, fallback(message, "该账户有 ChatGPT Plus 0 元试用资格"), false, nil
+		return sunnyTrialEligible, state, fallback(message, "该账户有此优惠资格"), false, nil
 	case "not_eligible", "ineligible":
-		return sunnyTrialIneligible, state, fallback(message, "该账户没有 ChatGPT Plus 0 元试用资格"), false, nil
+		return sunnyTrialIneligible, state, fallback(message, "该账户没有此优惠资格"), false, nil
 	default:
 		return sunnyTrialUnknown, state, message, false, fmt.Errorf("ChatGPT 试用接口返回未确认状态 %q", fallback(state, "empty"))
 	}
@@ -345,7 +388,8 @@ func probeSunnyTrialViaWorker(ctx context.Context, accessToken, proxyURL string)
 	if workerURL == "" {
 		workerURL = "http://127.0.0.1:8765"
 	}
-	body, _ := json.Marshal(map[string]string{"access_token": accessToken, "proxy_url": proxyURL})
+	offer := sunnyTrialOffer(ctx)
+	body, _ := json.Marshal(map[string]string{"access_token": accessToken, "proxy_url": proxyURL, "offer": offer})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, workerURL+"/probe-trial", bytes.NewReader(body))
 	if err != nil {
 		return result, false
@@ -365,6 +409,7 @@ func probeSunnyTrialViaWorker(ctx context.Context, accessToken, proxyURL string)
 	}
 	var payload struct {
 		Trial struct {
+			Offer string `json:"offer"`
 			State string `json:"state"`
 			HTTP  int    `json:"http"`
 			Error string `json:"error"`
@@ -376,14 +421,21 @@ func probeSunnyTrialViaWorker(ctx context.Context, accessToken, proxyURL string)
 	if json.Unmarshal(raw, &payload) != nil {
 		return result, false
 	}
+	// An older worker ignores the new argument and would label every offer as free Plus.
+	if payload.Trial.Offer != offer && !(payload.Trial.Offer == "" && offer == sunnyFreePlus) {
+		return result, false
+	}
 	result.TrialState = strings.ToLower(strings.TrimSpace(payload.Trial.State))
+	if payload.Trial.HTTP != http.StatusOK || payload.Trial.Error != "" {
+		result.TrialState = ""
+	}
 	switch result.TrialState {
 	case sunnyTrialEligible:
 		result.Eligibility = sunnyTrialEligible
-		result.TrialMessage = "该账户有 ChatGPT Plus 0 元试用资格"
+		result.TrialMessage = "该账户有此优惠资格"
 	case "not_eligible", sunnyTrialIneligible:
 		result.Eligibility = sunnyTrialIneligible
-		result.TrialMessage = "该账户没有 ChatGPT Plus 0 元试用资格"
+		result.TrialMessage = "该账户没有此优惠资格"
 	default:
 		result.TrialError = fallback(strings.TrimSpace(payload.Trial.Error), fmt.Sprintf("ChatGPT 试用接口返回 HTTP %d，未提供有效状态", payload.Trial.HTTP))
 	}
@@ -549,28 +601,17 @@ func (s *Server) sunnyTrialCandidates(ids []uint) ([]sunnyTrialCandidate, error)
 	return candidates, nil
 }
 
-func mergeSunnyTrialCountryResults(accountJSON, mailboxJSON string, current map[string]string) (map[string]string, string) {
-	merged := sunnyTrialCountryResults(accountJSON, mailboxJSON)
-	for country, eligibility := range current {
-		country = strings.ToUpper(strings.TrimSpace(country))
-		eligibility = normalizeSunnyTrialEligibility(eligibility)
-		if country != "" && eligibility != sunnyTrialUnknown {
-			merged[country] = eligibility
+func (s *Server) persistSunnyTrialSidecars(candidate sunnyTrialCandidate, current trialOffers, checksFreePlus bool, checkError string, now time.Time) (trialOffers, string, error) {
+	merge := func(legacy string, history trialOffers) (map[string]any, string) {
+		history.merge(current)
+		updates := map[string]any{"trial_country_results_json": dumpJSON(history), "trial_check_error": checkError, "trial_checked_at": now}
+		// Only a free Plus check may change the legacy mailbox/checkout status.
+		if checksFreePlus {
+			legacy = trialState(history[sunnyFreePlus])
+			updates["trial_eligibility"] = legacy
 		}
+		return updates, history.state(legacy)
 	}
-	overall := sunnyTrialUnknown
-	for _, eligibility := range merged {
-		if eligibility == sunnyTrialEligible {
-			return merged, sunnyTrialEligible
-		}
-		if eligibility == sunnyTrialIneligible {
-			overall = sunnyTrialIneligible
-		}
-	}
-	return merged, overall
-}
-
-func (s *Server) persistSunnyTrialSidecars(candidate sunnyTrialCandidate, currentCountryResults map[string]string, accountUpdates, mailboxUpdates map[string]any) (map[string]string, string, error) {
 	tx := s.db.Begin()
 	if tx.Error != nil {
 		return nil, sunnyTrialUnknown, tx.Error
@@ -584,21 +625,9 @@ func (s *Server) persistSunnyTrialSidecars(candidate sunnyTrialCandidate, curren
 			tx.Rollback()
 			return nil, sunnyTrialUnknown, fmt.Errorf("账户 %s 不存在，试用资格未保存", candidate.Email)
 		}
-		mergedCountryResults, eligibility := mergeSunnyTrialCountryResults(row.TrialCountryResultsJSON, row.TrialCountryResultsJSON, currentCountryResults)
-		countryResultsJSON := dumpJSON(mergedCountryResults)
-		updates := map[string]any{
-			"trial_country_results_json": countryResultsJSON,
-			"trial_eligibility":          eligibility,
-			"trial_check_error":          "",
-			"trial_checked_at":           time.Now(),
-			"updated_at":                 time.Now(),
-			"account_updated_at":         time.Now(),
-		}
-		for key, value := range accountUpdates {
-			if key == "trial_check_error" || key == "trial_checked_at" {
-				updates[key] = value
-			}
-		}
+		history := readTrialOffers(row.TrialCountryResultsJSON)
+		updates, eligibility := merge(row.TrialEligibility, history)
+		updates["updated_at"], updates["account_updated_at"] = now, now
 		result := tx.Table("sunny_identities").Where("session_id = ?", candidate.SessionID).Updates(updates)
 		if result.Error != nil {
 			tx.Rollback()
@@ -611,7 +640,7 @@ func (s *Server) persistSunnyTrialSidecars(candidate sunnyTrialCandidate, curren
 		if err := tx.Commit().Error; err != nil {
 			return nil, sunnyTrialUnknown, err
 		}
-		return mergedCountryResults, eligibility, nil
+		return history, eligibility, nil
 	}
 	accountQuery := tx.Model(&SunnyAccount{})
 	if candidate.AccountID != 0 {
@@ -635,18 +664,14 @@ func (s *Server) persistSunnyTrialSidecars(candidate sunnyTrialCandidate, curren
 		tx.Rollback()
 		return nil, sunnyTrialUnknown, fmt.Errorf("邮箱 %s 不存在，试用资格未保存", candidate.Email)
 	}
-	mergedCountryResults, eligibility := mergeSunnyTrialCountryResults(account.TrialCountryResultsJSON, mailbox.TrialCountryResultsJSON, currentCountryResults)
-	countryResultsJSON := dumpJSON(mergedCountryResults)
-	accountUpdates["trial_country_results_json"] = countryResultsJSON
-	accountUpdates["trial_eligibility"] = eligibility
-	mailboxUpdates["trial_country_results_json"] = countryResultsJSON
-	mailboxUpdates["trial_eligibility"] = eligibility
-	accountResult := tx.Model(&SunnyAccount{}).Where("id = ?", account.ID).Updates(accountUpdates)
+	history := readTrialOffers(mailbox.TrialCountryResultsJSON, account.TrialCountryResultsJSON)
+	updates, eligibility := merge(sunnyTrialEligibilityFor(account.TrialEligibility, mailbox.TrialEligibility), history)
+	accountResult := tx.Model(&SunnyAccount{}).Where("id = ?", account.ID).Updates(updates)
 	if accountResult.Error != nil {
 		tx.Rollback()
 		return nil, sunnyTrialUnknown, accountResult.Error
 	}
-	mailboxResult := tx.Model(&SunnyMailbox{}).Where("id = ?", mailbox.ID).Updates(mailboxUpdates)
+	mailboxResult := tx.Model(&SunnyMailbox{}).Where("id = ?", mailbox.ID).Updates(updates)
 	if mailboxResult.Error != nil {
 		tx.Rollback()
 		return nil, sunnyTrialUnknown, mailboxResult.Error
@@ -654,7 +679,7 @@ func (s *Server) persistSunnyTrialSidecars(candidate sunnyTrialCandidate, curren
 	if err := tx.Commit().Error; err != nil {
 		return nil, sunnyTrialUnknown, err
 	}
-	return mergedCountryResults, eligibility, nil
+	return history, eligibility, nil
 }
 
 func (s *Server) activeSunnyTrialSessionIDs() (map[uint]bool, error) {
@@ -704,7 +729,11 @@ func (s *Server) createSunnyTrialTask(body map[string]any) (Task, error) {
 		return Task{}, fmt.Errorf("未找到需要检测试用资格的账户")
 	}
 	rawCountries, exists := body["countries"]
-	if !exists {
+	offers, err := requestedTrialOffers(body)
+	if err != nil {
+		return Task{}, err
+	}
+	if !exists || len(stringSlice(rawCountries)) == 0 {
 		return Task{}, fmt.Errorf("请至少选择一个账户检测国家")
 	}
 	groups, err := s.sunnyCommerceProxyGroups()
@@ -727,7 +756,7 @@ func (s *Server) createSunnyTrialTask(body map[string]any) (Task, error) {
 			seen[candidate.SessionID] = true
 		}
 	}
-	payload := map[string]any{"session_ids": ids, "skip_session_ids": skipSessionIDs, "countries": requestedCountries}
+	payload := map[string]any{"session_ids": ids, "skip_session_ids": skipSessionIDs, "countries": requestedCountries, "offers": offers}
 	return s.createTask(sunnyTrialTaskType, "sunny", payload, len(candidates)), nil
 }
 
@@ -743,7 +772,12 @@ func (s *Server) executeSunnyTrialTask(task *Task, payload map[string]any) {
 		return
 	}
 	rawCountries, exists := payload["countries"]
-	if !exists {
+	offers, err := requestedTrialOffers(payload)
+	if err != nil {
+		s.failSunnyTrialTask(task, err.Error())
+		return
+	}
+	if !exists || len(stringSlice(rawCountries)) == 0 {
 		s.failSunnyTrialTask(task, "请至少选择一个账户检测国家")
 		return
 	}
@@ -775,51 +809,10 @@ func (s *Server) executeSunnyTrialTask(task *Task, payload map[string]any) {
 	for _, candidate := range candidates {
 		candidateBySession[candidate.SessionID] = candidate
 	}
+	checksFreePlus := slices.Contains(offers, sunnyFreePlus)
 	concurrency := s.sunnyTrialConcurrency()
 	results := streamSunnyWorkerPoolContext(ctx, candidates, concurrency, func(candidate sunnyTrialCandidate) sunnyTrialResult {
-		outcome := sunnyTrialResult{SessionID: candidate.SessionID, AccountID: candidate.AccountID, Email: candidate.Email, SkipReason: candidate.SkipReason, Error: candidate.Error}
-		if outcome.SkipReason == "" && outcome.Error == "" {
-			meter := &sunnyTrafficMeter{}
-			outcome.CountryResults = map[string]string{}
-			for _, country := range trialCountries {
-				if ctx.Err() != nil {
-					break
-				}
-				trialCtx := withSunnyTrafficMeter(ctx, meter)
-				proxyURL := sunnyProxyURLFromCountryGroup(candidate.Email, trialProxyGroups[country])
-				trialCtx = context.WithValue(trialCtx, sunnyTrialProxyContextKey{}, proxyURL)
-				trial, retried := checkSunnyTrialWithRetry(trialCtx, candidate.AccessToken)
-				eligibility := normalizeSunnyTrialEligibility(trial.Eligibility)
-				if country != "" && eligibility != sunnyTrialUnknown {
-					outcome.CountryResults[country] = eligibility
-				}
-				if eligibility == sunnyTrialEligible || (outcome.Eligibility != sunnyTrialEligible && eligibility == sunnyTrialIneligible) {
-					outcome.Eligibility = eligibility
-				}
-				if outcome.TrialState == "" {
-					outcome.TrialState = trial.TrialState
-				}
-				if outcome.Message == "" {
-					outcome.Message = trial.TrialMessage
-				}
-				if outcome.TrialError == "" {
-					outcome.TrialError = trial.TrialError
-				}
-				outcome.InvalidToken = outcome.InvalidToken || trial.InvalidToken
-				outcome.Retried = outcome.Retried || retried
-				if trial.InvalidToken {
-					break
-				}
-			}
-			if outcome.Eligibility == "" {
-				outcome.Eligibility = sunnyTrialUnknown
-			}
-			if outcome.Eligibility != sunnyTrialUnknown {
-				outcome.TrialError = ""
-			}
-			outcome.TrafficBytes = meter.totalBytes()
-		}
-		return outcome
+		return probeTrialOffers(ctx, candidate, trialProxyGroups, trialCountries, offers)
 	})
 	for outcome := range results {
 		if ctx.Err() != nil {
@@ -837,40 +830,27 @@ func (s *Server) executeSunnyTrialTask(task *Task, payload map[string]any) {
 		case outcome.SkipReason != "":
 			result["skipped"] = result["skipped"].(int) + 1
 			item["status"], item["message"] = "skipped", outcome.SkipReason
-		case outcome.Error != "":
-			result["failed"] = result["failed"].(int) + 1
-			item["status"], item["error"] = "failed", outcome.Error
-			accountUpdates := map[string]any{"trial_eligibility": sunnyTrialUnknown, "trial_check_error": outcome.Error, "trial_checked_at": now}
-			mailboxUpdates := map[string]any{"trial_eligibility": sunnyTrialUnknown, "trial_check_error": outcome.Error, "trial_checked_at": now}
-			if _, _, persistErr := s.persistSunnyTrialSidecars(candidateBySession[outcome.SessionID], outcome.CountryResults, accountUpdates, mailboxUpdates); persistErr != nil {
-				item["status"], item["error"] = "failed", persistErr.Error()
-			}
 		default:
-			probeEligibility := normalizeSunnyTrialEligibility(outcome.Eligibility)
-			item["trial_state"] = outcome.TrialState
-			if outcome.TrialError != "" {
-				item["trial_error"] = outcome.TrialError
+			checkError := firstText(outcome.Error, outcome.TrialError)
+			history, eligibility, updateErr := s.persistSunnyTrialSidecars(candidateBySession[outcome.SessionID], outcome.Offers, checksFreePlus, checkError, now)
+			item["trial_state"] = outcome.Offers.state("")
+			item["trial_offer_results"] = outcome.Offers
+			if checkError != "" {
+				item["trial_error"] = checkError
 			}
-			accountUpdates := map[string]any{
-				"trial_eligibility": probeEligibility, "trial_check_error": outcome.TrialError, "trial_checked_at": now,
-			}
-			mailboxUpdates := map[string]any{"trial_eligibility": probeEligibility, "trial_check_error": outcome.TrialError, "trial_checked_at": now}
-			countryResults, eligibility, updateErr := s.persistSunnyTrialSidecars(candidateBySession[outcome.SessionID], outcome.CountryResults, accountUpdates, mailboxUpdates)
-			if updateErr != nil {
-				result["failed"] = result["failed"].(int) + 1
-				item["status"], item["error"] = "failed", updateErr.Error()
-			} else {
+			if updateErr == nil {
+				item["trial_country_results"] = history[sunnyFreePlus]
 				item["trial_eligibility"] = eligibility
-				if len(countryResults) > 0 {
-					item["trial_country_results"] = countryResults
+			}
+			if updateErr != nil || checkError != "" || eligibility == sunnyTrialUnknown {
+				result["failed"] = result["failed"].(int) + 1
+				item["status"], item["error"] = "failed", fallback(checkError, "无法确认试用资格")
+				if updateErr != nil {
+					item["error"] = updateErr.Error()
 				}
-				if eligibility == sunnyTrialEligible || eligibility == sunnyTrialIneligible {
-					result[eligibility] = result[eligibility].(int) + 1
-					item["status"], item["message"] = eligibility, outcome.Message
-				} else {
-					result["failed"] = result["failed"].(int) + 1
-					item["status"], item["error"] = "failed", fallback(outcome.TrialError, "无法确认试用资格")
-				}
+			} else {
+				result[eligibility] = result[eligibility].(int) + 1
+				item["status"] = eligibility
 			}
 			if item["status"] == "failed" {
 				s.appendAccountTaskEvent(task.ID, outcome.Email, "trial", "trial.check_failed", fmt.Sprintf("账户 %s 试用资格检测失败：%s", outcome.Email, item["error"]), "warning", map[string]any{"error": item["error"]})
