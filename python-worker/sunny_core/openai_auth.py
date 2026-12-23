@@ -9,7 +9,6 @@ import secrets
 import string
 import time
 import uuid
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from html import unescape
 from typing import Any, Callable
@@ -19,6 +18,7 @@ import requests
 
 from .auth_challenges import generate_totp
 from .browser_backend import open_registration_browser
+from .browser_fingerprint import DeviceFingerprint, account_fingerprint, apply_browser_fingerprint, generate_register_fingerprint
 from .browser_traffic import BrowserTrafficConfig, BrowserTrafficOptimizer, ProxyTrafficMeter
 from .mailbox import MailAccount, create_mailbox_reader
 from .proxy import proxy_dict
@@ -36,9 +36,6 @@ DEFAULT_USER_AGENT = (
 AUTH_OAUTH_TOKEN_URLS = [f"{AUTH_BASE_URL}/api/oauth/oauth2/token", f"{AUTH_BASE_URL}/oauth/token"]
 FIRST_NAMES = ["Ethan", "Noah", "Liam", "Mason", "Lucas", "Logan", "Owen", "Ryan", "Leo", "Adam", "Ella", "Ava", "Mia", "Luna", "Chloe", "Grace", "Ruby", "Nora", "Ivy", "Sofia"]
 LAST_NAMES = ["Smith", "Brown", "Taylor", "Walker", "Wilson", "Clark", "Hall", "Young", "Allen", "King", "Scott", "Green", "Baker", "Adams", "Turner"]
-REGISTER_DEVICE_PROFILES = [
-    {"locale": "ja-JP", "languages": ["ja-JP", "ja"], "timezone": "Asia/Tokyo"},
-]
 PROFILE_SUBMISSION_TIMEOUT_SECONDS = 300
 PROFILE_TRANSITION_TIMEOUT_MS = 5000
 EMAIL_OTP_INITIAL_WAIT_SECONDS = 120
@@ -212,57 +209,12 @@ def _goto_auth_page(page: Any, url: str, log: Callable[[str], None] | None = Non
             raise
 
 
-@dataclass
-class DeviceFingerprint:
-    user_agent: str
-    locale: str
-    languages: list[str]
-    timezone: str
-    viewport_width: int
-    viewport_height: int
-    screen_width: int
-    screen_height: int
-    outer_width: int
-    outer_height: int
-    device_scale_factor: float
-    hardware_concurrency: int
-    device_memory: int
-    platform: str = "Win32"
-
-    @property
-    def accept_language(self) -> str:
-        return ",".join([self.languages[0], *[f"{x};q={max(0.1, 1 - i * 0.1):.1f}" for i, x in enumerate(self.languages[1:], start=1)]])
-
-
-def generate_register_fingerprint() -> DeviceFingerprint:
-    profile = random.choice(REGISTER_DEVICE_PROFILES)
-    viewport = random.choice([(1280, 720, 1280, 720, 1), (1365, 768, 1366, 768, 1), (1440, 900, 1440, 900, 1), (1536, 864, 1536, 864, 1.25), (1600, 900, 1600, 900, 1)])
-    major = random.randint(134, 146)
-    build = random.randint(6000, 9999)
-    patch = random.randint(50, 220)
-    return DeviceFingerprint(
-        user_agent=f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.{build}.{patch} Safari/537.36",
-        locale=profile["locale"],
-        languages=list(profile["languages"]),
-        timezone=profile["timezone"],
-        viewport_width=viewport[0],
-        viewport_height=viewport[1],
-        screen_width=viewport[2],
-        screen_height=viewport[3],
-        outer_width=viewport[0] + random.randint(8, 16),
-        outer_height=viewport[1] + random.randint(72, 96),
-        device_scale_factor=viewport[4],
-        hardware_concurrency=random.choice([4, 6, 8, 8, 12, 16]),
-        device_memory=random.choice([4, 8, 8, 16]),
-    )
-
-
 def _emit(log: Callable[[str], None] | None, message: str) -> None:
     if log:
         log(message)
 
 
-def openai_browser_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
+def openai_browser_headers(extra: dict[str, str] | None = None, *, fingerprint: DeviceFingerprint | None = None) -> dict[str, str]:
     headers = {
         "user-agent": DEFAULT_USER_AGENT,
         "accept-language": "ja-JP,ja;q=0.9",
@@ -272,6 +224,8 @@ def openai_browser_headers(extra: dict[str, str] | None = None) -> dict[str, str
         "sec-ch-ua-platform": '\"Windows\"',
         "sec-ch-ua-platform-version": '\"15.0.0\"',
     }
+    if fingerprint is not None:
+        headers.update(fingerprint.headers())
     if extra:
         headers.update(extra)
     return headers
@@ -519,7 +473,7 @@ class OpenAIEmailRegisterFlow:
         self.phone_provider = phone_provider
         self.otp_reader: Any | None = None
         self.existing_account = existing_account
-        self.fingerprint = generate_register_fingerprint()
+        self.fingerprint = account_fingerprint(account)
         self.auth_action = "login" if existing_account else "unknown"
         self.require_refresh_token = require_refresh_token
         self.phone_verification_completed = False
@@ -673,7 +627,7 @@ class OpenAIEmailRegisterFlow:
                 if self.browser_backend == "chromium":
                     self._install_stealth(context)
                 else:
-                    context.set_extra_http_headers({"Accept-Language": self.fingerprint.accept_language})
+                    context.set_extra_http_headers(self.fingerprint.headers())
                 if browser_storage_state is None:
                     context.clear_cookies()
                 self.log(
@@ -782,7 +736,7 @@ class OpenAIEmailRegisterFlow:
                 context = browser_session.context
                 self.browser_backend = browser_session.backend
                 self.traffic_optimizer.attach(context)
-                context.set_extra_http_headers({"Accept-Language": self.fingerprint.accept_language})
+                context.set_extra_http_headers(self.fingerprint.headers())
                 page = context.new_page()
                 self._emit_progress("protocol_started" if self.execution_mode == "protocol" else "browser_started")
                 record = self._authorize_rt_from_browser(
@@ -832,16 +786,10 @@ class OpenAIEmailRegisterFlow:
         )
 
     def _install_stealth(self, context) -> None:
-        context.set_extra_http_headers(openai_browser_headers({"user-agent": self.fingerprint.user_agent, "Accept-Language": self.fingerprint.accept_language}))
-        fp_json = json.dumps({"platform": self.fingerprint.platform, "languages": self.fingerprint.languages, "hardwareConcurrency": self.fingerprint.hardware_concurrency, "deviceMemory": self.fingerprint.device_memory}, ensure_ascii=False)
+        apply_browser_fingerprint(context, self.fingerprint)
         context.add_init_script("""(() => {
-            const fp = {fp_json};
             try { Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => undefined, configurable: true }); } catch (_) {}
-            try { Object.defineProperty(Navigator.prototype, 'platform', { get: () => fp.platform, configurable: true }); } catch (_) {}
-            try { Object.defineProperty(Navigator.prototype, 'languages', { get: () => fp.languages, configurable: true }); } catch (_) {}
-            try { Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', { get: () => fp.hardwareConcurrency, configurable: true }); } catch (_) {}
-            try { Object.defineProperty(Navigator.prototype, 'deviceMemory', { get: () => fp.deviceMemory, configurable: true }); } catch (_) {}
-        })();""".replace("{fp_json}", fp_json))
+        })();""")
 
     def _preconnect_otp_reader(self) -> None:
         if self.otp_reader:
@@ -3369,7 +3317,7 @@ class OpenAIEmailRegisterFlow:
                 try:
                     response = session.post(
                         token_url,
-                        headers=openai_browser_headers({"accept": "application/json", "content-type": "application/x-www-form-urlencoded", "user-agent": "codex-cli/0.91.0"}),
+                        headers=openai_browser_headers({"accept": "application/json", "content-type": "application/x-www-form-urlencoded"}, fingerprint=self.fingerprint),
                         data=form,
                         timeout=45,
                     )

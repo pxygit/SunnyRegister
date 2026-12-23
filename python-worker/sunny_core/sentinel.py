@@ -15,6 +15,7 @@ import uuid
 import queue
 from typing import Any, Callable
 
+from .browser_fingerprint import DeviceFingerprint, apply_browser_fingerprint, generate_register_fingerprint
 from .proxy import playwright_proxy
 
 
@@ -24,12 +25,6 @@ SENTINEL_FRAME_VERSION = os.environ.get("SENTINEL_FRAME_VERSION", "20261031bd56"
 SENTINEL_SDK_URL = f"{SENTINEL_BASE}/sentinel/{SENTINEL_SDK_VERSION}/sdk.js"
 SENTINEL_REQ_URL = f"{SENTINEL_BASE}/backend-api/sentinel/req"
 SENTINEL_FRAME_URL = f"{SENTINEL_BASE}/backend-api/sentinel/frame.html?sv={SENTINEL_FRAME_VERSION}"
-SENTINEL_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/136.0.0.0 Safari/537.36"
-)
-
 
 def generate_datadog_trace_headers() -> dict[str, str]:
     trace_hex = secrets.token_hex(8).rjust(16, "0")
@@ -124,8 +119,10 @@ class SentinelBrowserRuntime:
         proxy_url: str = "",
         log: Callable[[str], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
+        fingerprint: DeviceFingerprint | None = None,
     ) -> None:
         self.log = log or (lambda _message: None)
+        self.fingerprint = fingerprint or generate_register_fingerprint()
         self.should_cancel = should_cancel or (lambda: False)
         self._manager: Any = None
         self._browser: Any = None
@@ -142,7 +139,10 @@ class SentinelBrowserRuntime:
         self._check_cancelled()
         launch_options: dict[str, Any] = {
             "headless": "virtual" if os.getenv("SUNNY_CONTAINERIZED", "").lower() in {"1", "true", "yes"} else True,
-            "locale": "ja-JP",
+            "locale": self.fingerprint.languages,
+            "os": "windows",
+            "config": self.fingerprint.camoufox_config(),
+            "i_know_what_im_doing": True,
             "block_webrtc": True,
         }
         proxy = playwright_proxy(proxy_url)
@@ -156,10 +156,11 @@ class SentinelBrowserRuntime:
                 # Camoufox's patched Firefox protocol does not accept Playwright's
                 # isMobile viewport field. Disabling the default viewport prevents
                 # Browser.setDefaultViewport from emitting that incompatible field.
-                self._context = self._browser.new_context(no_viewport=True, locale="ja-JP")
+                self._context = self._browser.new_context(no_viewport=True, locale=self.fingerprint.locale, timezone_id=self.fingerprint.timezone)
                 self._owns_context = True
             else:
                 self._context = self._browser
+            apply_browser_fingerprint(self._context, self.fingerprint)
             self._page = self._context.new_page()
             try:
                 self._page.goto(
@@ -376,9 +377,11 @@ class SentinelNodeRuntime:
         proxy_url: str = "",
         log: Callable[[str], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
+        fingerprint: DeviceFingerprint | None = None,
     ) -> None:
         del session, proxy_url
         self.log = log or (lambda _message: None)
+        self.fingerprint = fingerprint or generate_register_fingerprint()
         self.should_cancel = should_cancel or (lambda: False)
         self._node = os.environ.get("SUNNY_NODE_BINARY") or os.environ.get("NODE_BINARY") or shutil.which("node")
         if not self._node:
@@ -448,7 +451,7 @@ class SentinelNodeRuntime:
                 pass
 
     def requirements_token(self) -> str:
-        result = self._run({"action": "requirements", "userAgent": SENTINEL_USER_AGENT})
+        result = self._run({"action": "requirements", "userAgent": self.fingerprint.user_agent})
         token = str(result.get("request_p") or "").strip()
         if not token:
             raise RuntimeError("Sentinel Node SDK returned an empty requirements token")
@@ -471,15 +474,15 @@ class SentinelNodeRuntime:
                 "challenge": challenge,
                 "flow": flow,
                 "device_id": device_id,
-                "user_agent": SENTINEL_USER_AGENT,
+                "user_agent": self.fingerprint.user_agent,
                 "page_url": "https://auth.openai.com/about-you",
                 "script_src": SENTINEL_SDK_URL,
                 "sdk": self._sdk_path if os.path.isfile(self._sdk_path) else None,
-                "width": 1920,
-                "height": 1080,
-                "cores": 8,
-                "language": "ja-JP",
-                "languages": "ja-JP,ja,en",
+                "width": self.fingerprint.screen_width,
+                "height": self.fingerprint.screen_height,
+                "cores": self.fingerprint.hardware_concurrency,
+                "language": self.fingerprint.locale,
+                "languages": ",".join(self.fingerprint.languages),
                 "no_cookie": True,
             }
         )

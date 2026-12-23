@@ -23,6 +23,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse
 
 import requests
 
+from .browser_fingerprint import DeviceFingerprint
 from .otp_candidates import extract_otp_candidates
 from .proxy import normalize_proxy_url
 
@@ -153,6 +154,7 @@ class MailAccount:
     access_key: str = ""
     chatgpt_password: str = ""
     totp_secret: str = ""
+    _browser_fingerprint: DeviceFingerprint | None = dataclasses.field(default=None, repr=False, compare=False)
 
     @property
     def has_login_secret(self) -> bool:

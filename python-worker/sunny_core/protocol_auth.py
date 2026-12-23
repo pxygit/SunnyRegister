@@ -14,6 +14,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from .auth_challenges import generate_totp
+from .browser_fingerprint import account_fingerprint
 from .browser_traffic import ProxyTrafficMeter, _response_body_bytes, suspend_http_traffic_hook
 from .mailbox import MailAccount, create_mailbox_reader
 from .proxy import normalize_proxy_url
@@ -47,11 +48,6 @@ EMAIL_OTP_AUTOSEND_GRACE_SECONDS = 30
 _EMAIL_OTP_TIMEOUT_MARKERS = (
     "email otp", "email verification", "email-otp", "邮箱验证码", "协议验证码",
     "openai 邮箱验证码", "openai email code", "重新发送验证码",
-)
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/136.0.0.0 Safari/537.36"
 )
 _TRANSIENT_TRANSPORT_MARKERS = (
     "curl: (35)",
@@ -261,6 +257,7 @@ class ProtocolRegistrationFlow:
         self.proxy_url = normalize_proxy_url(proxy_url)
         self.mailbox_proxy_url = self.proxy_url if mailbox_proxy_url is None else normalize_proxy_url(mailbox_proxy_url)
         self.log = log or (lambda _message: None)
+        self.fingerprint = account_fingerprint(account)
         self.existing_account = existing_account
         self.should_cancel = should_cancel or (lambda: False)
         self.on_progress = on_progress
@@ -317,14 +314,13 @@ class ProtocolRegistrationFlow:
             ) from exc
         proxies = {"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None
         session = curl_requests.Session(
-            impersonate="chrome136",
+            impersonate=self.fingerprint.impersonate,
             proxies=proxies,
             timeout=30,
         )
         session.headers.update(
             {
-                "user-agent": USER_AGENT,
-                "accept-language": "ja-JP,ja;q=0.9,en;q=0.7",
+                **self.fingerprint.headers(),
                 "accept-encoding": "gzip, deflate, br",
             }
         )
@@ -474,7 +470,7 @@ class ProtocolRegistrationFlow:
 
     def _sentinel_headers_once(self, flow: str) -> dict[str, str]:
         self._check_cancelled()
-        generator = SentinelTokenGenerator(self.device_id, USER_AGENT)
+        generator = SentinelTokenGenerator(self.device_id, self.fingerprint.user_agent)
         requirements_proof = generator.requirements_token()
         runtime: SentinelBrowserRuntime | Any | None = None
         if self.challenge_strategy == "sentinel_protocol":
@@ -486,6 +482,7 @@ class ProtocolRegistrationFlow:
                             proxy_url=self.proxy_url,
                             log=self.log,
                             should_cancel=self.should_cancel,
+                            fingerprint=self.fingerprint,
                         )
                     except Exception as node_exc:
                         self.log(f"[认证] Sentinel Node V8 运行时不可用，回退 Camoufox：{node_exc}")
@@ -494,6 +491,7 @@ class ProtocolRegistrationFlow:
                             proxy_url=self.proxy_url,
                             log=self.log,
                             should_cancel=self.should_cancel,
+                            fingerprint=self.fingerprint,
                         )
                 runtime = self._sentinel_runtime
                 sdk_requirements = getattr(runtime, "requirements_token", None)
@@ -513,6 +511,7 @@ class ProtocolRegistrationFlow:
                             proxy_url=self.proxy_url,
                             log=self.log,
                             should_cancel=self.should_cancel,
+                            fingerprint=self.fingerprint,
                         )
                         self._sentinel_runtime = runtime
                         requirements_proof = str(runtime.requirements_token() or "").strip()
@@ -585,6 +584,7 @@ class ProtocolRegistrationFlow:
                         proxy_url=self.proxy_url,
                         log=self.log,
                         should_cancel=self.should_cancel,
+                        fingerprint=self.fingerprint,
                     )
                     self._sentinel_runtime = runtime
                     return runtime.build_headers(
@@ -1332,6 +1332,7 @@ class ProtocolRegistrationFlow:
 
     def run(self) -> dict[str, Any]:
         self.log(f"[认证] 开始纯协议注册或登录：{self.account.email}")
+        self.log(f"[指纹] Windows Chrome {self.fingerprint.chrome_major}，协议 TLS={self.fingerprint.impersonate}")
         if self.challenge_strategy == "sentinel_protocol":
             self.log("[认证] 协议模式使用 Sentinel 协议运行时；仅证明生成可能启动窄范围 Camoufox")
         else:

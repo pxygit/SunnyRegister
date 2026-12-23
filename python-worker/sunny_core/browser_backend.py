@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
+from .browser_fingerprint import DeviceFingerprint, apply_browser_fingerprint
 from .proxy import playwright_proxy
 
 
@@ -41,7 +42,7 @@ def open_registration_browser(
     *,
     headless: bool,
     proxy_url: str,
-    fingerprint: Any,
+    fingerprint: DeviceFingerprint,
     log: Callable[[str], None],
     storage_state: dict[str, Any] | None = None,
 ) -> Iterator[RegistrationBrowserSession]:
@@ -69,7 +70,9 @@ def open_registration_browser(
             "block_webrtc": True,
             "humanize": True,
             "locale": [fingerprint.locale, *fingerprint.languages[1:]],
-            "os": ["windows", "linux"],
+            "os": "windows",
+            "config": fingerprint.camoufox_config(),
+            "i_know_what_im_doing": True,
         }
         proxy = playwright_proxy(proxy_url)
         if proxy:
@@ -94,6 +97,8 @@ def open_registration_browser(
             context = browser.new_context(
                 **context_options,
             )
+            apply_browser_fingerprint(context, fingerprint)
+            log(f"[指纹] Windows Chrome {fingerprint.chrome_major}，实际浏览器内核=Camoufox，语言={fingerprint.locale}，时区={fingerprint.timezone}")
             log("[认证] 已启动 Camoufox 后台浏览器与隔离无痕上下文")
             yield RegistrationBrowserSession("camoufox", browser, context)
         finally:
@@ -149,6 +154,8 @@ def open_registration_browser(
             context_options["storage_state"] = storage_state
         context = browser.new_context(**context_options)
         try:
+            apply_browser_fingerprint(context, fingerprint)
+            log(f"[指纹] Windows Chrome {fingerprint.chrome_major}，实际浏览器内核=Chromium，语言={fingerprint.locale}，时区={fingerprint.timezone}")
             yield RegistrationBrowserSession("chromium", browser, context)
         finally:
             try:

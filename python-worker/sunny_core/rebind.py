@@ -14,6 +14,7 @@ from urllib.parse import urlencode, urlsplit
 
 import requests
 
+from .browser_fingerprint import account_fingerprint
 from .db import SunnyDB
 from .domain_mail_cleanup import cleanup_failed_mailbox, retain_failed_mailbox
 from .mailbox import DomainMailReader, MailAccount, account_from_row
@@ -396,7 +397,7 @@ def _browser_mailbox_fallback(
     identity. This path must remain browser-backed because an OTP login can
     still require Turnstile or a device challenge.
     """
-    mailbox_account = replace(account, chatgpt_password="", totp_secret="")
+    mailbox_account = replace(account, chatgpt_password="", totp_secret="", _browser_fingerprint=account_fingerprint(account))
     if account.has_login_secret:
         log("[认证] LS 浏览器登录未完成，改用 Camoufox 邮箱验证码登录重试；保留当前账户邮箱凭证")
     else:
@@ -604,7 +605,7 @@ def rebind_one(db: SunnyDB, account_row: dict[str, Any], proxy: str, log: Callab
             reader.close()
         client.verify(new_email, code)
         log(f"[{old_email}] 已向 ChatGPT 提交换绑邮箱验证码")
-        new_account = MailAccount(email=new_email, password="", client_id="", refresh_token="", raw=f"{new_email}----{new_api}", mailbox_type="domain", mailbox_channel="domain_api", access_key=new_api, chatgpt_password=account.chatgpt_password, totp_secret=account.totp_secret)
+        new_account = MailAccount(email=new_email, password="", client_id="", refresh_token="", raw=f"{new_email}----{new_api}", mailbox_type="domain", mailbox_channel="domain_api", access_key=new_api, chatgpt_password=account.chatgpt_password, totp_secret=account.totp_secret, _browser_fingerprint=account_fingerprint(account))
         new_flow, new_result = _login_flow(new_account, proxy, log, keep_session=False, should_cancel=db.cancel_requested)
         if str(new_result.get("access_token") or "").strip() == "":
             raise RebindError("换绑后重新登录未返回新的 Access Token")

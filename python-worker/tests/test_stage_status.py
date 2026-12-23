@@ -9,6 +9,7 @@ import requests
 from sunny_core import worker
 from sunny_core.agent_identity import AgentIdentityUnavailableError
 from sunny_core.browser_backend import open_registration_browser
+from sunny_core.browser_fingerprint import generate_register_fingerprint
 from sunny_core.mailbox import MailAccount
 from sunny_core.openai_auth import BrowserDriverDisconnectedError, DEFAULT_REDIRECT_URI, OpenAIEmailRegisterFlow
 from sunny_core.protocol_auth import ProtocolChallengeRequired, ProtocolRegistrationError
@@ -1219,11 +1220,7 @@ class BrowserCsrfTests(unittest.TestCase):
 
 class BrowserBackendTests(unittest.TestCase):
     def test_background_mode_uses_one_camoufox_incognito_context(self):
-        fingerprint = Mock(
-            locale="ja-JP",
-            languages=["ja-JP", "ja"],
-            timezone="Asia/Tokyo",
-        )
+        fingerprint = generate_register_fingerprint()
         manager = MagicMock()
         browser = Mock()
         context = Mock()
@@ -1255,7 +1252,7 @@ class BrowserBackendTests(unittest.TestCase):
         manager.__exit__.assert_called_once()
 
     def test_background_mode_loads_existing_protocol_storage_state(self):
-        fingerprint = Mock(locale="ja-JP", languages=["ja-JP", "ja"], timezone="Asia/Tokyo")
+        fingerprint = generate_register_fingerprint()
         manager = MagicMock()
         browser = Mock()
         context = Mock()
@@ -1289,7 +1286,7 @@ class BrowserBackendTests(unittest.TestCase):
         )
 
     def test_disconnected_camoufox_skips_duplicate_browser_close(self):
-        fingerprint = Mock(locale="ja-JP", languages=["ja-JP", "ja"], timezone="Asia/Tokyo")
+        fingerprint = generate_register_fingerprint()
         manager = MagicMock()
         browser = Mock()
         browser.is_connected.return_value = False

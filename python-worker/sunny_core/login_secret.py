@@ -10,9 +10,10 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from .auth_challenges import generate_totp
 from .browser_backend import open_registration_browser
+from .browser_fingerprint import account_fingerprint
 from .browser_traffic import BrowserTrafficOptimizer, ProxyTrafficMeter
 from .mailbox import MailAccount, create_mailbox_reader
-from .openai_auth import CHATGPT_BASE_URL, TaskCancelledError, generate_register_fingerprint
+from .openai_auth import CHATGPT_BASE_URL, TaskCancelledError
 from .sentinel import generate_datadog_trace_headers
 from .task_wait import sleep_with_cancel, wait_for_result
 
@@ -1479,7 +1480,7 @@ class LoginSecretSetupFlow:
             with open_registration_browser(
                 headless=True,
                 proxy_url=self.proxy_url,
-                fingerprint=generate_register_fingerprint(),
+                fingerprint=account_fingerprint(self.account),
                 log=self.log,
                 storage_state=self._storage_state(),
             ) as browser_session:

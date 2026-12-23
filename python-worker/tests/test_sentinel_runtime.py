@@ -22,6 +22,12 @@ class FakeContext:
         self.page = FakePage()
         self.closed = False
 
+    def set_extra_http_headers(self, headers):
+        self.headers = headers
+
+    def add_init_script(self, script):
+        self.init_script = script
+
     def new_page(self):
         return self.page
 
@@ -65,6 +71,7 @@ def test_sentinel_runtime_disables_default_viewport_for_camoufox_context() -> No
     assert FakeManager.last_browser.context_options == {
         "no_viewport": True,
         "locale": "ja-JP",
+        "timezone_id": "Asia/Tokyo",
     }
     assert FakeManager.last_browser.context.closed is True
 
