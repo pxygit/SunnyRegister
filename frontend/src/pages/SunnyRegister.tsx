@@ -761,7 +761,7 @@ Object.assign(zh, {
   loginSecretFilterTitle: "筛选登录密钥", loginSecretFilterAll: "全部", loginSecretFilterPresent: "有 LS", loginSecretFilterMissing: "无 LS",
   rebindEmailFilterTitle: "筛选换绑邮箱", rebindEmailFilterAll: "全部", rebindEmailFilterPresent: "已换绑", rebindEmailFilterMissing: "未换绑",
   passwordFilterTitle: "筛选密码", passwordFilterAll: "全部", passwordFilterPresent: "有密码", passwordFilterMissing: "无密码", twoFactorFilterTitle: "筛选2FA", twoFactorFilterAll: "全部", twoFactorFilterPresent: "有2FA", twoFactorFilterMissing: "无2FA",
-  trialFreePlus: "0元试用", trialHalfPrice: ["1个月半价", "2个月半价", "3个月半价"], trialFreeTeam: "0元team", trialTeamSeats: "5席位", trialOfferHeading: "检测条目（可多选）", trialNoOffers: "无试用资格", trialNone: "无资格", trialCountryMissing: "未记录代理国家", trialCountryFilterLabel: "试用国家", trialDetailTitle: "试用资格明细", trialDetailEmpty: "暂无已保存的试用检测明细", trialEligibleState: "有资格", trialIneligibleState: "无资格", trialUnknownState: "未确认",
+  trialFreePlus: "0元试用", trialHalfPrice: ["1个月半价", "2个月半价", "3个月半价"], trialFreeTeam: "0元team", trialTeamSeats: "5席位", trialOfferHeading: "检测条目（可多选）", trialNoOffers: "无试用资格", trialNone: "无资格", trialCountryMissing: "未记录代理国家", trialDetailTitle: "试用资格明细", trialDetailEmpty: "暂无已保存的试用检测明细", trialEligibleState: "有资格", trialIneligibleState: "无资格", trialUnknownState: "未确认",
   trialCountryFilterTitle: "筛选代理国家", trialCountryFilterAll: "全部", trialCountryFilterClear: "清除", trialCountryFilterEmpty: "暂无已检测国家", trialCountryFilterAndHint: "所选的每个国家都必须满足当前资格条件",
   terminateTask: "终止", terminatingTask: "终止中...", terminateTaskRequested: "已请求终止当前日志对应的任务", terminateTaskFailed: "终止任务失败",
 });
@@ -773,7 +773,7 @@ Object.assign(en, {
   loginSecretFilterTitle: "Filter Login Secret", loginSecretFilterAll: "All", loginSecretFilterPresent: "Has LS", loginSecretFilterMissing: "No LS",
   rebindEmailFilterTitle: "Filter Rebound Email", rebindEmailFilterAll: "All", rebindEmailFilterPresent: "Rebound", rebindEmailFilterMissing: "Not Rebound",
   passwordFilterTitle: "Filter Password", passwordFilterAll: "All", passwordFilterPresent: "Has Password", passwordFilterMissing: "No Password", twoFactorFilterTitle: "Filter 2FA", twoFactorFilterAll: "All", twoFactorFilterPresent: "Has 2FA", twoFactorFilterMissing: "No 2FA",
-  trialFreePlus: "Free Plus", trialHalfPrice: ["50% off 1 month", "50% off 2 months", "50% off 3 months"], trialFreeTeam: "Free Team", trialTeamSeats: "5 seats", trialOfferHeading: "Offers (select one or more)", trialNoOffers: "No eligible offers", trialNone: "None eligible", trialCountryMissing: "No proxy country recorded", trialCountryFilterLabel: "Trial countries", trialDetailTitle: "Trial eligibility details", trialDetailEmpty: "No saved trial check details", trialEligibleState: "Eligible", trialIneligibleState: "Ineligible", trialUnknownState: "Unconfirmed",
+  trialFreePlus: "Free Plus", trialHalfPrice: ["50% off 1 month", "50% off 2 months", "50% off 3 months"], trialFreeTeam: "Free Team", trialTeamSeats: "5 seats", trialOfferHeading: "Offers (select one or more)", trialNoOffers: "No eligible offers", trialNone: "None eligible", trialCountryMissing: "No proxy country recorded", trialDetailTitle: "Trial eligibility details", trialDetailEmpty: "No saved trial check details", trialEligibleState: "Eligible", trialIneligibleState: "Ineligible", trialUnknownState: "Unconfirmed",
   trialCountryFilterTitle: "Filter proxy countries", trialCountryFilterAll: "All", trialCountryFilterClear: "Clear", trialCountryFilterEmpty: "No checked countries", trialCountryFilterAndHint: "Every selected country must match the offer filter",
   paymentMethodFilterTitle: "Filter Payment Methods", paymentMethodFilterAll: "All", paymentMethodFilterClear: "Clear", paymentMethodFilterEmpty: "No detected payment methods", paymentMethodFilterUnknown: "Not Checked", paymentMethodFilterAndHint: "Accounts must have every selected payment method",
   terminateTask: "Terminate", terminatingTask: "Terminating...", terminateTaskRequested: "Termination requested for the selected log task", terminateTaskFailed: "Failed to terminate task",
@@ -1045,14 +1045,14 @@ function CredentialPresenceFilterHeader({ label, value, onToggle, title, allLabe
   const filterLabel = value === "present" ? presentLabel : value === "missing" ? missingLabel : allLabel;
   return <div className="sr-login-secret-header"><span>{label}</span><button type="button" className={cn("sr-login-secret-filter", value && "active")} onClick={onToggle} title={title} aria-label={`${title}: ${filterLabel}`}><Filter className="h-3.5 w-3.5"/><span>{filterLabel}</span></button></div>;
 }
-function TrialCountryFilterHeader({ t, value, options, onChange, label }: { t: AnyObj; value: string[]; options: string[]; onChange: (value: string[]) => void; label?: string }) {
+function TrialCountryFilterHeader({ t, value, options, onChange }: { t: AnyObj; value: string[]; options: string[]; onChange: (value: string[]) => void }) {
   const [open,setOpen]=useState(false);
   const anchor=useRef<HTMLButtonElement>(null);
   const countries=Array.from(new Set([...options,...value].map((item)=>String(item).trim().toUpperCase()).filter(Boolean))).sort();
   const filterLabel=value.length===0?t.trialCountryFilterAll:value.length<=2?value.join(","):String(value.length);
   const toggle=(country:string)=>onChange(value.includes(country)?value.filter((item)=>item!==country):[...value,country].sort());
   return <div className="sr-trial-country-header">
-    <span>{label || t.trialEligibility}</span>
+    <span>{t.trialEligibility}</span>
     <button ref={anchor} type="button" className={cn("sr-login-secret-filter",value.length>0&&"active")} onClick={()=>setOpen((current)=>!current)} title={t.trialCountryFilterTitle} aria-expanded={open} aria-label={`${t.trialCountryFilterTitle}: ${filterLabel}`}><Filter className="h-3.5 w-3.5"/><span>{filterLabel}</span></button>
     {open&&<FloatingPanel anchor={anchor} align="center" label={t.trialCountryFilterTitle} width={260} className="sr-trial-country-filter-menu" onClose={()=>setOpen(false)}>
       <div className="sr-trial-country-filter-head"><strong>{t.trialCountryFilterTitle}</strong>{value.length>0&&<button type="button" onClick={()=>onChange([])}>{t.trialCountryFilterClear}</button>}</div>
@@ -4356,7 +4356,6 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
         <SelectBox className="sr-select-like" value={status} onChange={(v)=>setStatus(String(v))} options={[{value:"",label:t.allStatus}, ...SESSION_STATUS_OPTIONS.map((s)=>({value:s,label:t.statusLabels[s as keyof typeof t.statusLabels] || s}))]} />
         <SelectBox className="sr-select-like" value={plan} onChange={(v)=>setPlan(String(v))} options={[{value:"",label:t.planType}, ...SESSION_PLAN_OPTIONS.map((p)=>({value:p,label:formatPlanType(p)}))]} />
         <SelectBox className="sr-select-like" value={trialEligibility} onChange={(v)=>setTrialEligibility(String(v))} options={[{value:"",label:t.allTrialEligibility},...trialOfferOptions(t),{value:"none",label:t.trialNone},{value:"unknown",label:t.trialUnknown}]} />
-        <TrialCountryFilterHeader t={t} label={t.trialCountryFilterLabel} value={trialCountryFilters} options={availableTrialCountries} onChange={(value)=>{setTrialCountryFilters(value);setPage(1);}} />
       </div>
       <div className="sr-session-commands">
         <SelectionSummary t={t} count={selected.length} total={total} selectingAll={selectingAll} onSelectAll={selectAllFiltered} onClear={()=>setSelected([])}/>
