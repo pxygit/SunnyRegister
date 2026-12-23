@@ -1304,6 +1304,33 @@ button:not(:disabled):active { transform: translateY(0) scale(.985); }
 .sr-modal-body p { color:#9ca3af; margin-bottom:14px; }
 .sr-payment-country-modal { width:min(560px, 100%); border-radius:16px; }
 .sr-trial-offers { display:flex; flex-wrap:wrap; justify-content:center; gap:4px; }
+.sr-trial-summary { display:inline-flex; align-items:center; justify-content:center; max-width:100%; border:0; border-radius:7px; padding:4px 8px; background:var(--bg-pane); color:var(--text-secondary); font-size:12px; cursor:pointer; }
+.sr-trial-summary:hover { box-shadow:inset 0 0 0 1px var(--accent-edge); }
+.sr-trial-summary.is-eligible { color:#047857; }
+.sr-trial-summary.is-ineligible { color:var(--text-muted); }
+.sr-trial-summary.is-partial { color:#d97706; font-weight:700; }
+.sr-trial-summary.is-unknown { color:#b45309; }
+.sr-trial-detail-popover { padding:12px; text-align:left; }
+.sr-trial-detail-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; font-size:12px; }
+.sr-trial-detail-head strong { font-weight:800; }
+.sr-trial-detail-state { border-radius:999px; padding:3px 8px; font-size:11px; font-weight:750; }
+.sr-trial-detail-state.is-eligible { background:rgba(16,185,129,.12); color:#047857; }
+.sr-trial-detail-state.is-ineligible { background:rgba(148,163,184,.14); color:var(--text-muted); }
+.sr-trial-detail-state.is-partial { background:rgba(245,158,11,.14); color:#b45309; }
+.sr-trial-detail-state.is-unknown { background:rgba(245,158,11,.14); color:#b45309; }
+.sr-trial-detail-list { display:grid; gap:10px; max-height:300px; overflow:auto; }
+.sr-trial-detail-offer { border:1px solid var(--border); border-radius:9px; padding:9px; }
+.sr-trial-detail-offer > strong { display:block; margin-bottom:7px; color:var(--text-primary); font-size:12px; }
+.sr-trial-detail-countries { display:flex; flex-wrap:wrap; gap:6px; }
+.sr-trial-detail-country { border-radius:6px; padding:4px 6px; font-size:11px; font-weight:700; }
+.sr-trial-detail-country.is-eligible { background:rgba(16,185,129,.11); color:#047857; }
+.sr-trial-detail-country.is-ineligible { background:rgba(148,163,184,.13); color:var(--text-muted); }
+.sr-trial-detail-country.is-unknown { background:rgba(245,158,11,.12); color:#b45309; }
+.sr-trial-detail-empty, .sr-trial-detail-note { color:var(--text-muted); font-size:11px; line-height:1.5; }
+.sr-trial-detail-note { margin:10px 0 0; }
+.dark .sr-trial-summary.is-eligible, .dark .sr-trial-detail-state.is-eligible, .dark .sr-trial-detail-country.is-eligible { color:#6ee7b7; }
+.dark .sr-trial-summary.is-partial, .dark .sr-trial-summary.is-unknown, .dark .sr-trial-detail-state.is-partial, .dark .sr-trial-detail-state.is-unknown, .dark .sr-trial-detail-country.is-unknown { color:#fbbf24; }
+
 .sr-trial-offers .sr-methods-summary { margin:0; max-width:100%; padding:4px 6px; }
 .sr-trial-offer-options { margin:0 0 22px; min-width:0; }
 .sr-trial-offer-options legend { margin-bottom:10px; font-weight:600; }
