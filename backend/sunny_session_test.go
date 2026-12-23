@@ -1206,6 +1206,7 @@ func TestSunnySessionListReturnsPersistedHealthStates(t *testing.T) {
 }
 
 func TestSunnyHealthFailurePersistsAttemptTimeAndReason(t *testing.T) {
+	setSunnyHealthProbeResponse(t, http.StatusBadGateway, `{"error":"upstream unavailable"}`)
 	s := newSunnySessionTestServer(t)
 	var session SunnySession
 	if err := s.db.First(&session).Error; err != nil {
@@ -1219,7 +1220,7 @@ func TestSunnyHealthFailurePersistsAttemptTimeAndReason(t *testing.T) {
 	if err := s.db.First(&session, session.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if session.HealthCheckStatus != "failed" || !strings.Contains(session.HealthCheckError, "无法确定 Access Token 的过期时间") {
+	if session.HealthCheckStatus != "failed" || !strings.Contains(session.HealthCheckError, "AT 测活未确认") {
 		t.Fatalf("unexpected health failure state: status=%q error=%q", session.HealthCheckStatus, session.HealthCheckError)
 	}
 	var mailbox SunnyMailbox
@@ -1232,6 +1233,7 @@ func TestSunnyHealthFailurePersistsAttemptTimeAndReason(t *testing.T) {
 }
 
 func TestSunnyHealthCheckReportsExpiryWithoutRenewing(t *testing.T) {
+	setSunnyHealthProbeResponse(t, http.StatusUnauthorized, `{"error":{"message":"token invalidated"}}`)
 	s := newSunnySessionTestServer(t)
 	var session SunnySession
 	if err := s.db.First(&session).Error; err != nil {
@@ -1267,7 +1269,7 @@ func TestSunnyHealthCheckReportsExpiryWithoutRenewing(t *testing.T) {
 	if err := s.db.First(&session, session.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if session.HealthCheckStatus != "expired" || session.AccessToken != token || session.AccessTokenStatus != "unknown" || session.RefreshToken != "session-refresh-token" {
+	if session.HealthCheckStatus != "expired" || session.AccessToken != token || session.AccessTokenStatus != "invalid" || session.RefreshToken != "session-refresh-token" {
 		t.Fatal("expired health check changed credentials or failed to persist result")
 	}
 	var renewalCount int64
@@ -1291,7 +1293,7 @@ func TestSunnyHealthCheckReportsExpiryWithoutRenewing(t *testing.T) {
 	if row := list(); row["access_token_expired"] != true || text(row["last_health_checked_at"]) == "" || row["status"] != "已注册" {
 		t.Fatalf("unexpected expired account list row: %#v", row)
 	}
-	if err := s.db.Model(&session).UpdateColumn("access_token", "replacement-token").Error; err != nil {
+	if err := s.db.Model(&session).Updates(map[string]any{"access_token": "replacement-token", "access_token_status": "unknown", "access_token_error": "", "access_token_checked_at": nil, "health_check_status": "unknown", "health_check_error": ""}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if row := list(); row["access_token_expired"] != false {
@@ -1633,6 +1635,7 @@ func TestExtractSunnyHeaderReadsSubjectOnly(t *testing.T) {
 }
 
 func TestSunnyHealthTaskUnexpiredDoesNotChangeEditOrStatusTime(t *testing.T) {
+	setSunnyHealthProbeResponse(t, http.StatusOK, `{}`)
 	s := newSunnySessionTestServer(t)
 	var session SunnySession
 	var beforeMailbox SunnyMailbox

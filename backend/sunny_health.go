@@ -34,15 +34,16 @@ type sunnyHealthMailHeader struct {
 }
 
 type sunnyHealthCandidate struct {
-	SessionID     uint
-	AccountID     uint
-	MailboxID     uint
-	Email         string
-	AccessToken   string
-	SessionJSON   string
-	ExpiresAt     sql.NullTime
-	Status        string
-	AccountStatus string
+	SessionID        uint
+	AccountID        uint
+	MailboxID        uint
+	Email            string
+	AccessToken      string
+	SessionJSON      string
+	ChatGPTAccountID string
+	ExpiresAt        sql.NullTime
+	Status           string
+	AccountStatus    string
 }
 
 func (s *Server) sunnyHealthCheckConcurrency() int {
@@ -89,6 +90,7 @@ func (s *Server) sunnyHealthCandidates(ids []uint, scheduled bool) ([]sunnyHealt
 			skipped++
 			continue
 		}
+		row.ChatGPTAccountID = sunnyChatGPTAccountID(row.AccessToken, row.SessionJSON)
 		candidates = append(candidates, row)
 	}
 	return candidates, skipped, nil
@@ -143,17 +145,22 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 	results := streamSunnyWorkerPoolContext(ctx, candidates, s.sunnyHealthCheckConcurrency(), func(candidate sunnyHealthCandidate) healthOutcome {
 		now := time.Now()
 		token := firstText(candidate.AccessToken, sunnyAccessTokenFromSessionJSON(candidate.SessionJSON))
-		expiry := sunnyAccessTokenExpiry(token, candidate.ExpiresAt)
 		outcome := healthOutcome{Candidate: candidate, CheckedAt: now}
-		switch {
-		case token == "":
-			outcome.Status, outcome.Message = "failed", "账户缺少 Access Token"
-		case !expiry.Valid:
-			outcome.Status, outcome.Message = "failed", "无法确定 Access Token 的过期时间"
-		case !expiry.Time.After(now):
+		meter := &sunnyTrafficMeter{}
+		status, probeErr := sunnyProbeAccessTokenUsageContext(ctx, token, firstText(candidate.ChatGPTAccountID, sunnyChatGPTAccountID(token, candidate.SessionJSON)), s.sunnyPurposeProxyURL(sunnyProxyPurposeCommerce, candidate.Email, ""), meter)
+		s.recordSunnyProxyTraffic(candidate.SessionID, candidate.Email, meter.totalBytes())
+		switch status {
+		case "valid":
+			outcome.Status, outcome.Message = "not_expired", "AT未过期"
+		case "invalid":
 			outcome.Status, outcome.Message = "expired", "AT无效或已过期"
 		default:
-			outcome.Status, outcome.Message = "not_expired", "AT未过期"
+			outcome.Status = "failed"
+			if probeErr != nil {
+				outcome.Message = probeErr.Error()
+			} else {
+				outcome.Message = "AT 测活失败，未确认当前状态"
+			}
 		}
 		return outcome
 	})
@@ -166,14 +173,19 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 		candidate := outcome.Candidate
 		status, message := outcome.Status, outcome.Message
 		healthStatus, healthError := status, ""
+		accessTokenStatus := ""
 		// Keep the scheduled AT check's existing eligibility for accounts with an unexpired token.
 		if status == "not_expired" {
 			healthStatus = "alive"
+			accessTokenStatus = "valid"
+		} else if status == "expired" {
+			accessTokenStatus = "invalid"
 		}
 		if status == "failed" {
 			healthError = message
+			accessTokenStatus = "probe_failed"
 		}
-		if err := s.persistSunnyHealthCheck(candidate, healthStatus, healthError, outcome.CheckedAt); err != nil {
+		if err := s.persistSunnyHealthCheck(candidate, healthStatus, healthError, accessTokenStatus, outcome.CheckedAt); err != nil {
 			status, message = "failed", fmt.Sprintf("保存测活结果失败：%v", err)
 		}
 		counts[status]++
@@ -207,8 +219,13 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 	s.appendTaskEvent(task.ID, "账户测活任务完成", "log", "info", result)
 }
 
-func (s *Server) persistSunnyHealthCheck(candidate sunnyHealthCandidate, status, detail string, checkedAt time.Time) error {
+func (s *Server) persistSunnyHealthCheck(candidate sunnyHealthCandidate, status, detail, accessTokenStatus string, checkedAt time.Time) error {
 	updates := map[string]any{"health_check_status": status, "health_check_error": detail}
+	if accessTokenStatus != "" {
+		updates["access_token_status"] = accessTokenStatus
+		updates["access_token_error"] = detail
+		updates["access_token_checked_at"] = checkedAt
+	}
 	if unifiedSunnyIdentities(s.db) {
 		updates["last_health_checked_at"] = checkedAt
 		return updateSunnyIdentitySessionByID(s.db, candidate.SessionID, updates).Error
@@ -226,6 +243,20 @@ func (s *Server) persistSunnyHealthCheck(candidate sunnyHealthCandidate, status,
 	})
 }
 
+func sunnyChatGPTAccountID(accessToken, sessionJSON string) string {
+	claims := decodeJWTPayload(strings.TrimSpace(accessToken))
+	authClaims, _ := claims["https://api.openai.com/auth"].(map[string]any)
+	profileClaims, _ := claims["https://api.openai.com/profile"].(map[string]any)
+	session := jsonMap(sessionJSON)
+	sessionAuth, _ := session["auth"].(map[string]any)
+	sessionAccount, _ := session["account"].(map[string]any)
+	return firstText(
+		session["chatgpt_account_id"], session["account_id"], sessionAccount["chatgpt_account_id"], sessionAccount["account_id"],
+		sessionAuth["chatgpt_account_id"], sessionAuth["account_id"],
+		authClaims["chatgpt_account_id"], authClaims["account_id"], claims["chatgpt_account_id"], claims["account_id"],
+		profileClaims["account_id"],
+	)
+}
 func fetchOutlookMailSubjects(emailAddr, clientID, refreshToken string, limit int, proxyURL string) ([]string, error) {
 	errors := []string{}
 	for _, endpoint := range hotmailGraphTokenEndpoints {

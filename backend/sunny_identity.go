@@ -381,8 +381,8 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 	status := sunnySessionStatus(row.MailboxID, row.Status, row.AccountStatus)
 	accessToken := firstText(row.AccessToken, sunnyAccessTokenFromSessionJSON(row.SessionJSON))
 	expiresAt := sunnyAccessTokenExpiry(accessToken, row.ExpiresAt)
-	accessTokenExpired := row.HealthCheckStatus == "expired" && accessToken != "" && expiresAt.Valid &&
-		row.LastHealthCheckedAt != nil && !expiresAt.Time.After(*row.LastHealthCheckedAt)
+	accessTokenExpired := accessToken != "" && (row.HealthCheckStatus == "expired" ||
+		(row.AccessTokenStatus == "invalid" && row.AccessTokenCheckedAt != nil))
 	plan := sunnySessionDisplayPlan(row.AccountType, row.SessionJSON)
 	methodsJSON := row.PaymentMethodsJSON
 	if row.PaymentProbedAt != nil {
@@ -477,8 +477,13 @@ func updateSunnyIdentityMailbox(tx *gorm.DB, before, m SunnyMailbox, groupName s
 			updates["raw_mailbox_line"] = sunnyMailboxCredentialLine(m)
 		}
 		if state.Changed {
-			// sunny_identity_token_state clears only the superseded result.
+			// A new AT must be measured again before the previous liveness result is shown.
 			updates["access_token"] = token
+			updates["access_token_status"] = "unknown"
+			updates["access_token_error"] = ""
+			updates["access_token_checked_at"] = nil
+			updates["health_check_status"] = "unknown"
+			updates["health_check_error"] = ""
 			updates["account_updated_at"], updates["session_updated_at"] = now, now
 		}
 	}
@@ -512,7 +517,15 @@ func updateSunnyIdentitySession(tx *gorm.DB, sess *SunnySession, originalEmail s
 		updates["trial_eligibility"], updates["trial_check_error"], updates["trial_checked_at"] = eligibility, "", sunnyManualTrialCheckedAt(eligibility)
 	}
 	if token, ok := body["access_token"]; ok {
-		updates["access_token"] = text(token)
+		value := text(token)
+		updates["access_token"] = value
+		if strings.TrimSpace(value) != strings.TrimSpace(sess.AccessToken) {
+			updates["access_token_status"] = "unknown"
+			updates["access_token_error"] = ""
+			updates["access_token_checked_at"] = nil
+			updates["health_check_status"] = "unknown"
+			updates["health_check_error"] = ""
+		}
 	}
 	if token, ok := body["refresh_token"]; ok {
 		updates["openai_rt"], updates["mailbox_openai_rt"] = text(token), text(token)

@@ -22,8 +22,10 @@ const (
 )
 
 const sunnyAccessTokenProbeEndpoint = "https://chatgpt.com/backend-api/models"
+const sunnyAccessTokenUsageProbeEndpoint = "https://chatgpt.com/backend-api/wham/usage"
 
 var sunnyProbeAccessTokenEndpoint = sunnyAccessTokenProbeEndpoint
+var sunnyProbeAccessTokenUsageEndpoint = sunnyAccessTokenUsageProbeEndpoint
 
 func sunnyGoTaskType(taskType string) bool {
 	return taskType == sunnyHealthTaskType || taskType == sunnyAccessTokenCheckTaskType || taskType == sunnySubscriptionTaskType || taskType == sunnyTrialTaskType || taskType == sunnyPaymentProbeTaskType || taskType == sunnyCheckoutTaskType
@@ -342,6 +344,76 @@ func (s *Server) sunnyProbeAccessTokenContext(ctx context.Context, accessToken, 
 	return "probe_failed", fmt.Errorf("AT 检测直连与代理链路均未得到有效 API 响应: 直连=%v; 代理=%v", directErr, proxyErr)
 }
 
+// sunnyProbeAccessTokenUsageContext checks the token against the usage endpoint
+// used by the account liveness action.
+func sunnyProbeAccessTokenUsageContext(ctx context.Context, accessToken, chatGPTAccountID, proxyURL string, meters ...*sunnyTrafficMeter) (string, error) {
+	if strings.TrimSpace(accessToken) == "" {
+		return "probe_failed", fmt.Errorf("账户缺少 Access Token")
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if strings.TrimSpace(proxyURL) != "" {
+		proxy, err := url.Parse(proxyURL)
+		if err != nil {
+			return "probe_failed", fmt.Errorf("AT 测活代理配置无效: %w", err)
+		}
+		transport.Proxy = http.ProxyURL(proxy)
+	}
+	client := &http.Client{
+		Timeout:       30 * time.Second,
+		Transport:     transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	if len(meters) > 0 && meters[0] != nil && strings.TrimSpace(proxyURL) != "" {
+		client.Transport = &sunnyTrafficTransport{base: transport, meter: meters[0]}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sunnyProbeAccessTokenUsageEndpoint, nil)
+	if err != nil {
+		return "probe_failed", err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
+	req.Header.Set("Origin", "https://chatgpt.com")
+	req.Header.Set("Referer", "https://chatgpt.com/")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36")
+	if accountID := strings.TrimSpace(chatGPTAccountID); accountID != "" {
+		req.Header.Set("Chatgpt-Account-Id", accountID)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "probe_failed", fmt.Errorf("AT 官方接口检测失败: %w", err)
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if readErr != nil {
+		return "probe_failed", fmt.Errorf("AT 测活响应读取失败: %w", readErr)
+	}
+	var payload map[string]any
+	jsonErr := json.Unmarshal(body, &payload)
+	detail := compactATProbeDetail(resp.StatusCode, payload, body)
+	if resp.StatusCode == http.StatusUnauthorized {
+		return "invalid", fmt.Errorf("AT 无效或已过期: %s", detail)
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return "valid", nil
+	}
+	if (jsonErr == nil && atProbeAuthenticationError(payload)) || accessTokenProbeBodyIndicatesInvalid(body) {
+		return "invalid", fmt.Errorf("AT 无效或已过期: %s", detail)
+	}
+	return "probe_failed", fmt.Errorf("AT 测活未确认: %s", detail)
+}
+
+func accessTokenProbeBodyIndicatesInvalid(body []byte) bool {
+	message := strings.ToLower(string(body))
+	for _, keyword := range []string{
+		"unauthorized", "authentication token has been invalidated", "token has been invalidated", "invalid_grant", "refresh_token",
+	} {
+		if strings.Contains(message, keyword) {
+			return true
+		}
+	}
+	return false
+}
 func (s *Server) sunnyProbeAccessTokenViaWorker(accessToken, proxyURL string, meters ...*sunnyTrafficMeter) (string, error, bool) {
 	return s.sunnyProbeAccessTokenViaWorkerContext(context.Background(), accessToken, proxyURL, meters...)
 }

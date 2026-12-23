@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,60 @@ import (
 	"testing"
 )
 
+func setSunnyHealthProbeResponse(t *testing.T, status int, body string) {
+	t.Helper()
+	originalEndpoint := sunnyProbeAccessTokenUsageEndpoint
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/backend-api/wham/usage" {
+			t.Errorf("unexpected health probe path: %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") == "" {
+			t.Errorf("health probe authorization header missing")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	sunnyProbeAccessTokenUsageEndpoint = server.URL + "/backend-api/wham/usage"
+	t.Cleanup(func() {
+		sunnyProbeAccessTokenUsageEndpoint = originalEndpoint
+		server.Close()
+	})
+}
+
+func TestSunnyAccessTokenUsageProbeSendsAccountIDAndClassifiesResponses(t *testing.T) {
+	originalEndpoint := sunnyProbeAccessTokenUsageEndpoint
+	defer func() { sunnyProbeAccessTokenUsageEndpoint = originalEndpoint }()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/usage" {
+			t.Fatalf("unexpected usage request: %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer usage-token" {
+			t.Fatalf("unexpected authorization header: %s", r.Header.Get("Authorization"))
+		}
+		if r.Header.Get("Chatgpt-Account-Id") != "chat-account-id" {
+			t.Fatalf("unexpected account id header: %s", r.Header.Get("Chatgpt-Account-Id"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"five_hours":{"used":1,"limit":10}}`))
+	}))
+	defer server.Close()
+	sunnyProbeAccessTokenUsageEndpoint = server.URL + "/usage"
+	if status, err := sunnyProbeAccessTokenUsageContext(context.Background(), "usage-token", "chat-account-id", ""); status != "valid" || err != nil {
+		t.Fatalf("usage probe status=%q err=%v", status, err)
+	}
+
+	invalid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"Your authentication token has been invalidated."}}`))
+	}))
+	defer invalid.Close()
+	sunnyProbeAccessTokenUsageEndpoint = invalid.URL
+	if status, err := sunnyProbeAccessTokenUsageContext(context.Background(), "usage-token", "", ""); status != "invalid" || err == nil {
+		t.Fatalf("invalid usage probe status=%q err=%v", status, err)
+	}
+}
 func TestFetchOutlookMailSubjectsUsesGraphSubjectAndPreview(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

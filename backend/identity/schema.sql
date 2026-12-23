@@ -106,6 +106,8 @@ BEGIN
             NEW.access_token_status := 'unknown';
             NEW.access_token_error := '';
             NEW.access_token_checked_at := NULL;
+            NEW.health_check_status := 'unknown';
+            NEW.health_check_error := '';
         END IF;
         IF NEW.expires_at IS NOT DISTINCT FROM OLD.expires_at THEN NEW.expires_at := NULL; END IF;
     END IF;
