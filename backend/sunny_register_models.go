@@ -16,6 +16,7 @@ type SunnyMailboxGroup struct {
 func (SunnyMailboxGroup) TableName() string { return "sunny_mailbox_groups" }
 
 type SunnyMailbox struct {
+	BrowserFingerprintJSON         string       `gorm:"->;type:text;default:''" json:"browser_fingerprint_json"`
 	ID                             uint         `gorm:"primaryKey" json:"id"`
 	GroupID                        uint         `gorm:"index" json:"group_id"`
 	Email                          string       `gorm:"uniqueIndex;index" json:"email"`
@@ -101,6 +102,7 @@ type SunnyMailboxLease struct {
 func (SunnyMailboxLease) TableName() string { return "sunny_mailbox_leases" }
 
 type SunnyAccount struct {
+	BrowserFingerprintJSON  string     `gorm:"->;type:text;default:''" json:"browser_fingerprint_json"`
 	ID                      uint       `gorm:"primaryKey" json:"id"`
 	MailboxID               uint       `gorm:"index" json:"mailbox_id"`
 	Email                   string     `gorm:"uniqueIndex;index" json:"email"`

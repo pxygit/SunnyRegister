@@ -15,10 +15,11 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, unquote, urljoin, urlparse
 
 import requests
+from curl_cffi import requests as curl_requests
 
 from .auth_challenges import generate_totp
 from .browser_backend import open_registration_browser
-from .browser_fingerprint import DeviceFingerprint, account_fingerprint, apply_browser_fingerprint, generate_register_fingerprint
+from .browser_fingerprint import DeviceFingerprint, account_fingerprint, apply_browser_fingerprint, default_account_fingerprint
 from .browser_traffic import BrowserTrafficConfig, BrowserTrafficOptimizer, ProxyTrafficMeter
 from .mailbox import MailAccount, create_mailbox_reader
 from .proxy import proxy_dict
@@ -296,38 +297,38 @@ def normalize_auth_record(email: str, payload: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def refresh_openai_access_token(openai_rt: str, proxy_url: str = "") -> dict[str, Any]:
+def refresh_openai_access_token(openai_rt: str, proxy_url: str = "", *, fingerprint: DeviceFingerprint | None = None) -> dict[str, Any]:
     if not str(openai_rt or "").startswith("rt_"):
         raise RuntimeError("Invalid OpenAI refresh_token")
-    session = requests.Session()
-    session.proxies.update(proxy_dict(proxy_url))
+    profile = fingerprint or default_account_fingerprint()
     last_error = ""
-    for endpoint in AUTH_OAUTH_TOKEN_URLS:
-        response = session.post(
-            endpoint,
-            headers=openai_browser_headers({"accept": "application/json", "content-type": "application/x-www-form-urlencoded"}),
-            data={"grant_type": "refresh_token", "client_id": DEFAULT_CLIENT_ID, "refresh_token": openai_rt},
-            timeout=45,
-        )
-        if response.ok:
-            payload = response.json()
-            if payload.get("access_token"):
-                return payload
-        last_error = f"endpoint={endpoint} HTTP {response.status_code} {response.text[:300]}"
+    with curl_requests.Session(impersonate=profile.impersonate, proxies=proxy_dict(proxy_url)) as session:
+        for endpoint in AUTH_OAUTH_TOKEN_URLS:
+            response = session.post(
+                endpoint,
+                headers=openai_browser_headers({"accept": "application/json", "content-type": "application/x-www-form-urlencoded"}, fingerprint=profile),
+                data={"grant_type": "refresh_token", "client_id": DEFAULT_CLIENT_ID, "refresh_token": openai_rt},
+                timeout=45,
+            )
+            if response.ok:
+                payload = response.json()
+                if payload.get("access_token"):
+                    return payload
+            last_error = f"endpoint={endpoint} HTTP {response.status_code} {response.text[:300]}"
     raise RuntimeError(f"OpenAI RT refresh access_token failed: {last_error}")
 
 
-def fetch_session(access_token: str, proxy_url: str = "") -> dict[str, Any]:
-    session = requests.Session()
-    session.proxies.update(proxy_dict(proxy_url))
-    response = session.get(
-        f"{CHATGPT_BASE_URL}/api/auth/session",
-        headers=openai_browser_headers({"accept": "application/json", "authorization": f"Bearer {access_token}", "referer": f"{CHATGPT_BASE_URL}/"}),
-        timeout=45,
-    )
-    if not response.ok:
-        return {"access_token": access_token, "session_json": {"accessToken": access_token, "fetch_session_error": f"HTTP {response.status_code} {response.text[:200]}"}}
-    data = response.json()
+def fetch_session(access_token: str, proxy_url: str = "", *, fingerprint: DeviceFingerprint | None = None) -> dict[str, Any]:
+    profile = fingerprint or default_account_fingerprint()
+    with curl_requests.Session(impersonate=profile.impersonate, proxies=proxy_dict(proxy_url)) as session:
+        response = session.get(
+            f"{CHATGPT_BASE_URL}/api/auth/session",
+            headers=openai_browser_headers({"accept": "application/json", "authorization": f"Bearer {access_token}", "referer": f"{CHATGPT_BASE_URL}/"}, fingerprint=profile),
+            timeout=45,
+        )
+        if not response.ok:
+            return {"access_token": access_token, "session_json": {"accessToken": access_token, "fetch_session_error": f"HTTP {response.status_code} {response.text[:200]}"}}
+        data = response.json()
     return {"access_token": data.get("accessToken") or data.get("access_token") or access_token, "session_json": data}
 
 
@@ -473,7 +474,7 @@ class OpenAIEmailRegisterFlow:
         self.phone_provider = phone_provider
         self.otp_reader: Any | None = None
         self.existing_account = existing_account
-        self.fingerprint = account_fingerprint(account)
+        self.fingerprint = account_fingerprint(account, existing_account=existing_account)
         self.auth_action = "login" if existing_account else "unknown"
         self.require_refresh_token = require_refresh_token
         self.phone_verification_completed = False
@@ -3506,10 +3507,11 @@ def login_or_register(account: MailAccount, proxy_url: str = "", headless: bool 
         _emit(log, "[Session] 使用已保存 OpenAI RT 刷新 Session")
         if should_cancel and should_cancel():
             raise TaskCancelledError("Task cancelled by user")
-        payload = refresh_openai_access_token(account.openai_rt, proxy_url)
+        profile = account_fingerprint(account, existing_account=True)
+        payload = refresh_openai_access_token(account.openai_rt, proxy_url, fingerprint=profile)
         if should_cancel and should_cancel():
             raise TaskCancelledError("Task cancelled by user")
-        session = fetch_session(payload["access_token"], proxy_url)
+        session = fetch_session(payload["access_token"], proxy_url, fingerprint=profile)
         session.update({
             "refresh_token": payload.get("refresh_token") or account.openai_rt,
             "id_token": payload.get("id_token", ""),

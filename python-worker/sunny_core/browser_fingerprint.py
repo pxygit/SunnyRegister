@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 CHROME_VERSIONS = (154, 152, 150, 146)
 CHROME_WEIGHTS = (35, 35, 10, 20)
+LEGACY_CHROME_VERSION = 152
 
 
 @dataclass
@@ -91,12 +92,80 @@ def generate_register_fingerprint() -> DeviceFingerprint:
     )
 
 
-def account_fingerprint(account: Any) -> DeviceFingerprint:
-    """Keep one draw for this account object across login retries and handoffs."""
+def default_account_fingerprint() -> DeviceFingerprint:
+    """A deterministic Windows Chrome 152 profile for accounts without a record."""
+    return DeviceFingerprint(
+        user_agent=f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{LEGACY_CHROME_VERSION}.0.0.0 Safari/537.36",
+        locale="ja-JP", languages=["ja-JP", "ja"], timezone="Asia/Tokyo",
+        viewport_width=1365, viewport_height=768, screen_width=1366, screen_height=768,
+        outer_width=1381, outer_height=848, device_scale_factor=1,
+        hardware_concurrency=8, device_memory=8,
+    )
+
+
+def fingerprint_json(fingerprint: DeviceFingerprint) -> str:
+    return json.dumps(asdict(fingerprint), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def read_account_fingerprint(raw: Any) -> DeviceFingerprint | None:
+    if raw is None or raw == "" or raw == "{}":
+        return None
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(value, dict):
+            raise ValueError("Expected a fingerprint object")
+        if not value:
+            return None
+        fingerprint = DeviceFingerprint(**value)
+        fingerprint.chrome_major
+        if fingerprint.platform != "Win32" or "Windows NT" not in fingerprint.user_agent:
+            raise ValueError("Expected a Windows Chrome fingerprint")
+        if (not fingerprint.languages or fingerprint.locale != fingerprint.languages[0]
+                or not fingerprint.timezone
+                or any(not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0 for v in (
+                    fingerprint.viewport_width, fingerprint.viewport_height,
+                    fingerprint.screen_width, fingerprint.screen_height,
+                    fingerprint.outer_width, fingerprint.outer_height,
+                    fingerprint.device_scale_factor, fingerprint.hardware_concurrency, fingerprint.device_memory,
+                ))):
+            raise ValueError("Incomplete browser fingerprint")
+        return fingerprint
+    except (TypeError, ValueError, KeyError) as exc:
+        raise ValueError("Stored browser fingerprint is invalid; refusing to select a different profile") from exc
+
+
+def prepare_account_fingerprint(db: Any, row: dict[str, Any], *, registration: bool = False, mailbox_id: int = 0) -> DeviceFingerprint:
+    """Claim a durable profile before authentication, including across worker processes."""
+    email = str(row.get("_original_email_for_auth") or row.get("email") or "").strip()
+    ensure = getattr(db, "ensure_browser_fingerprint", None)
+    if callable(ensure):
+        fingerprint = read_account_fingerprint(ensure(email, mailbox_id=mailbox_id, registration=registration))
+        if fingerprint is None:
+            raise ValueError("Account browser fingerprint was not saved")
+    else:
+        # Standalone callers may use an in-memory account instead of SunnyDB.
+        fingerprint = read_account_fingerprint(row.get("browser_fingerprint_json"))
+        if fingerprint is None:
+            fingerprint = generate_register_fingerprint() if registration else default_account_fingerprint()
+    row["browser_fingerprint_json"] = fingerprint_json(fingerprint)
+    event = getattr(db, "event", None)
+    if callable(event):
+        event(
+            f"[{email}] [指纹] 使用账户固定指纹 Windows Chrome {fingerprint.chrome_major}，语言={fingerprint.locale}，时区={fingerprint.timezone}",
+            detail={"email": email, "scope": "selected", "browser_fingerprint": asdict(fingerprint)},
+        )
+    return fingerprint
+
+
+def account_fingerprint(account: Any, *, existing_account: bool = False) -> DeviceFingerprint:
+    """Restore the persisted profile and retain it across retries and handoffs."""
     fingerprint = getattr(account, "_browser_fingerprint", None)
     if not isinstance(fingerprint, DeviceFingerprint):
-        fingerprint = generate_register_fingerprint()
+        fingerprint = read_account_fingerprint(getattr(account, "browser_fingerprint_json", ""))
+        if fingerprint is None:
+            fingerprint = default_account_fingerprint() if existing_account else generate_register_fingerprint()
         account._browser_fingerprint = fingerprint
+        account.browser_fingerprint_json = fingerprint_json(fingerprint)
     return fingerprint
 
 

@@ -287,6 +287,7 @@ class SunnyDB:
                 "sub2api_id": "text DEFAULT ''",
                 "last_error": "text DEFAULT ''",
                 "metadata_json": "text DEFAULT '{}'",
+                "browser_fingerprint_json": "text DEFAULT ''",
                 "rebind_email": "text DEFAULT ''",
                 "rebind_mailbox_api": "text DEFAULT ''",
                 "last_health_checked_at": "datetime",
@@ -295,6 +296,7 @@ class SunnyDB:
                 "updated_at": "datetime",
             },
             "sunny_mailboxes": {
+                "browser_fingerprint_json": "text DEFAULT ''",
                 "mailbox_type": "text DEFAULT 'microsoft'",
                 "mailbox_channel": "text DEFAULT 'outlook'",
                 "rebind_email": "text DEFAULT ''",
@@ -343,6 +345,22 @@ class SunnyDB:
                 self.conn.execute(f"update {table} set openai_rt=open_airt where coalesce(openai_rt,'')='' and coalesce(open_airt,'')<>''")
 
         self._normalize_datetime_storage()
+        # Older SQLite installations have no runtime migration hook in Go. Backfill
+        # all existing registered identities with the deterministic legacy profile.
+        from .browser_fingerprint import default_account_fingerprint, fingerprint_json
+        legacy_fingerprint = fingerprint_json(default_account_fingerprint())
+        self.conn.execute(
+            "update sunny_mailboxes set browser_fingerprint_json=? "
+            "where coalesce(browser_fingerprint_json,'') in ('','{}') "
+            "and (coalesce(registered_at,'')<>'' or status in ('已注册','registered','已接码','phone_bound','已反代','reverse_proxied','登录刷新'))",
+            (legacy_fingerprint,),
+        )
+        self.conn.execute(
+            "update sunny_accounts set browser_fingerprint_json=? "
+            "where coalesce(browser_fingerprint_json,'') in ('','{}') "
+            "and (coalesce(access_token,'')<>'' or coalesce(openai_rt,'')<>'' or status in ('已注册','registered','已接码','phone_bound','已反代','reverse_proxied','登录刷新'))",
+            (legacy_fingerprint,),
+        )
         for table in ("sunny_accounts", "sunny_mailboxes"):
             columns = {str(row["name"]) for row in self.conn.execute(f"pragma table_info({table})").fetchall()}
             if "status_changed_at" not in columns:
@@ -821,6 +839,68 @@ class SunnyDB:
             mailbox["mailbox_type"] = "domain"
             mailbox["mailbox_channel"] = "domain_api"
         return mailbox
+
+    def ensure_browser_fingerprint(self, email: str, *, mailbox_id: int = 0, registration: bool = False) -> str:
+        """Atomically keep the first profile, committing it before any authentication request."""
+        from .browser_fingerprint import default_account_fingerprint, fingerprint_json, generate_register_fingerprint, read_account_fingerprint
+
+        email = str(email or "").strip()
+        if not email:
+            raise ValueError("account email is required for browser fingerprint persistence")
+        with self.conn:
+            if self.postgres:
+                if mailbox_id:
+                    query = "select * from sunny_identities where mailbox_id=? and (lower(btrim(email))=lower(?) or lower(btrim(rebind_email))=lower(?)) for update"
+                    row = self.conn.execute(query, (mailbox_id, email, email)).fetchone()
+                else:
+                    row = self.conn.execute(
+                        "select * from sunny_identities where lower(btrim(email))=lower(?) or lower(btrim(rebind_email))=lower(?) "
+                        "order by (lower(btrim(email))=lower(?)) desc, identity_id limit 1 for update",
+                        (email, email, email),
+                    ).fetchone()
+                if not row:
+                    raise ValueError("Account owner not found when saving browser fingerprint")
+                owner = dict(row)
+                profile = read_account_fingerprint(owner.get("browser_fingerprint_json"))
+                if profile is None:
+                    registered = bool(owner.get("session_id") or owner.get("registered_at") or owner.get("access_token") or owner.get("openai_rt"))
+                    registered = registered or any(str(owner.get(key) or "") in {"已注册", "registered", "已接码", "phone_bound", "已反代", "reverse_proxied", "登录刷新"} for key in ("status", "account_status"))
+                    profile = generate_register_fingerprint() if registration and not registered else default_account_fingerprint()
+                    self.conn.execute("update sunny_identities set browser_fingerprint_json=? where identity_id=?", (fingerprint_json(profile), owner["identity_id"]))
+                return fingerprint_json(profile)
+
+            # SQLite is used by the offline fixtures. The write lock also serialises first claims.
+            self.conn.execute("begin immediate")
+            if mailbox_id:
+                mailbox = self.conn.execute("select * from sunny_mailboxes where id=?", (mailbox_id,)).fetchone()
+            else:
+                mailbox = self.conn.execute(
+                    "select * from sunny_mailboxes where lower(trim(email))=lower(?) or lower(trim(rebind_email))=lower(?) "
+                    "order by case when lower(trim(email))=lower(?) then 0 else 1 end,id limit 1", (email, email, email),
+                ).fetchone()
+            mailbox = dict(mailbox) if mailbox else {}
+            primary = str(mailbox.get("email") or email)
+            if mailbox and email.lower() not in {primary.lower(), str(mailbox.get("rebind_email") or "").strip().lower()}:
+                raise ValueError("Mailbox owner changed when saving browser fingerprint")
+            account = self.conn.execute(
+                "select * from sunny_accounts where lower(trim(email))=lower(?) or (mailbox_id>0 and mailbox_id=?) order by id limit 1",
+                (primary, int(mailbox.get("id") or 0)),
+            ).fetchone()
+            account = dict(account) if account else {}
+            if not mailbox and not account:
+                raise ValueError("Account owner not found when saving browser fingerprint")
+            profile = read_account_fingerprint(mailbox.get("browser_fingerprint_json")) or read_account_fingerprint(account.get("browser_fingerprint_json"))
+            if profile is None:
+                registered = bool(mailbox.get("registered_at") or account.get("access_token") or account.get("openai_rt") or mailbox.get("openai_rt"))
+                registered = registered or any(str(value or "") in {"已注册", "registered", "已接码", "phone_bound", "已反代", "reverse_proxied", "登录刷新"} for value in (mailbox.get("status"), account.get("status")))
+                profile = generate_register_fingerprint() if registration and not registered else default_account_fingerprint()
+            raw = fingerprint_json(profile)
+            if mailbox:
+                self.conn.execute("update sunny_mailboxes set browser_fingerprint_json=? where id=?", (raw, mailbox["id"]))
+            if account:
+                self.conn.execute("update sunny_accounts set browser_fingerprint_json=? where id=?", (raw, account["id"]))
+            return raw
+
 
     def fetch_accounts(self, ids: list[int] | None = None) -> list[dict[str, Any]]:
         if ids:

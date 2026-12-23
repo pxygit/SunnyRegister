@@ -59,7 +59,7 @@ def test_login_and_protocol_handoff_keep_one_draw():
         rebound = ProtocolRegistrationFlow(copy, existing_account=True)
     assert protocol.fingerprint is browser.fingerprint is retry.fingerprint is rebound.fingerprint
     assert protocol.fingerprint.chrome_major == 152
-    choose.assert_called_once()
+    choose.assert_not_called()
 
 
 def test_separate_accounts_get_independent_draws():

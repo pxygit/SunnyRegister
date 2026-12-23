@@ -257,7 +257,7 @@ class ProtocolRegistrationFlow:
         self.proxy_url = normalize_proxy_url(proxy_url)
         self.mailbox_proxy_url = self.proxy_url if mailbox_proxy_url is None else normalize_proxy_url(mailbox_proxy_url)
         self.log = log or (lambda _message: None)
-        self.fingerprint = account_fingerprint(account)
+        self.fingerprint = account_fingerprint(account, existing_account=existing_account)
         self.existing_account = existing_account
         self.should_cancel = should_cancel or (lambda: False)
         self.on_progress = on_progress

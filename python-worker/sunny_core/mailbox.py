@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse
 
 import requests
 
-from .browser_fingerprint import DeviceFingerprint
+from .browser_fingerprint import DeviceFingerprint, read_account_fingerprint
 from .otp_candidates import extract_otp_candidates
 from .proxy import normalize_proxy_url
 
@@ -154,6 +154,7 @@ class MailAccount:
     access_key: str = ""
     chatgpt_password: str = ""
     totp_secret: str = ""
+    browser_fingerprint_json: str = ""
     _browser_fingerprint: DeviceFingerprint | None = dataclasses.field(default=None, repr=False, compare=False)
 
     @property
@@ -214,6 +215,13 @@ def parse_account_line(line: str) -> MailAccount:
 
 
 def account_from_row(row: dict[str, Any]) -> MailAccount:
+    account = _account_from_row(row)
+    account.browser_fingerprint_json = str(row.get("browser_fingerprint_json") or "")
+    account._browser_fingerprint = read_account_fingerprint(account.browser_fingerprint_json)
+    return account
+
+
+def _account_from_row(row: dict[str, Any]) -> MailAccount:
     mailbox_type = str(row.get("mailbox_type") or "microsoft").strip().lower()
     if mailbox_type in {"domain", "domain_mailbox", "cloudmail", "cfworker"} or str(row.get("mailbox_channel") or "").strip().lower() == "domain_api":
         email = str(row.get("email") or "").strip()

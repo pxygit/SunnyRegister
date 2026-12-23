@@ -14,7 +14,7 @@ from urllib.parse import urlencode, urlsplit
 
 import requests
 
-from .browser_fingerprint import account_fingerprint
+from .browser_fingerprint import account_fingerprint, prepare_account_fingerprint
 from .db import SunnyDB
 from .domain_mail_cleanup import cleanup_failed_mailbox, retain_failed_mailbox
 from .mailbox import DomainMailReader, MailAccount, account_from_row
@@ -529,6 +529,7 @@ def rebind_one(db: SunnyDB, account_row: dict[str, Any], proxy: str, log: Callab
         return {"email": old_email, "status": "skipped", "reason": "账户已封禁"}
     merged = {**mailbox, **account_row}
     merged["email"] = old_email
+    prepare_account_fingerprint(db, merged, mailbox_id=int(mailbox.get("id") or 0))
     account = account_from_row(merged)
     new_email = ""
     new_api = ""

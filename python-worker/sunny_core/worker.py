@@ -17,6 +17,7 @@ import requests
 from .access_token_probe import probe_access_token
 from .agent_identity import AgentIdentityUnavailableError, create_agent_identity_auth
 from .auth_resilience import classify_auth_failure, retry_allowed
+from .browser_fingerprint import DeviceFingerprint, prepare_account_fingerprint
 from .browser_traffic import ProxyTrafficMeter, use_traffic_meter
 from .db import SunnyDB, SunnyTaskCancelled, now_sql
 from .domain_mail_cleanup import cleanup_failed_mailbox
@@ -1675,6 +1676,10 @@ def _run_one_impl(
             ensure_ascii=False,
         ),
     )
+    account._browser_fingerprint = prepare_account_fingerprint(
+        db, mailbox, registration=task_type == "sunny_register" and not is_registered_mailbox and not payload.get("access_token_renewal"), mailbox_id=mailbox_id,
+    )
+    account.browser_fingerprint_json = mailbox["browser_fingerprint_json"]
     db.event(f"[{email}] [系统] 开始注册/登录 {index}/{total}，阶段={_stage_label(stage)}", detail={"email": email, "scope": "selected", "stage": stage})
     if execution_mode == "protocol":
         mode_label = (
@@ -2538,12 +2543,12 @@ def _interruptible_delay(db: SunnyDB, seconds: float) -> None:
         remaining -= chunk
 
 
-def _refresh_with_retry(db: SunnyDB, refresh_token: str, proxy_url: str) -> dict[str, Any]:
+def _refresh_with_retry(db: SunnyDB, refresh_token: str, proxy_url: str, fingerprint: DeviceFingerprint | None = None) -> dict[str, Any]:
     last_error: Exception | None = None
     for attempt in range(3):
         db.ensure_not_cancelled()
         try:
-            return refresh_openai_access_token(refresh_token, proxy_url)
+            return refresh_openai_access_token(refresh_token, proxy_url, fingerprint=fingerprint)
         except Exception as exc:
             last_error = exc
             decision = retry_allowed(exc, attempt, operation="token_refresh")
@@ -2635,7 +2640,8 @@ def _refresh_sessions_sequential(db: SunnyDB, payload: dict[str, Any]) -> tuple[
                     renewal_current = 5
                     _emit_renewal_progress(db, email, renewal_current, renewal_total, "refresh_token_ready")
                     proxy_url = _proxy_snapshot(payload, idx - 1)["register"]
-                    token = _refresh_with_retry(db, rt, proxy_url)
+                    fingerprint = prepare_account_fingerprint(db, acc, mailbox_id=mailbox_id)
+                    token = _refresh_with_retry(db, rt, proxy_url, fingerprint)
                     db.ensure_not_cancelled()
                     renewal_current = 6
                     _emit_renewal_progress(db, email, renewal_current, renewal_total, "token_received")
@@ -3132,7 +3138,14 @@ def _acquire_refresh_tokens(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, 
             account_payload["_proxy_lease"] = lease.payload()
         else:
             account_payload["_proxy_unavailable"] = True
-        specs.append({"account": account, "index": index + 1, "refresh_token": rt, "lease": lease, "payload": account_payload})
+        fingerprint = None
+        fingerprint_error = ""
+        if rt and not account_payload.get("_proxy_unavailable"):
+            try:
+                fingerprint = prepare_account_fingerprint(db, account, mailbox_id=int(account.get("mailbox_id") or 0))
+            except Exception as exc:
+                fingerprint_error = str(exc)
+        specs.append({"account": account, "index": index + 1, "refresh_token": rt, "lease": lease, "payload": account_payload, "fingerprint": fingerprint, "fingerprint_error": fingerprint_error})
 
     db.event(
         f"[系统] RT任务采用两阶段并发：先校验已有 RT，再仅对缺失或确认失效账户执行 Codex OAuth；并发数 {concurrency}",
@@ -3143,12 +3156,14 @@ def _acquire_refresh_tokens(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, 
         if spec["payload"].get("_proxy_unavailable") is True:
             failure = classify_auth_failure("代理池脉冲预检未找到可用 ChatGPT HTTPS 出口")
             return {**spec, "status": "unconfirmed", "error": "代理池脉冲预检未找到可用 ChatGPT HTTPS 出口", "failure": failure}
+        if spec.get("fingerprint_error"):
+            return {**spec, "status": "unconfirmed", "error": spec["fingerprint_error"], "failure": classify_auth_failure(spec["fingerprint_error"])}
         rt = str(spec.get("refresh_token") or "")
         if not rt:
             return {**spec, "status": "missing"}
         proxy_url = _proxy_snapshot(spec["payload"], int(spec["index"]) - 1)["register"]
         try:
-            token = refresh_openai_access_token(rt, proxy_url)
+            token = refresh_openai_access_token(rt, proxy_url, fingerprint=spec["fingerprint"])
             probe = _verify_access_token(str(token.get("access_token") or ""), proxy_url)
             return {**spec, "status": "valid", "token": token, "probe": probe}
         except Exception as exc:
@@ -3292,7 +3307,8 @@ def _sub2_import_one(
         refresh_token = str(account.get("openai_rt") or session.get("refresh_token") or result_map.get("refresh_token") or "").strip()
     if not access_token and refresh_token:
         _emit_registration_progress(db, email, stage, "auth_completed")
-        token = refresh_openai_access_token(refresh_token, _proxy_snapshot(payload, max(0, index - 1))["register"])
+        fingerprint = prepare_account_fingerprint(db, account, mailbox_id=int(mailbox.get("id") or 0))
+        token = refresh_openai_access_token(refresh_token, _proxy_snapshot(payload, max(0, index - 1))["register"], fingerprint=fingerprint)
         access_token = str(token.get("access_token") or "").strip()
         if not access_token:
             raise RuntimeError("Refresh Token 已获取，但未返回有效 Access Token")

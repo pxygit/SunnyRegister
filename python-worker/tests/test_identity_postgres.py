@@ -34,7 +34,7 @@ def identity_db(monkeypatch):
     with psycopg.connect(url, autocommit=True) as conn:
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         try:
-            for name in ("schema.sql", "import.sql"):
+            for name in ("schema.sql", "import.sql", "browser_fingerprints.sql"):
                 conn.execute((schema_dir / name).read_text(encoding="utf-8"))
             db = SunnyDB("test", ensure_schema=False)
             try:
@@ -177,3 +177,41 @@ def test_login_checkpoint_reuses_existing_identity_row_and_clears_old_probe_stat
     assert conn.execute(
         "SELECT count(*) FROM sunny_accounts WHERE id=%s", (account_id,)
     ).fetchone()[0] == 1
+
+
+def test_account_fingerprint_is_atomic_and_survives_alias_logins(identity_db, monkeypatch):
+    from sunny_core import browser_fingerprint as fp
+    from dataclasses import asdict
+    db, conn = identity_db
+    mid = conn.execute("INSERT INTO sunny_mailboxes(email) VALUES ('fingerprint@example.org') RETURNING id").fetchone()[0]
+    monkeypatch.setattr(fp.random, "choices", lambda *args, **kwargs: [154])
+    barrier = threading.Barrier(4, timeout=10)
+    def claim(_):
+        worker = SunnyDB("test", ensure_schema=False)
+        try:
+            barrier.wait()
+            return worker.ensure_browser_fingerprint("fingerprint@example.org", mailbox_id=mid, registration=True)
+        finally:
+            worker.close()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        values = list(pool.map(claim, range(4)))
+    assert len(set(values)) == 1
+    saved = fp.read_account_fingerprint(values[0])
+    assert saved.chrome_major == 154
+    conn.execute("UPDATE sunny_mailboxes SET rebind_email='replacement@example.org',status='已注册' WHERE id=%s", (mid,))
+    account_id = db.upsert_account("fingerprint@example.org", mailbox_id=mid, status="registered", metadata_json='{"other":1}')
+    db.upsert_session("fingerprint@example.org", account_id, {"access_token": "new-at"})
+    assert asdict(fp.read_account_fingerprint(db.ensure_browser_fingerprint("replacement@example.org", mailbox_id=mid))) == asdict(saved)
+    assert db.fetch_mailbox_by_id(mid)["browser_fingerprint_json"] == db.fetch_accounts([account_id])[0]["browser_fingerprint_json"]
+    assert json.loads(db.fetch_accounts([account_id])[0]["metadata_json"]) == {"other": 1}
+
+
+def test_legacy_fingerprint_defaults_to_chrome_152_and_does_not_change_tokens(identity_db):
+    from sunny_core import browser_fingerprint as fp
+    db, conn = identity_db
+    mid = conn.execute("INSERT INTO sunny_mailboxes(email,status) VALUES ('legacy-fp@example.org','已注册') RETURNING id").fetchone()[0]
+    aid = db.persist_authenticated_session("legacy-fp@example.org", mid, {"access_token": "keep-at", "refresh_token": "rt_keep"})
+    session = db.fetch_session_by_account_id(aid)
+    saved = db.ensure_browser_fingerprint("legacy-fp@example.org", mailbox_id=mid, registration=True)
+    assert fp.read_account_fingerprint(saved) == fp.default_account_fingerprint()
+    assert db.fetch_session_by_account_id(aid) == session

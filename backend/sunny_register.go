@@ -3333,6 +3333,7 @@ func (s *Server) serializeSunnySession(sess SunnySession, accounts map[string]Su
 	return map[string]any{
 		"id": sess.ID, "account_id": sess.AccountID, "mailbox_id": mb.ID, "email": displayEmail,
 		"status": status, "plan_type": plan, "group_id": mb.GroupID, "group_name": groupName,
+		"browser_fingerprint":   jsonMap(firstText(acc.BrowserFingerprintJSON, mb.BrowserFingerprintJSON)),
 		"phone_bound":           sunnyPhoneBindingCompleted(acc.PhoneNumber, acc.Status, mb.Status),
 		"rebind_email":          fallback(strings.TrimSpace(mb.RebindEmail), strings.TrimSpace(acc.RebindEmail)),
 		"rebind_mailbox_api":    fallback(mb.RebindMailboxAPI, acc.RebindMailboxAPI),

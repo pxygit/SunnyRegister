@@ -19,6 +19,9 @@ var sunnyIdentitySchema string
 //go:embed identity/import.sql
 var sunnyIdentityImport string
 
+//go:embed identity/browser_fingerprints.sql
+var sunnyBrowserFingerprintSchema string
+
 // PostgreSQL is the runtime database. SQLite fixtures model the pre-upgrade
 // layout for compatibility with the offline importer and older unit tests.
 func unifiedSunnyIdentities(db *gorm.DB) bool {
@@ -36,7 +39,10 @@ func migrateSunnyDatabase(db *gorm.DB) error {
 		if err := tx.AutoMigrate(databaseModels()...); err != nil {
 			return err
 		}
-		return migrateSunnyIdentities(tx)
+		if err := migrateSunnyIdentities(tx); err != nil {
+			return err
+		}
+		return migrateSunnyBrowserFingerprints(tx)
 	})
 }
 
@@ -276,6 +282,7 @@ func (s *Server) sunnySessionListSource() *gorm.DB {
                 coalesce(nullif(m.account_type,'free'),a.account_type,m.account_type) AS account_type,
                 coalesce(nullif(a.trial_eligibility,'unknown'),m.trial_eligibility) AS trial_eligibility,
                 coalesce(nullif(a.trial_country_results_json,'{}'),m.trial_country_results_json) AS trial_country_results_json,
+                coalesce(nullif(a.browser_fingerprint_json,''),m.browser_fingerprint_json) AS browser_fingerprint_json,
                 a.trial_checked_at, m.trial_checked_at AS mailbox_trial_checked_at,
                 m.last_health_checked_at, a.last_health_checked_at AS account_health_checked_at,
                 a.checkout_result_json,a.payment_methods_json,a.payment_probe_methods_json,a.payment_probe_results_json,
@@ -295,6 +302,7 @@ func (s *Server) sunnySessionListSource() *gorm.DB {
 }
 
 type sunnySessionListRow struct {
+	BrowserFingerprintJSON  string
 	ID                      uint
 	AccountID               uint
 	MailboxID               uint
@@ -333,7 +341,7 @@ type sunnySessionListRow struct {
 }
 
 const sunnySessionListColumns = `session_id AS id, account_id, mailbox_id, email, rebind_email, group_id, status, account_status,
-    account_type, phone_number, trial_eligibility, trial_country_results_json, trial_checked_at, last_health_checked_at,
+    account_type, phone_number, browser_fingerprint_json, trial_eligibility, trial_country_results_json, trial_checked_at, last_health_checked_at,
     checkout_result_json, payment_methods_json, payment_probe_methods_json, payment_probe_results_json, payment_probe_error,
     payment_probed_at, access_token, session_json, access_token_status, access_token_error, access_token_checked_at,
     health_check_status, health_check_error, expires_at, session_updated_at AS updated_at,
@@ -392,7 +400,7 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 	}
 	return map[string]any{
 		"id": row.ID, "account_id": row.AccountID, "mailbox_id": row.MailboxID, "email": strings.TrimSpace(row.Email),
-		"status": status, "plan_type": plan,
+		"status": status, "plan_type": plan, "browser_fingerprint": jsonMap(row.BrowserFingerprintJSON),
 		"trial_eligibility": normalizeSunnyTrialEligibility(row.TrialEligibility), "group_id": row.GroupID, "group_name": groups[row.GroupID],
 		"trial_country_results": offers[sunnyFreePlus],
 		"trial_offer_results":   offers,
