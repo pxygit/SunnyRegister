@@ -12,7 +12,7 @@ import (
 
 func setSunnyHealthProbeResponse(t *testing.T, status int, body string) {
 	t.Helper()
-	originalEndpoint := sunnyProbeAccessTokenUsageEndpoint
+	originalEndpoint := sunnyProbeAccessTokenEndpoint
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/backend-api/wham/usage" {
 			t.Errorf("unexpected health probe path: %s", r.URL.Path)
@@ -24,16 +24,16 @@ func setSunnyHealthProbeResponse(t *testing.T, status int, body string) {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	}))
-	sunnyProbeAccessTokenUsageEndpoint = server.URL + "/backend-api/wham/usage"
+	sunnyProbeAccessTokenEndpoint = server.URL + "/backend-api/wham/usage"
 	t.Cleanup(func() {
-		sunnyProbeAccessTokenUsageEndpoint = originalEndpoint
+		sunnyProbeAccessTokenEndpoint = originalEndpoint
 		server.Close()
 	})
 }
 
 func TestSunnyAccessTokenUsageProbeSendsAccountIDAndClassifiesResponses(t *testing.T) {
-	originalEndpoint := sunnyProbeAccessTokenUsageEndpoint
-	defer func() { sunnyProbeAccessTokenUsageEndpoint = originalEndpoint }()
+	originalEndpoint := sunnyProbeAccessTokenEndpoint
+	defer func() { sunnyProbeAccessTokenEndpoint = originalEndpoint }()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/usage" {
 			t.Fatalf("unexpected usage request: %s %s", r.Method, r.URL.Path)
@@ -48,7 +48,7 @@ func TestSunnyAccessTokenUsageProbeSendsAccountIDAndClassifiesResponses(t *testi
 		_, _ = w.Write([]byte(`{"five_hours":{"used":1,"limit":10}}`))
 	}))
 	defer server.Close()
-	sunnyProbeAccessTokenUsageEndpoint = server.URL + "/usage"
+	sunnyProbeAccessTokenEndpoint = server.URL + "/usage"
 	if status, err := sunnyProbeAccessTokenUsageContext(context.Background(), "usage-token", "chat-account-id", ""); status != "valid" || err != nil {
 		t.Fatalf("usage probe status=%q err=%v", status, err)
 	}
@@ -56,10 +56,10 @@ func TestSunnyAccessTokenUsageProbeSendsAccountIDAndClassifiesResponses(t *testi
 	invalid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":{"message":"Your authentication token has been invalidated."}}`))
+		_, _ = w.Write([]byte(`{"error":{"message":"Your authentication token has been invalidated.","code":"token_invalidated"}}`))
 	}))
 	defer invalid.Close()
-	sunnyProbeAccessTokenUsageEndpoint = invalid.URL
+	sunnyProbeAccessTokenEndpoint = invalid.URL
 	if status, err := sunnyProbeAccessTokenUsageContext(context.Background(), "usage-token", "", ""); status != "invalid" || err == nil {
 		t.Fatalf("invalid usage probe status=%q err=%v", status, err)
 	}

@@ -127,6 +127,7 @@ class CancelRequest(BaseModel):
 class ProbeAccessTokenRequest(BaseModel):
     access_token: str
     proxy_url: str = ""
+    chatgpt_account_id: str = ""
 
 
 class ProbeTrialRequest(BaseModel):
@@ -248,7 +249,7 @@ def probe_access_token(req: ProbeAccessTokenRequest, authorization: str | None =
     _check_token(authorization)
     from sunny_core.access_token_probe import probe_access_token as run_probe
 
-    return run_probe(req.access_token, req.proxy_url)
+    return run_probe(req.access_token, req.proxy_url, req.chatgpt_account_id)
 
 
 @app.post("/probe-trial")

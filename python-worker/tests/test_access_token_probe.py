@@ -5,7 +5,7 @@ import unittest
 from contextlib import nullcontext
 from unittest.mock import patch
 
-from sunny_core.access_token_probe import _classify, probe_access_token
+from sunny_core.access_token_probe import USAGE_URL, _account_id, _classify, probe_access_token
 
 
 class FakeResponse:
@@ -42,9 +42,23 @@ class AccessTokenProbeTests(unittest.TestCase):
     def test_rate_limit_does_not_confirm_validity(self) -> None:
         self.assertEqual(_classify(FakeResponse(429, {}))["status"], "probe_failed")
 
-    def test_models_response_is_valid(self) -> None:
-        result = _classify(FakeResponse(200, {"title": "ChatGPT", "models": [], "versions": []}))
+    def test_usage_response_is_valid(self) -> None:
+        result = _classify(FakeResponse(200, {"five_hours": {"used": 2, "limit": 10}}))
+        self.assertEqual(USAGE_URL, "https://chatgpt.com/backend-api/wham/usage")
         self.assertEqual(result["status"], "valid")
+
+    def test_permission_error_is_not_treated_as_an_expired_token(self) -> None:
+        result = _classify(FakeResponse(403, {"error": {"code": "permission_denied", "message": "Token lacks required access"}}))
+        self.assertEqual(result["status"], "blocked")
+
+    def test_deactivated_account_is_distinct_from_expired_token(self) -> None:
+        result = _classify(FakeResponse(403, {"error": {"code": "account_deactivated", "message": "Account disabled"}}))
+        self.assertEqual(result["status"], "deactivated")
+
+    def test_jwt_account_id_is_extracted(self) -> None:
+        import base64
+        payload = base64.urlsafe_b64encode(json.dumps({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-7"}}).encode()).decode().rstrip("=")
+        self.assertEqual(_account_id(f"e30.{payload}.sig"), "acct-7")
 
     def test_cloudflare_html_on_proxy_falls_back_to_direct(self) -> None:
         blocked = {"status": "blocked", "error": "Cloudflare HTML"}

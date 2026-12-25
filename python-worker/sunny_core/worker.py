@@ -475,6 +475,39 @@ def _proxy_pool_candidates(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return candidates
 
 
+def _liveness_proxy_candidates(payload: dict[str, Any], account_id: int, slot: int = 0) -> list[str]:
+    """Return at most two egresses for one liveness probe.
+
+    Automatic renewal tasks carry commerce proxies selected by the backend. Manual
+    refresh tasks fall back to the task proxy pool, preserving per-account rotation.
+    """
+    values: list[str] = []
+    raw_by_account = payload.get("liveness_proxy_candidates_by_account")
+    if isinstance(raw_by_account, dict):
+        raw = raw_by_account.get(str(account_id))
+        if isinstance(raw, list):
+            values.extend(str(item or "").strip() for item in raw)
+        elif isinstance(raw, str):
+            values.append(raw.strip())
+    if not values:
+        raw_primary = payload.get("liveness_proxy_by_account")
+        if isinstance(raw_primary, dict):
+            values.append(str(raw_primary.get(str(account_id)) or "").strip())
+    if not values:
+        values.append(str(_proxy_snapshot(payload, slot).get("register") or "").strip())
+    pool = _proxy_pool_candidates(payload)
+    if pool:
+        start = max(0, int(slot)) % len(pool)
+        values.extend(str(item.get("register") or "").strip() for item in (pool[start:] + pool[:start]))
+    result: list[str] = []
+    for value in values:
+        if value and value not in result:
+            result.append(value)
+        if len(result) >= 2:
+            break
+    return result
+
+
 def _proxy_snapshot(payload: dict[str, Any], slot: int = 0) -> dict[str, Any]:
     if payload.get("proxy_enabled") is False:
         system_proxy = str(payload.get("system_proxy") or "").strip()
@@ -2565,9 +2598,9 @@ class _SecondaryProbeFailure(RuntimeError):
         super().__init__(message)
 
 
-def _verify_access_token(access_token: str, proxy_url: str) -> dict[str, Any]:
+def _verify_access_token(access_token: str, proxy_url: str, proxy_candidates: list[str] | None = None) -> dict[str, Any]:
     try:
-        result = probe_access_token(access_token, proxy_url)
+        result = probe_access_token(access_token, proxy_url, proxy_candidates=proxy_candidates)
     except Exception as exc:
         if _is_cancel_exception(exc):
             raise
@@ -2575,6 +2608,8 @@ def _verify_access_token(access_token: str, proxy_url: str) -> dict[str, Any]:
     status = result.get("status")
     if status == "valid":
         return result
+    if status == "deactivated":
+        raise _SecondaryProbeFailure("deactivated", str(result.get("error") or "账户已停用"))
     if status == "invalid":
         detail = str(result.get("error") or "服务端拒绝了此 AT")
         revoked = result.get("error_code") == "token_revoked" or "token_revoked" in detail.lower()
@@ -2587,12 +2622,18 @@ def _verify_access_token(access_token: str, proxy_url: str) -> dict[str, Any]:
 
 
 def _verify_persisted_access_token(
-    db: SunnyDB, email: str, access_token: str, proxy_url: str, *, account_id: int = 0,
+    db: SunnyDB,
+    email: str,
+    access_token: str,
+    proxy_url: str,
+    *,
+    account_id: int = 0,
+    proxy_candidates: list[str] | None = None,
 ) -> dict[str, Any]:
     if not access_token:
         raise _SecondaryProbeFailure("unconfirmed", "登录后未找到本次保存的 AT，未执行二次验活")
     try:
-        probe = _verify_access_token(access_token, proxy_url)
+        probe = _verify_access_token(access_token, proxy_url, proxy_candidates)
     except _SecondaryProbeFailure as exc:
         if exc.status == "invalid":
             applied = db.discard_unverified_access_token(email, access_token, str(exc), account_id=account_id)
@@ -2618,6 +2659,7 @@ def _refresh_sessions_sequential(db: SunnyDB, payload: dict[str, Any]) -> tuple[
         db.ensure_not_cancelled()
         email = acc.get("email") or ""
         account_id = int(acc.get("id") or 0)
+        liveness_proxies = _liveness_proxy_candidates(payload, account_id, max(0, idx - 1))
         login_succeeded = False
         token_changed = None
         renewal_current = 3
@@ -2648,7 +2690,11 @@ def _refresh_sessions_sequential(db: SunnyDB, payload: dict[str, Any]) -> tuple[
                     new_access_token = str(token.get("access_token") or "").strip()
                     renewal_current = 7
                     _emit_renewal_progress(db, email, renewal_current, renewal_total, "secondary_probe")
-                    probe = _verify_access_token(new_access_token, proxy_url)
+                    probe = _verify_access_token(
+                        new_access_token,
+                        liveness_proxies[0] if liveness_proxies else "",
+                        liveness_proxies,
+                    )
                     account_id = int(acc.get("id") or 0)
                     if account_id <= 0:
                         raise RuntimeError("续期账户缺少稳定 account_id")
@@ -2772,7 +2818,12 @@ def _refresh_sessions_sequential(db: SunnyDB, payload: dict[str, Any]) -> tuple[
                 db.event(f"[{email}] [Session] 登录后 AT 与续期前相同，仍需验活", "warning",
                          detail={"email": email, "scope": "selected", "token_changed": False})
             probe = _verify_persisted_access_token(
-                db, email, refreshed_token, _proxy_snapshot(payload, idx - 1)["register"], account_id=account_id,
+                db,
+                email,
+                refreshed_token,
+                liveness_proxies[0] if liveness_proxies else "",
+                account_id=account_id,
+                proxy_candidates=liveness_proxies,
             )
             renewal_current = 9
             _emit_renewal_progress(db, email, renewal_current, renewal_total, "session_refreshed")
@@ -2907,9 +2958,10 @@ def _refresh_sessions(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[s
         account_id = int(account.get("id") or 0)
         if probe_payloads[account_id].get("_proxy_unavailable") is True:
             return {**spec, "probe": {"status": "probe_failed", "error": "代理池脉冲预检未找到可用 ChatGPT HTTPS 出口"}}
-        proxy_url = _proxy_snapshot(probe_payloads[account_id], int(spec["index"]))["register"]
         token = str(spec.get("token") or "")
-        result = probe_access_token(token, proxy_url)
+        proxy_candidates = _liveness_proxy_candidates(payload, account_id, int(spec["index"]))
+        proxy_url = proxy_candidates[0] if proxy_candidates else ""
+        result = probe_access_token(token, proxy_url, proxy_candidates=proxy_candidates)
         return {**spec, "probe": result}
 
     probe_results: list[dict[str, Any]] = []

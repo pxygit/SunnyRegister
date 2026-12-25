@@ -381,8 +381,7 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 	status := sunnySessionStatus(row.MailboxID, row.Status, row.AccountStatus)
 	accessToken := firstText(row.AccessToken, sunnyAccessTokenFromSessionJSON(row.SessionJSON))
 	expiresAt := sunnyAccessTokenExpiry(accessToken, row.ExpiresAt)
-	accessTokenExpired := accessToken != "" && (row.HealthCheckStatus == "expired" ||
-		(row.AccessTokenStatus == "invalid" && row.AccessTokenCheckedAt != nil))
+	accessTokenExpired := accessToken != "" && row.AccessTokenStatus == "invalid" && row.AccessTokenCheckedAt != nil
 	plan := sunnySessionDisplayPlan(row.AccountType, row.SessionJSON)
 	methodsJSON := row.PaymentMethodsJSON
 	if row.PaymentProbedAt != nil {

@@ -21,17 +21,17 @@ const (
 	sunnyCfgMaintenance           = "account_maintenance"
 )
 
-const sunnyAccessTokenProbeEndpoint = "https://chatgpt.com/backend-api/models"
-const sunnyAccessTokenUsageProbeEndpoint = "https://chatgpt.com/backend-api/wham/usage"
+const sunnyAccessTokenProbeEndpoint = "https://chatgpt.com/backend-api/wham/usage"
 
 var sunnyProbeAccessTokenEndpoint = sunnyAccessTokenProbeEndpoint
-var sunnyProbeAccessTokenUsageEndpoint = sunnyAccessTokenUsageProbeEndpoint
 
 func sunnyGoTaskType(taskType string) bool {
 	return taskType == sunnyHealthTaskType || taskType == sunnyAccessTokenCheckTaskType || taskType == sunnySubscriptionTaskType || taskType == sunnyTrialTaskType || taskType == sunnyPaymentProbeTaskType || taskType == sunnyCheckoutTaskType
 }
 
 type sunnyAccessTokenCandidate struct {
+	MailboxID   uint
+	SessionJSON string
 	SessionID   uint
 	AccountID   uint
 	Email       string
@@ -56,6 +56,20 @@ func (s *Server) createSunnyAccessTokenRenewalTask(sourceTask *Task, source stri
 		"account_ids": accountIDs, "automatic": true, "source": source, "source_task_id": sourceTask.ID,
 		"execution_mode": "protocol", "protocol_challenge_strategy": "sentinel_protocol", "registration_stage": "register_only", "concurrency": concurrency,
 	})
+	probeProxies := map[string]string{}
+	probeProxyCandidates := map[string][]string{}
+	var accounts []SunnyAccount
+	s.db.Select("id", "email").Where("id IN ?", accountIDs).Find(&accounts)
+	for _, account := range accounts {
+		key := fmt.Sprint(account.ID)
+		candidates := s.sunnyPurposeProxyURLs(sunnyProxyPurposeCommerce, account.Email, "", 2)
+		if len(candidates) > 0 {
+			probeProxies[key] = candidates[0]
+			probeProxyCandidates[key] = candidates
+		}
+	}
+	refreshPayload["liveness_proxy_by_account"] = probeProxies
+	refreshPayload["liveness_proxy_candidates_by_account"] = probeProxyCandidates
 	renewalTask := s.createTask("sunny_refresh_session", "sunny", refreshPayload, len(accountIDs))
 	s.appendTaskEvent(sourceTask.ID, fmt.Sprintf("检测到 %d 个无效 AT，已创建续期任务", len(accountIDs)), "log", "warning", map[string]any{"renewal_task_id": renewalTask.ID})
 	return renewalTask
@@ -254,19 +268,87 @@ func sunnyProbeAccessToken(accessToken, proxyURL string, meters ...*sunnyTraffic
 }
 
 func sunnyProbeAccessTokenContext(ctx context.Context, accessToken, proxyURL string, meters ...*sunnyTrafficMeter) (string, error) {
+	return sunnyProbeAccessTokenUsageContext(ctx, accessToken, sunnyChatGPTAccountID(accessToken, ""), proxyURL, meters...)
+}
+
+func (s *Server) sunnyProbeAccessToken(accessToken, proxyURL string, meters ...*sunnyTrafficMeter) (string, error) {
+	return s.sunnyProbeAccessTokenContext(context.Background(), accessToken, proxyURL, meters...)
+}
+
+func (s *Server) sunnyProbeAccessTokenContext(ctx context.Context, accessToken, proxyURL string, meters ...*sunnyTrafficMeter) (string, error) {
+	return s.sunnyProbeAccountLivenessContext(ctx, accessToken, sunnyChatGPTAccountID(accessToken, ""), proxyURL, meters...)
+}
+
+func (s *Server) sunnyProbeAccountLivenessContext(ctx context.Context, accessToken, accountID, proxyURL string, meters ...*sunnyTrafficMeter) (string, error) {
+	if status, err, handled := s.sunnyProbeAccessTokenViaWorkerContext(ctx, accessToken, accountID, proxyURL, meters...); handled {
+		return status, err
+	}
+	status, err := sunnyProbeAccessTokenUsageContext(ctx, accessToken, accountID, proxyURL, meters...)
+	if ctx.Err() != nil || status == "valid" || status == "invalid" || status == "deactivated" || strings.TrimSpace(proxyURL) == "" {
+		return status, err
+	}
+	return sunnyProbeAccessTokenUsageContext(ctx, accessToken, accountID, "", meters...)
+}
+
+func sunnyLivenessRetryable(status string) bool {
+	return status == "blocked" || status == "probe_failed"
+}
+
+// sunnyProbeAccountLivenessForAccountContext retries one inconclusive network/edge
+// result through one different commerce proxy. Explicit auth failures are returned
+// immediately so they can drive AT renewal without being hidden by proxy rotation.
+func (s *Server) sunnyProbeAccountLivenessForAccountContext(ctx context.Context, accessToken, accountID, accountKey, proxyURL string, meters ...*sunnyTrafficMeter) (string, error) {
+	proxies := make([]string, 0, 2)
+	appendProxy := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		for _, existing := range proxies {
+			if existing == value {
+				return
+			}
+		}
+		if len(proxies) < 2 {
+			proxies = append(proxies, value)
+		}
+	}
+	appendProxy(proxyURL)
+	for _, candidate := range s.sunnyPurposeProxyURLs(sunnyProxyPurposeCommerce, accountKey, "", 2) {
+		appendProxy(candidate)
+	}
+	if len(proxies) == 0 {
+		return s.sunnyProbeAccountLivenessContext(ctx, accessToken, accountID, "", meters...)
+	}
+	status, err := s.sunnyProbeAccountLivenessContext(ctx, accessToken, accountID, proxies[0], meters...)
+	if ctx.Err() != nil || !sunnyLivenessRetryable(status) || len(proxies) == 1 {
+		return status, err
+	}
+	firstErr := err
+	secondStatus, secondErr := s.sunnyProbeAccountLivenessContext(ctx, accessToken, accountID, proxies[1], meters...)
+	if secondErr != nil && firstErr != nil {
+		return secondStatus, fmt.Errorf("首选代理测活失败：%v；切换备用代理后仍未确认：%v", firstErr, secondErr)
+	}
+	return secondStatus, secondErr
+}
+
+// sunnyProbeAccessTokenUsageContext checks the token against the usage endpoint
+// used by the account liveness action.
+func sunnyProbeAccessTokenUsageContext(ctx context.Context, accessToken, chatGPTAccountID, proxyURL string, meters ...*sunnyTrafficMeter) (string, error) {
 	if strings.TrimSpace(accessToken) == "" {
-		return "invalid", fmt.Errorf("账户没有可用的 Access Token")
+		return "invalid", fmt.Errorf("账户缺少 Access Token，需要恢复登录凭证")
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if strings.TrimSpace(proxyURL) != "" {
 		proxy, err := url.Parse(proxyURL)
 		if err != nil {
-			return "probe_failed", fmt.Errorf("AT 检测代理配置无效: %w", err)
+			return "probe_failed", fmt.Errorf("AT 测活代理配置无效: %w", err)
 		}
 		transport.Proxy = http.ProxyURL(proxy)
 	}
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
-		Timeout:       12 * time.Second,
+		Timeout:       30 * time.Second,
 		Transport:     transport,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -278,104 +360,11 @@ func sunnyProbeAccessTokenContext(ctx context.Context, accessToken, proxyURL str
 		return "probe_failed", err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
-	req.Header.Set("Origin", "https://chatgpt.com")
-	req.Header.Set("Referer", "https://chatgpt.com/")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36")
-	resp, err := client.Do(req)
-	if err != nil {
-		return "probe_failed", fmt.Errorf("AT 官方接口检测失败: %w", err)
-	}
-	defer resp.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if readErr != nil {
-		return "probe_failed", fmt.Errorf("AT 检测响应读取失败: %w", readErr)
-	}
-	var payload map[string]any
-	jsonErr := json.Unmarshal(body, &payload)
-	detail := compactATProbeDetail(resp.StatusCode, payload, body)
-
-	if resp.StatusCode == http.StatusUnauthorized {
-		return "invalid", fmt.Errorf("AT 已失效: %s", detail)
-	}
-	if resp.StatusCode == http.StatusForbidden {
-		if jsonErr == nil && atProbeAuthenticationError(payload) {
-			return "invalid", fmt.Errorf("AT 已失效: %s", detail)
-		}
-		return "blocked", fmt.Errorf("AT 检测被上游边缘拦截，未确认令牌失效: %s", detail)
-	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return "probe_failed", fmt.Errorf("AT 验活请求受限 (HTTP 429)，有效性未确认")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "probe_failed", fmt.Errorf("AT 检测上游响应异常: %s", detail)
-	}
-	if jsonErr != nil {
-		return "probe_failed", fmt.Errorf("AT 检测接口返回非 JSON 内容 (HTTP %d)", resp.StatusCode)
-	}
-	if _, ok := payload["models"]; !ok {
-		return "probe_failed", fmt.Errorf("AT 检测响应缺少 models 字段")
-	}
-	return "valid", nil
-}
-
-func (s *Server) sunnyProbeAccessToken(accessToken, proxyURL string, meters ...*sunnyTrafficMeter) (string, error) {
-	return s.sunnyProbeAccessTokenContext(context.Background(), accessToken, proxyURL, meters...)
-}
-
-func (s *Server) sunnyProbeAccessTokenContext(ctx context.Context, accessToken, proxyURL string, meters ...*sunnyTrafficMeter) (string, error) {
-	if status, err, handled := s.sunnyProbeAccessTokenViaWorkerContext(ctx, accessToken, proxyURL, meters...); handled {
-		return status, err
-	}
-	if ctx.Err() != nil {
-		return "probe_failed", ctx.Err()
-	}
-	directStatus, directErr := sunnyProbeAccessTokenContext(ctx, accessToken, "", meters...)
-	if directStatus == "valid" || directStatus == "invalid" || strings.TrimSpace(proxyURL) == "" {
-		return directStatus, directErr
-	}
-	proxyStatus, proxyErr := sunnyProbeAccessTokenContext(ctx, accessToken, proxyURL, meters...)
-	if proxyStatus == "valid" || proxyStatus == "invalid" {
-		return proxyStatus, proxyErr
-	}
-	if directStatus == "blocked" && proxyStatus == "blocked" {
-		return "blocked", fmt.Errorf("AT 检测直连与代理链路均被上游边缘拦截，未确认令牌失效: 直连=%v; 代理=%v", directErr, proxyErr)
-	}
-	return "probe_failed", fmt.Errorf("AT 检测直连与代理链路均未得到有效 API 响应: 直连=%v; 代理=%v", directErr, proxyErr)
-}
-
-// sunnyProbeAccessTokenUsageContext checks the token against the usage endpoint
-// used by the account liveness action.
-func sunnyProbeAccessTokenUsageContext(ctx context.Context, accessToken, chatGPTAccountID, proxyURL string, meters ...*sunnyTrafficMeter) (string, error) {
-	if strings.TrimSpace(accessToken) == "" {
-		return "probe_failed", fmt.Errorf("账户缺少 Access Token")
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if strings.TrimSpace(proxyURL) != "" {
-		proxy, err := url.Parse(proxyURL)
-		if err != nil {
-			return "probe_failed", fmt.Errorf("AT 测活代理配置无效: %w", err)
-		}
-		transport.Proxy = http.ProxyURL(proxy)
-	}
-	client := &http.Client{
-		Timeout:       30 * time.Second,
-		Transport:     transport,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	if len(meters) > 0 && meters[0] != nil && strings.TrimSpace(proxyURL) != "" {
-		client.Transport = &sunnyTrafficTransport{base: transport, meter: meters[0]}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sunnyProbeAccessTokenUsageEndpoint, nil)
-	if err != nil {
-		return "probe_failed", err
-	}
-	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
 	req.Header.Set("Origin", "https://chatgpt.com")
 	req.Header.Set("Referer", "https://chatgpt.com/")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36")
+	req.Header.Set("User-Agent", "codex_cli_rs/0.76.0")
 	if accountID := strings.TrimSpace(chatGPTAccountID); accountID != "" {
 		req.Header.Set("Chatgpt-Account-Id", accountID)
 	}
@@ -389,41 +378,57 @@ func sunnyProbeAccessTokenUsageContext(ctx context.Context, accessToken, chatGPT
 		return "probe_failed", fmt.Errorf("AT 测活响应读取失败: %w", readErr)
 	}
 	var payload map[string]any
-	jsonErr := json.Unmarshal(body, &payload)
+	_ = json.Unmarshal(body, &payload)
 	detail := compactATProbeDetail(resp.StatusCode, payload, body)
-	if resp.StatusCode == http.StatusUnauthorized {
-		return "invalid", fmt.Errorf("AT 无效或已过期: %s", detail)
-	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return "valid", nil
 	}
-	if (jsonErr == nil && atProbeAuthenticationError(payload)) || accessTokenProbeBodyIndicatesInvalid(body) {
+	if sunnyATResponseDeactivated(payload) {
+		return "deactivated", fmt.Errorf("账户已停用: %s", detail)
+	}
+	if resp.StatusCode == http.StatusUnauthorized || atProbeAuthenticationError(payload) {
 		return "invalid", fmt.Errorf("AT 无效或已过期: %s", detail)
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return "blocked", fmt.Errorf("AT 测活请求被拒绝，有效性未确认: %s", detail)
 	}
 	return "probe_failed", fmt.Errorf("AT 测活未确认: %s", detail)
 }
 
-func accessTokenProbeBodyIndicatesInvalid(body []byte) bool {
-	message := strings.ToLower(string(body))
-	for _, keyword := range []string{
-		"unauthorized", "authentication token has been invalidated", "token has been invalidated", "invalid_grant", "refresh_token",
-	} {
-		if strings.Contains(message, keyword) {
-			return true
+func sunnyATResponseDeactivated(payload map[string]any) bool {
+	return sunnyATErrorContains(payload, []string{"account_deactivated", "account_disabled", "user_deactivated", "user_disabled", "account_suspended", "account_banned", "account has been deactivated", "account has been disabled", "account is deactivated", "account is disabled"})
+}
+
+// Match explicit upstream error fields. Generic words such as token or auth
+// also appear in permission and quota errors and cannot establish expiry.
+func sunnyATErrorContains(payload map[string]any, markers []string) bool {
+	for _, key := range []string{"error", "detail", "code", "type", "message"} {
+		switch value := payload[key].(type) {
+		case map[string]any:
+			if sunnyATErrorContains(value, markers) {
+				return true
+			}
+		case string:
+			for _, marker := range markers {
+				if strings.Contains(strings.ToLower(value), marker) {
+					return true
+				}
+			}
 		}
 	}
 	return false
 }
+
 func (s *Server) sunnyProbeAccessTokenViaWorker(accessToken, proxyURL string, meters ...*sunnyTrafficMeter) (string, error, bool) {
-	return s.sunnyProbeAccessTokenViaWorkerContext(context.Background(), accessToken, proxyURL, meters...)
+	return s.sunnyProbeAccessTokenViaWorkerContext(context.Background(), accessToken, sunnyChatGPTAccountID(accessToken, ""), proxyURL, meters...)
 }
 
-func (s *Server) sunnyProbeAccessTokenViaWorkerContext(ctx context.Context, accessToken, proxyURL string, meters ...*sunnyTrafficMeter) (string, error, bool) {
+func (s *Server) sunnyProbeAccessTokenViaWorkerContext(ctx context.Context, accessToken, accountID, proxyURL string, meters ...*sunnyTrafficMeter) (string, error, bool) {
 	workerURL := strings.TrimRight(strings.TrimSpace(os.Getenv("PYTHON_WORKER_URL")), "/")
 	if workerURL == "" {
 		workerURL = "http://127.0.0.1:8765"
 	}
-	body, _ := json.Marshal(map[string]any{"access_token": accessToken, "proxy_url": proxyURL})
+	body, _ := json.Marshal(map[string]any{"access_token": accessToken, "proxy_url": proxyURL, "chatgpt_account_id": accountID})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, workerURL+"/probe-access-token", bytes.NewReader(body))
 	if err != nil {
 		return "", nil, false
@@ -432,7 +437,7 @@ func (s *Server) sunnyProbeAccessTokenViaWorkerContext(ctx context.Context, acce
 	if token := secretValue("PYTHON_WORKER_TOKEN", "PYTHON_WORKER_TOKEN_FILE"); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := (&http.Client{Timeout: 45 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 65 * time.Second}).Do(req)
 	if err != nil {
 		return "", nil, false
 	}
@@ -449,7 +454,7 @@ func (s *Server) sunnyProbeAccessTokenViaWorkerContext(ctx context.Context, acce
 		return "", nil, false
 	}
 	status := strings.TrimSpace(text(payload["status"]))
-	if status != "valid" && status != "invalid" && status != "blocked" && status != "probe_failed" {
+	if status != "valid" && status != "invalid" && status != "blocked" && status != "probe_failed" && status != "deactivated" {
 		return "", nil, false
 	}
 	if len(meters) > 0 && meters[0] != nil {
@@ -464,13 +469,7 @@ func (s *Server) sunnyProbeAccessTokenViaWorkerContext(ctx context.Context, acce
 }
 
 func atProbeAuthenticationError(payload map[string]any) bool {
-	if message, ok := payload["error"].(string); ok {
-		combined := strings.ToLower(message)
-		return strings.Contains(combined, "token") || strings.Contains(combined, "auth") || strings.Contains(combined, "expired") || strings.Contains(combined, "invalid")
-	}
-	errorValue, _ := payload["error"].(map[string]any)
-	combined := strings.ToLower(strings.Join([]string{text(errorValue["code"]), text(errorValue["type"]), text(errorValue["message"])}, " "))
-	return strings.Contains(combined, "token") || strings.Contains(combined, "auth") || strings.Contains(combined, "expired") || strings.Contains(combined, "invalidated")
+	return sunnyATErrorContains(payload, []string{"token_expired", "expired_token", "token_invalidated", "token_revoked", "invalid_token", "invalid_access_token", "invalid access token", "token has expired", "token is expired", "token has been invalidated", "token has been revoked", "authentication token has been invalidated", "invalid_grant"})
 }
 
 func compactATProbeDetail(status int, payload map[string]any, body []byte) string {
@@ -500,41 +499,27 @@ func (s *Server) sunnyAccessTokenCheckConcurrency() int {
 }
 
 func (s *Server) sunnyAccessTokenCandidates(ids []uint, scheduled bool) ([]sunnyAccessTokenCandidate, int, error) {
-	var sessions []SunnySession
-	query := s.db.Model(&SunnySession{}).Select("id", "account_id", "email", "access_token", "session_json", "health_check_status")
-	query = sunnyUniqueSessionIdentityScope(query)
-	if len(ids) > 0 {
-		query = query.Where("id IN ?", ids)
-	} else if !scheduled {
-		return nil, 0, fmt.Errorf("请选择需要检测 AT 的账户")
+	rows, skipped, err := s.sunnyHealthCandidates(ids, scheduled)
+	if err != nil {
+		return nil, skipped, err
 	}
 	if scheduled {
-		query = query.Where("health_check_status = ?", "alive")
+		eligible := rows[:0]
+		for _, row := range rows {
+			if strings.TrimSpace(row.HealthCheckStatus) != "alive" {
+				skipped++
+				continue
+			}
+			eligible = append(eligible, row)
+		}
+		rows = eligible
 	}
-	if err := query.Order("id asc").Find(&sessions).Error; err != nil {
-		return nil, 0, err
-	}
-	accounts, mailboxes := s.sunnySessionSidecars(sessions)
-	candidates := make([]sunnyAccessTokenCandidate, 0, len(sessions))
-	skipped := 0
-	for _, session := range sessions {
-		key := sunnyEmailKey(session.Email)
-		account := accounts[key]
-		mailbox := mailboxes[key]
-		if !sunnyHealthRegisteredStatus(account.Status) && !sunnyHealthRegisteredStatus(mailbox.Status) {
-			skipped++
-			continue
-		}
-		if sunnyHealthBannedStatus(account.Status) || sunnyHealthBannedStatus(mailbox.Status) {
-			skipped++
-			continue
-		}
-		accountID := session.AccountID
-		if accountID == 0 {
-			accountID = account.ID
-		}
-		accessToken := sunnyPreferredAccessToken(session.AccessToken, sunnyAccessTokenFromSessionJSON(session.SessionJSON), account.AccessToken)
-		candidates = append(candidates, sunnyAccessTokenCandidate{SessionID: session.ID, AccountID: accountID, Email: session.Email, AccessToken: accessToken})
+	candidates := make([]sunnyAccessTokenCandidate, 0, len(rows))
+	for _, row := range rows {
+		candidates = append(candidates, sunnyAccessTokenCandidate{
+			SessionID: row.SessionID, AccountID: row.AccountID, MailboxID: row.MailboxID,
+			Email: row.Email, AccessToken: row.AccessToken, SessionJSON: row.SessionJSON,
+		})
 	}
 	return candidates, skipped, nil
 }
@@ -602,19 +587,20 @@ func (s *Server) executeSunnyAccessTokenCheckTask(task *Task, payload map[string
 		s.completeSunnyAccessTokenCheckTask(task, result)
 		return
 	}
-	proxyURL := s.sunnyMailboxProxyURL()
 	invalidAccounts := []uint{}
 	invalidSessions := []uint{}
 	seenAccounts := map[uint]bool{}
 	accountBySession := make(map[uint]uint, len(candidates))
+	ownerBySession := make(map[uint]sunnyHealthCandidate, len(candidates))
 	for _, candidate := range candidates {
 		accountBySession[candidate.SessionID] = candidate.AccountID
+		ownerBySession[candidate.SessionID] = sunnyHealthCandidate{SessionID: candidate.SessionID, AccountID: candidate.AccountID, MailboxID: candidate.MailboxID, Email: candidate.Email, AccessToken: candidate.AccessToken, SessionJSON: candidate.SessionJSON}
 	}
 	items := make([]any, 0, len(candidates))
 	concurrency := s.sunnyAccessTokenCheckConcurrency()
 	results := streamSunnyWorkerPoolContext(ctx, candidates, concurrency, func(candidate sunnyAccessTokenCandidate) sunnyAccessTokenResult {
 		meter := &sunnyTrafficMeter{}
-		status, probeErr := s.sunnyProbeAccessTokenContext(ctx, candidate.AccessToken, proxyURL, meter)
+		status, probeErr := s.sunnyProbeAccountLivenessForAccountContext(ctx, candidate.AccessToken, sunnyChatGPTAccountID(candidate.AccessToken, candidate.SessionJSON), candidate.Email, s.sunnyPurposeProxyURL(sunnyProxyPurposeCommerce, candidate.Email, ""), meter)
 		message := ""
 		if probeErr != nil {
 			message = probeErr.Error()
@@ -631,14 +617,20 @@ func (s *Server) executeSunnyAccessTokenCheckTask(task *Task, payload map[string
 		if outcome.Error != "" {
 			item["error"] = outcome.Error
 		}
+		owner := ownerBySession[outcome.SessionID]
+		if err := s.persistSunnyHealthCheck(owner, sunnyHealthStatusForProbe(outcome.Status), outcome.Error, sunnyATStatusForProbe(outcome.Status), now); err != nil {
+			outcome.Status, outcome.Error = "probe_failed", err.Error()
+		}
+		item["status"], item["error"] = outcome.Status, outcome.Error
 		switch outcome.Status {
+		case "deactivated":
+			result["failed"] = result["failed"].(int) + 1
+			s.appendAccountTaskEvent(task.ID, outcome.Email, "session", "access_token.account_deactivated", fmt.Sprintf("账户 %s：已停用，%s", outcome.Email, outcome.Error), "warning", item)
 		case "valid":
 			result["valid"] = result["valid"].(int) + 1
-			updateSunnyIdentitySessionByID(s.db, outcome.SessionID, map[string]any{"access_token_status": "valid", "access_token_error": "", "access_token_checked_at": now})
 			s.appendAccountTaskEvent(task.ID, outcome.Email, "session", "access_token.valid", fmt.Sprintf("账户 %s：Access Token 有效", outcome.Email), "info", item)
 		case "invalid":
 			result["invalid"] = result["invalid"].(int) + 1
-			updateSunnyIdentitySessionByID(s.db, outcome.SessionID, map[string]any{"access_token_status": "invalid", "access_token_error": outcome.Error, "access_token_checked_at": now})
 			invalidSessions = append(invalidSessions, outcome.SessionID)
 			if outcome.AccountID != 0 && !seenAccounts[outcome.AccountID] {
 				seenAccounts[outcome.AccountID] = true
@@ -647,11 +639,9 @@ func (s *Server) executeSunnyAccessTokenCheckTask(task *Task, payload map[string
 			s.appendAccountTaskEvent(task.ID, outcome.Email, "session", "access_token.invalid", fmt.Sprintf("账户 %s：Access Token 无效，%s", outcome.Email, outcome.Error), "warning", item)
 		case "blocked":
 			result["skipped"] = result["skipped"].(int) + 1
-			updateSunnyIdentitySessionByID(s.db, outcome.SessionID, map[string]any{"access_token_status": "probe_blocked", "access_token_error": outcome.Error, "access_token_checked_at": now})
 			s.appendAccountTaskEvent(task.ID, outcome.Email, "session", "access_token.probe_blocked", fmt.Sprintf("账户 %s：AT 检测被上游边缘拦截，未确认令牌失效", outcome.Email), "warning", item)
 		default:
 			result["failed"] = result["failed"].(int) + 1
-			updateSunnyIdentitySessionByID(s.db, outcome.SessionID, map[string]any{"access_token_status": "probe_failed", "access_token_error": outcome.Error, "access_token_checked_at": now})
 			s.appendAccountTaskEvent(task.ID, outcome.Email, "session", "access_token.check_failed", fmt.Sprintf("账户 %s：AT 检测失败，%s", outcome.Email, outcome.Error), "warning", item)
 		}
 		items = append(items, item)

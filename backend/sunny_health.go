@@ -34,16 +34,15 @@ type sunnyHealthMailHeader struct {
 }
 
 type sunnyHealthCandidate struct {
-	SessionID        uint
-	AccountID        uint
-	MailboxID        uint
-	Email            string
-	AccessToken      string
-	SessionJSON      string
-	ChatGPTAccountID string
-	ExpiresAt        sql.NullTime
-	Status           string
-	AccountStatus    string
+	SessionID         uint
+	AccountID         uint
+	MailboxID         uint
+	Email             string
+	AccessToken       string
+	SessionJSON       string
+	Status            string
+	AccountStatus     string
+	HealthCheckStatus string
 }
 
 func (s *Server) sunnyHealthCheckConcurrency() int {
@@ -74,7 +73,7 @@ func (s *Server) sunnyHealthCandidates(ids []uint, scheduled bool) ([]sunnyHealt
 	if len(ids) == 0 && !scheduled {
 		return nil, 0, fmt.Errorf("请选择需要测活的账户")
 	}
-	query := s.sunnySessionListSource().Select("session_id, account_id, mailbox_id, email, access_token, session_json, expires_at, status, account_status")
+	query := s.sunnySessionListSource().Select("session_id, account_id, mailbox_id, email, access_token, session_json, status, account_status, health_check_status")
 	if len(ids) > 0 {
 		query = query.Where("session_id IN ?", ids)
 	}
@@ -90,7 +89,7 @@ func (s *Server) sunnyHealthCandidates(ids []uint, scheduled bool) ([]sunnyHealt
 			skipped++
 			continue
 		}
-		row.ChatGPTAccountID = sunnyChatGPTAccountID(row.AccessToken, row.SessionJSON)
+		row.AccessToken = firstText(row.AccessToken, sunnyAccessTokenFromSessionJSON(row.SessionJSON))
 		candidates = append(candidates, row)
 	}
 	return candidates, skipped, nil
@@ -140,6 +139,7 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 		Candidate sunnyHealthCandidate
 		Status    string
 		Message   string
+		Detail    string
 		CheckedAt time.Time
 	}
 	results := streamSunnyWorkerPoolContext(ctx, candidates, s.sunnyHealthCheckConcurrency(), func(candidate sunnyHealthCandidate) healthOutcome {
@@ -147,11 +147,17 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 		token := firstText(candidate.AccessToken, sunnyAccessTokenFromSessionJSON(candidate.SessionJSON))
 		outcome := healthOutcome{Candidate: candidate, CheckedAt: now}
 		meter := &sunnyTrafficMeter{}
-		status, probeErr := sunnyProbeAccessTokenUsageContext(ctx, token, firstText(candidate.ChatGPTAccountID, sunnyChatGPTAccountID(token, candidate.SessionJSON)), s.sunnyPurposeProxyURL(sunnyProxyPurposeCommerce, candidate.Email, ""), meter)
+		outcome.Candidate.AccessToken = token
+		status, probeErr := s.sunnyProbeAccountLivenessForAccountContext(ctx, token, sunnyChatGPTAccountID(token, candidate.SessionJSON), candidate.Email, s.sunnyPurposeProxyURL(sunnyProxyPurposeCommerce, candidate.Email, ""), meter)
+		if probeErr != nil {
+			outcome.Detail = probeErr.Error()
+		}
 		s.recordSunnyProxyTraffic(candidate.SessionID, candidate.Email, meter.totalBytes())
 		switch status {
 		case "valid":
-			outcome.Status, outcome.Message = "not_expired", "AT未过期"
+			outcome.Status, outcome.Message = "not_expired", "账户存活（AT有效）"
+		case "deactivated":
+			outcome.Status, outcome.Message = "deactivated", "账户已停用"
 		case "invalid":
 			outcome.Status, outcome.Message = "expired", "AT无效或已过期"
 		default:
@@ -165,27 +171,14 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 		return outcome
 	})
 	items := make([]any, 0, len(candidates))
-	counts := map[string]int{"not_expired": 0, "expired": 0, "failed": 0}
+	counts := map[string]int{"not_expired": 0, "expired": 0, "deactivated": 0, "failed": 0}
 	for outcome := range results {
 		if ctx.Err() != nil {
 			break
 		}
 		candidate := outcome.Candidate
 		status, message := outcome.Status, outcome.Message
-		healthStatus, healthError := status, ""
-		accessTokenStatus := ""
-		// Keep the scheduled AT check's existing eligibility for accounts with an unexpired token.
-		if status == "not_expired" {
-			healthStatus = "alive"
-			accessTokenStatus = "valid"
-		} else if status == "expired" {
-			accessTokenStatus = "invalid"
-		}
-		if status == "failed" {
-			healthError = message
-			accessTokenStatus = "probe_failed"
-		}
-		if err := s.persistSunnyHealthCheck(candidate, healthStatus, healthError, accessTokenStatus, outcome.CheckedAt); err != nil {
+		if err := s.persistSunnyHealthCheck(candidate, sunnyHealthStatusForProbe(status), outcome.Detail, sunnyATStatusForProbe(status), outcome.CheckedAt); err != nil {
 			status, message = "failed", fmt.Sprintf("保存测活结果失败：%v", err)
 		}
 		counts[status]++
@@ -194,18 +187,21 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 		if status != "not_expired" {
 			level = "warning"
 		}
+		if outcome.Detail != "" {
+			item["error"] = outcome.Detail
+		}
 		if status == "failed" {
 			item["error"] = message
 		}
 		s.appendAccountTaskEvent(task.ID, candidate.Email, "health", "health."+status, fmt.Sprintf("账户 %s：%s", candidate.Email, message), level, item)
 		items = append(items, item)
 		task.ProgressCurrent++
-		s.persistTaskProgress(task, counts["not_expired"]+counts["expired"], counts["failed"], outcome.CheckedAt)
+		s.persistTaskProgress(task, counts["not_expired"]+counts["expired"]+counts["deactivated"], counts["failed"], outcome.CheckedAt)
 	}
-	checked := counts["not_expired"] + counts["expired"]
+	checked := counts["not_expired"] + counts["expired"] + counts["deactivated"]
 	result := map[string]any{
 		"requested": len(candidates), "checked": checked, "not_expired": counts["not_expired"],
-		"expired": counts["expired"], "failed": counts["failed"], "skipped": skipped, "items": items,
+		"expired": counts["expired"], "deactivated": counts["deactivated"], "failed": counts["failed"], "skipped": skipped, "items": items,
 	}
 	if s.finishCancelledTask(task, result, "用户已停止账户测活任务") {
 		return
@@ -219,20 +215,31 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 	s.appendTaskEvent(task.ID, "账户测活任务完成", "log", "info", result)
 }
 
+// Both entry points save the same result. The token comparison prevents an
+// in-flight request from overwriting a newly renewed or manually replaced AT.
 func (s *Server) persistSunnyHealthCheck(candidate sunnyHealthCandidate, status, detail, accessTokenStatus string, checkedAt time.Time) error {
-	updates := map[string]any{"health_check_status": status, "health_check_error": detail}
-	if accessTokenStatus != "" {
-		updates["access_token_status"] = accessTokenStatus
-		updates["access_token_error"] = detail
-		updates["access_token_checked_at"] = checkedAt
-	}
-	if unifiedSunnyIdentities(s.db) {
-		updates["last_health_checked_at"] = checkedAt
-		return updateSunnyIdentitySessionByID(s.db, candidate.SessionID, updates).Error
+	updates := map[string]any{
+		"health_check_status": status, "health_check_error": detail,
+		"access_token_status": accessTokenStatus, "access_token_error": detail, "access_token_checked_at": checkedAt,
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&SunnySession{}).Where("id = ?", candidate.SessionID).UpdateColumns(updates).Error; err != nil {
-			return err
+		var result *gorm.DB
+		if unifiedSunnyIdentities(tx) {
+			updates["last_health_checked_at"] = checkedAt
+			result = tx.Table("sunny_identities").Where("session_id = ? AND (coalesce(access_token,'') = ? OR (coalesce(access_token,'') = '' AND session_json = ?))", candidate.SessionID, candidate.AccessToken, candidate.SessionJSON).UpdateColumns(updates)
+		} else {
+			// Old session snapshots can hold the AT when the column is empty.
+			condition := "id = ? AND (coalesce(access_token,'') = ? OR (coalesce(access_token,'') = '' AND session_json = ?))"
+			result = tx.Model(&SunnySession{}).Where(condition, candidate.SessionID, candidate.AccessToken, candidate.SessionJSON).UpdateColumns(updates)
+		}
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return fmt.Errorf("测活期间账户或 AT 已更新，本次结果已忽略")
+		}
+		if unifiedSunnyIdentities(tx) {
+			return nil
 		}
 		if candidate.MailboxID != 0 {
 			if err := tx.Model(&SunnyMailbox{}).Where("id = ?", candidate.MailboxID).UpdateColumn("last_health_checked_at", checkedAt).Error; err != nil {
@@ -243,6 +250,34 @@ func (s *Server) persistSunnyHealthCheck(candidate sunnyHealthCandidate, status,
 	})
 }
 
+func sunnyHealthStatusForProbe(status string) string {
+	switch status {
+	case "valid", "not_expired":
+		return "alive"
+	case "invalid", "expired":
+		return "expired"
+	case "deactivated":
+		return "deactivated"
+	default:
+		return "failed"
+	}
+}
+
+func sunnyATStatusForProbe(status string) string {
+	switch status {
+	case "not_expired":
+		return "valid"
+	case "expired":
+		return "invalid"
+	case "blocked":
+		return "probe_blocked"
+	case "failed":
+		return "probe_failed"
+	default:
+		return status
+	}
+}
+
 func sunnyChatGPTAccountID(accessToken, sessionJSON string) string {
 	claims := decodeJWTPayload(strings.TrimSpace(accessToken))
 	authClaims, _ := claims["https://api.openai.com/auth"].(map[string]any)
@@ -251,9 +286,9 @@ func sunnyChatGPTAccountID(accessToken, sessionJSON string) string {
 	sessionAuth, _ := session["auth"].(map[string]any)
 	sessionAccount, _ := session["account"].(map[string]any)
 	return firstText(
-		session["chatgpt_account_id"], session["account_id"], sessionAccount["chatgpt_account_id"], sessionAccount["account_id"],
-		sessionAuth["chatgpt_account_id"], sessionAuth["account_id"],
 		authClaims["chatgpt_account_id"], authClaims["account_id"], claims["chatgpt_account_id"], claims["account_id"],
+		session["chatgpt_account_id"], session["account_id"], sessionAccount["chatgpt_account_id"], sessionAccount["account_id"], sessionAccount["id"],
+		sessionAuth["chatgpt_account_id"], sessionAuth["account_id"],
 		profileClaims["account_id"],
 	)
 }

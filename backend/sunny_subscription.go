@@ -292,7 +292,7 @@ func (s *Server) sunnySubscriptionProbeATContext(ctx context.Context, candidate 
 		return outcome
 	}
 	meter := &sunnyTrafficMeter{}
-	status, probeErr := s.sunnyProbeAccessTokenContext(ctx, candidate.AccessToken, proxyURL, meter)
+	status, probeErr := s.sunnyProbeAccountLivenessForAccountContext(ctx, candidate.AccessToken, sunnyChatGPTAccountID(candidate.AccessToken, ""), candidate.Email, proxyURL, meter)
 	s.recordSunnyProxyTraffic(candidate.SessionID, candidate.Email, meter.totalBytes())
 	outcome.Status = status
 	if probeErr != nil {

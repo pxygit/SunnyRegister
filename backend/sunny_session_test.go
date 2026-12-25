@@ -1152,9 +1152,11 @@ func TestSunnyAccessTokenProbeClassifiesAuthenticationResponses(t *testing.T) {
 		wantStatus  string
 		wantError   bool
 	}{
-		{name: "valid", statusCode: http.StatusOK, contentType: "application/json", body: `{"title":"ChatGPT","models":[],"categories":[],"versions":[]}`, wantStatus: "valid"},
+		{name: "valid", statusCode: http.StatusOK, contentType: "application/json", body: `{"five_hours":{"used":1,"limit":10}}`, wantStatus: "valid"},
 		{name: "expired", statusCode: http.StatusUnauthorized, contentType: "application/json", body: `{"error":{"message":"Your authentication token has been invalidated.","type":"invalid_request_error","code":"token_invalidated"},"status":401}`, wantStatus: "invalid", wantError: true},
-		{name: "auth forbidden", statusCode: http.StatusForbidden, contentType: "application/json", body: `{"error":"invalid access token"}`, wantStatus: "invalid", wantError: true},
+		{name: "auth forbidden is unconfirmed", statusCode: http.StatusForbidden, contentType: "application/json", body: `{"error":"permission denied for this resource"}`, wantStatus: "blocked", wantError: true},
+		{name: "explicit expired token", statusCode: http.StatusForbidden, contentType: "application/json", body: `{"error":{"code":"token_expired","message":"expired"}}`, wantStatus: "invalid", wantError: true},
+		{name: "deactivated account", statusCode: http.StatusForbidden, contentType: "application/json", body: `{"error":{"code":"account_deactivated","message":"Account disabled"}}`, wantStatus: "deactivated", wantError: true},
 		{name: "cloudflare forbidden", statusCode: http.StatusForbidden, contentType: "text/html", body: `<html>blocked</html>`, wantStatus: "blocked", wantError: true},
 		{name: "rate limited", statusCode: http.StatusTooManyRequests, contentType: "application/json", body: `{}`, wantStatus: "probe_failed", wantError: true},
 		{name: "upstream failure", statusCode: http.StatusBadGateway, contentType: "text/html", body: `<html>bad gateway</html>`, wantStatus: "probe_failed", wantError: true},

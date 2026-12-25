@@ -926,13 +926,13 @@ func (s *Server) executeSunnyTrialTask(task *Task, payload map[string]any) {
 	s.completeSunnyTrialTask(task, result)
 }
 
-func (s *Server) sunnyPurposeProxyURL(purpose, accountKey, preferredCountry string) string {
+func (s *Server) sunnyPurposeProxyURLs(purpose, accountKey, preferredCountry string, limit int) []string {
 	var proxies []SunnyProxy
 	query := "(',' || replace(lower(coalesce(purpose_tags, '')), ' ', '') || ',') LIKE ?"
 	if err := s.db.Where("status = ? AND enabled = ? AND last_check_ok = ?", "enabled", true, true).
 		Where(query, "%,"+purpose+",%").
 		Order("updated_at desc, id asc").Find(&proxies).Error; err != nil || len(proxies) == 0 {
-		return ""
+		return nil
 	}
 	country := strings.ToUpper(strings.TrimSpace(preferredCountry))
 	matched := make([]SunnyProxy, 0, len(proxies))
@@ -948,7 +948,29 @@ func (s *Server) sunnyPurposeProxyURL(purpose, accountKey, preferredCountry stri
 	}
 	hash := fnv.New32a()
 	_, _ = hash.Write([]byte(strings.ToLower(strings.TrimSpace(accountKey))))
-	return normalizeSunnyProxyAddress(proxies[int(hash.Sum32())%len(proxies)].Address)
+	start := int(hash.Sum32() % uint32(len(proxies)))
+	if limit <= 0 || limit > len(proxies) {
+		limit = len(proxies)
+	}
+	urls := make([]string, 0, limit)
+	seen := map[string]bool{}
+	for offset := 0; offset < len(proxies) && len(urls) < limit; offset++ {
+		address := normalizeSunnyProxyAddress(proxies[(start+offset)%len(proxies)].Address)
+		if address == "" || seen[address] {
+			continue
+		}
+		seen[address] = true
+		urls = append(urls, address)
+	}
+	return urls
+}
+
+func (s *Server) sunnyPurposeProxyURL(purpose, accountKey, preferredCountry string) string {
+	urls := s.sunnyPurposeProxyURLs(purpose, accountKey, preferredCountry, 1)
+	if len(urls) == 0 {
+		return ""
+	}
+	return urls[0]
 }
 
 // Registration/login and account-detection checks use separate proxy purposes.

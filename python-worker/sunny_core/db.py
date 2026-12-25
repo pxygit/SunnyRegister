@@ -1651,6 +1651,10 @@ class SunnyDB:
             return False
         timestamp = now_sql()
         state = "probe_blocked" if status == "blocked" else status or "unknown"
+        health = {"valid": "alive", "invalid": "expired", "deactivated": "deactivated",
+                  "blocked": "failed", "probe_failed": "failed"}.get(status)
+        health_sql = ",health_check_status=?,health_check_error=?" if health else ""
+        health_values = [health, str(error or "")[:1000]] if health else []
         if self.postgres and (account_id or session_id):
             owners: list[str] = []
             owner_params: list[Any] = []
@@ -1667,8 +1671,8 @@ class SunnyDB:
                 params.append(expected_token)
             result = self.conn.execute(
                 "update sunny_identities set access_token_status=?,access_token_error=?,access_token_checked_at=?,"
-                "session_updated_at=? where " + condition,
-                [state, str(error or "")[:1000], timestamp, timestamp, *params],
+                "session_updated_at=?" + health_sql + (",last_health_checked_at=?" if health else "") + " where " + condition,
+                [state, str(error or "")[:1000], timestamp, timestamp, *health_values, *([timestamp] if health else []), *params],
             )
             return result.rowcount > 0
         values = [state, str(error or "")[:1000], timestamp, timestamp]
@@ -1684,8 +1688,8 @@ class SunnyDB:
             condition += " and id=?"
             values.append(session_id)
         result = self.conn.execute(
-            "update sunny_sessions set access_token_status=?,access_token_error=?,access_token_checked_at=?,updated_at=? "
-            f"where {condition}", values,
+            "update sunny_sessions set access_token_status=?,access_token_error=?,access_token_checked_at=?,updated_at=?"
+            + health_sql + f" where {condition}", [*values[:4], *health_values, *values[4:]],
         )
         self.conn.commit()
         return result.rowcount > 0
