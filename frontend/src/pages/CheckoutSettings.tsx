@@ -4,9 +4,9 @@ import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/utils";
 import { checkoutPlans, checkoutPools, freePlusCampaign, type CheckoutConfig, type CheckoutPlan, type CheckoutProvider } from "@/lib/checkout-config";
 
-const field = "h-10 w-full rounded-lg border border-[var(--border)] px-3 text-sm! text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-55";
+const field = "h-9 w-full rounded-lg border border-[var(--border)] px-2.5 text-sm! text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-55";
 const label = "mb-1.5 block text-xs font-medium text-[var(--text-secondary)]";
-const section = "rounded-2xl border border-[var(--border)] p-5";
+const section = "col-span-full min-w-0 rounded-2xl border border-[var(--border)] p-5";
 const regionNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
 const planIcon = { plus: UserRound, pro: Zap, team: UsersRound };
 
@@ -84,7 +84,7 @@ function HostedModes({ config, onChange }: PaymentProps) {
       const active = config.linkType === "hosted" && config.hostedLinkMode === mode;
       return <button key={mode} type="button" aria-pressed={active}
         title={mode === "short" ? "需登录对应账户使用" : "可在未登录的浏览器中使用"}
-        className={`whitespace-nowrap rounded-md text-center font-medium! transition-colors ${compact ? "py-1.5 text-xs!" : "px-5 py-2 text-sm!"} ${active ? "bg-[var(--accent)] text-white" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
+        className={`whitespace-nowrap rounded-md text-center font-medium! transition-colors ${compact ? "py-1.5 text-xs!" : "px-3 py-1.5 text-sm!"} ${active ? "bg-[var(--accent)] text-white" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
         onClick={() => onChange({ linkType: "hosted", hostedLinkMode: mode })}>
         {mode === "short" ? "提取短链" : "提取长链"}
       </button>;
@@ -102,9 +102,9 @@ function PaymentMethods({ config, providers, onChange }: PaymentProps & Pick<Set
     if (item.value === config.linkType) return onChange(changes);
     onChange({ linkType: item.value, country: item.country, currency: item.currency, promoCountry: item.value === "ph_short" ? "" : item.country, ...changes });
   }
-  return <fieldset>
+  return <fieldset className="min-w-0">
     <legend className="mb-2 text-sm font-semibold">支付方式</legend>
-    <div className="checkout-provider-options grid auto-rows-fr grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+    <div className="checkout-provider-options grid auto-rows-fr grid-cols-2 gap-2 @min-[440px]:grid-cols-3 @min-[600px]:grid-cols-4 @min-[900px]:grid-cols-6">
       {providers.map(item => {
         const active = config.linkType === item.value;
         if (item.value === "hosted") return <div key={item.value} className={choice(active)}>
@@ -121,13 +121,13 @@ function PaymentMethods({ config, providers, onChange }: PaymentProps & Pick<Set
 }
 
 function WorkspaceFields({ config, onChange }: PaymentProps) {
-  return <fieldset>
+  return <fieldset className="min-w-0">
     <legend className="mb-2 text-sm font-semibold">空间配置</legend>
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-[2fr_2fr_1fr_1fr]">
-      <label className="col-span-2 sm:col-span-1"><span className={label}>空间名称</span>
+    <div className="grid grid-cols-2 gap-3 @min-[600px]:grid-cols-[2fr_2fr_1fr_1fr]">
+      <label className="col-span-2 @min-[400px]:col-span-1"><span className={label}>空间名称</span>
         <input className={field} required maxLength={80} value={config.workspaceName} onChange={event => onChange({ workspaceName: event.target.value })} />
       </label>
-      <label className="col-span-2 sm:col-span-1"><span className={label}>空间 ID（选填）</span>
+      <label className="col-span-2 @min-[400px]:col-span-1"><span className={label}>空间 ID（选填）</span>
         <input className={field} maxLength={120} value={config.workspaceId} onChange={event => onChange({ workspaceId: event.target.value })} placeholder="已有空间 ID" />
       </label>
       <label><span className={label}>席位数</span>
@@ -168,7 +168,7 @@ function BillingFields({ config, countries, countryNames, onChange }: PaymentPro
   const options = Object.keys(countries).map(key => <option key={key} value={key}>{key} · {countryNames[key] || key}</option>);
   return <fieldset className="min-w-0">
     <legend className="mb-1.5 text-sm font-semibold">账单地区</legend>
-    <div className={`grid grid-cols-2 gap-3 ${plus ? "sm:grid-cols-[1.2fr_0.8fr_1.4fr]" : ""}`}>
+    <div className={`grid grid-cols-[3fr_2fr] gap-3 ${plus ? "@min-[410px]:grid-cols-[1.3fr_0.8fr_1.5fr]" : ""}`}>
       <label><span className={label}>国家 / 地区</span>
         <select className={field} value={config.country} onChange={event => onChange({ country: event.target.value, currency: countries[event.target.value] })}>{options}</select>
       </label>
@@ -177,7 +177,7 @@ function BillingFields({ config, countries, countryNames, onChange }: PaymentPro
           {Array.from(new Set(Object.values(countries))).map(value => <option key={value}>{value}</option>)}
         </select>
       </label>
-      {plus && <label className="col-span-2 sm:col-span-1"><span className={label}>Promotion 国家 / 地区</span>
+      {plus && <label className="col-span-2 @min-[410px]:col-span-1"><span className={label}>Promotion 国家 / 地区</span>
         <select className={field} disabled={!config.usePromo || config.linkType === "gcash"} value={config.linkType === "gcash" ? "PH" : config.promoCountry} onChange={event => onChange({ promoCountry: event.target.value })}>
           <option value="">按支付方式默认</option>{options}{!countries.TR && <option value="TR">TR · 土耳其</option>}
         </select>
@@ -222,35 +222,35 @@ export function CheckoutSettings({ config, onChange, checkout, promotion, onChec
         })}
       </div>
     </section>
-    <section className={section}>
-      <h2 className="mb-4">支付配置</h2>
-      <form className="space-y-4" onSubmit={event => { event.preventDefault(); onStart(); }}>
+    <section aria-label="支付配置" className="@container min-w-0 p-4 lg:p-5">
+      <h2 className="mb-3">支付配置</h2>
+      <form className="space-y-3" onSubmit={event => { event.preventDefault(); onStart(); }}>
         {plan === "team" && <WorkspaceFields config={config} onChange={onChange} />}
         <PaymentMethods config={config} onChange={onChange} providers={providers} />
         {linkType === "ideal" && <label className="block max-w-sm"><span className={label}>iDEAL 银行</span>
           <select className={field} value={config.idealBank} onChange={event => onChange({ idealBank: event.target.value })}><option value="">在 iDEAL 支付页面选择</option></select>
         </label>}
-        {linkType === "pix" && <div className="grid gap-3 sm:grid-cols-2">
+        {linkType === "pix" && <div className="grid gap-3 @min-[410px]:grid-cols-2">
           <label><span className={label}>PIX 证件类型</span><select className={field} value={config.pixAutoKind} onChange={event => onChange({ pixAutoKind: event.target.value })}>
             <option value="cpf">主要生成 CPF</option><option value="mixed">CPF / CNPJ 交替</option><option value="cnpj">仅生成 CNPJ</option>
           </select></label>
           <label><span className={label}>固定 CPF / CNPJ（选填）</span><input className={field} value={config.pixTaxID} onChange={event => onChange({ pixTaxID: event.target.value })} /></label>
         </div>}
-        <div className={`grid items-end gap-4 ${plan === "plus" ? "lg:grid-cols-[2fr_1fr]" : plan === "team" ? "md:grid-cols-[1fr_2fr]" : "max-w-2xl"}`}>
+        <div className={`grid items-end gap-3 ${plan === "plus" ? "@min-[640px]:grid-cols-[2fr_1fr]" : plan === "team" ? "@min-[510px]:grid-cols-[minmax(200px,1fr)_1.6fr]" : ""}`}>
           {plan === "team" && <PromotionField config={config} onChange={onChange} />}
           <BillingFields config={config} onChange={onChange} countries={countries} countryNames={countryNames} />
           {plan === "plus" && <PromotionField config={config} onChange={onChange} />}
         </div>
-        <div className="flex flex-wrap items-end gap-3 border-t border-[var(--border)] pt-4">
-          <label className="w-28"><span className={label}>失败重试次数</span>
+        <div className="grid grid-cols-2 items-end gap-3 border-t border-[var(--border)] pt-3 @min-[410px]:grid-cols-[6rem_5rem_1fr]">
+          <label><span className={label}>失败重试次数</span>
             <input className={field} type="number" min={0} max={50} required value={config.retryCount} onChange={event => onChange({ retryCount: Number(event.target.value) })} />
           </label>
-          <label className="w-28"><span className={label}>提链并发</span>
+          <label><span className={label}>提链并发</span>
             <input className={field} type="number" min={1} required value={config.concurrency || ""} onChange={event => onChange({ concurrency: Number(event.target.value) })} />
           </label>
-          <div className="ml-auto flex flex-wrap items-center gap-3">
+          <div className="col-span-full flex flex-wrap items-center justify-between gap-2 @min-[410px]:col-span-1 @min-[410px]:justify-end">
             <span className="text-xs text-[var(--text-muted)]">{selectedCount ? `已选 ${selectedCount} 个账户` : "请在下方选择账户"}</span>
-            <Button type="submit" disabled={busy || !selectedCount}>
+            <Button className="h-9 px-3 text-sm!" type="submit" disabled={busy || !selectedCount}>
               {busy ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}{busy ? "提链中..." : "开始提链"}
             </Button>
           </div>

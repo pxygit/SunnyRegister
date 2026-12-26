@@ -60,8 +60,8 @@ const checkoutAccountTableColumns: TableColumn[] = [
   { width: 114, minWidth: 96 }, { width: 132, minWidth: 108, maxWidth: 360 },
 ];
 const checkoutResultColumns: TableColumn[] = [
-  { width: 240, minWidth: 168, grow: 2 }, { width: 126, minWidth: 108 }, { width: 340, minWidth: 208, grow: 5 },
-  { width: 172, minWidth: 154 }, { width: 98, minWidth: 80, maxWidth: 240 },
+  { width: 196, minWidth: 100, grow: 2 }, { width: 108, minWidth: 86 }, { width: 240, minWidth: 88, grow: 3 },
+  { width: 116, minWidth: 82 }, { width: 84, minWidth: 64, maxWidth: 240 },
 ];
 
 type ProxyPoolSnapshot = { checkout: string; promotion: string };
@@ -825,26 +825,43 @@ export default function CheckoutManager() {
   }
   const detailRow = detailKey ? rows.find((row) => checkoutLiveKey(row) === detailKey) : undefined;
   const detailState = detailKey ? checkoutLive[detailKey] : undefined;
-  return <div className="checkout-manager space-y-4">
+  return <div className="checkout-manager grid grid-cols-1 gap-4 lg:grid-cols-2">
     {notice && <div className="checkout-toast fixed right-5 top-20 z-[500] flex items-center gap-3 rounded-xl bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-white shadow-xl" role="status">
       {notice}<button type="button" aria-label="关闭提示" onClick={() => setNoticeText("")}><X className="h-4 w-4" /></button>
     </div>}
-    <section className="checkout-heading flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-2xl border border-[var(--border)] p-4! sm:px-5!">
+    <section className="checkout-heading col-span-full flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-2xl border border-[var(--border)] p-4! sm:px-5!">
       <h1 className="text-2xl font-black">提链管理</h1>
       <p className="text-sm text-[var(--text-secondary)]">为所选账户提取支付链接或二维码。</p>
     </section>
     <CheckoutSettings config={config} onChange={updateConfig} providers={providers} countries={countries} countryNames={countryNames}
       checkout={checkoutProxies} promotion={promotionProxies} onCheckout={updateCheckoutProxies} onPromotion={updatePromotionProxies}
       busy={checkoutBusy} selectedCount={selectedCount} onStart={() => void start()} />
-    {task && <section aria-label="最近提链任务" className="rounded-2xl border border-[var(--border)] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3"><div><div className="text-sm font-semibold">最近提链任务</div><div className="mt-1 text-xs text-[var(--text-muted)]">状态：{taskStatusLabel(task.status)} · 进度：{task.progress || "0/0"} · 成功 {task.success ?? task.success_count ?? 0} · 失败 {task.error_count ?? 0}</div></div>{!task.terminal && <Button variant="outline" disabled={cancelBusy || task.status === "cancel_requested"} onClick={() => void cancelTask()}>{cancelBusy || task.status === "cancel_requested" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <X className="mr-2 h-4 w-4" />}{cancelBusy || task.status === "cancel_requested" ? "停止中..." : "停止提链"}</Button>}</div>
-        {task.terminal && <div className={`mt-2 text-xs ${task.status === "succeeded" ? "text-emerald-600" : "text-red-500"}`}>{task.status === "succeeded" ? `任务完成：成功 ${task.success ?? task.success_count ?? 0}，失败 ${task.error_count ?? 0}` : `任务结束：${task.error || "请查看下方账户结果"}`}</div>}
-        <div className="mt-3 border-t border-[var(--border)] pt-3">
+    <section aria-label="最近提链任务" className="checkout-recent flex min-w-0 flex-col p-4 lg:p-5">
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <h2>最近提链任务</h2>
+        {task && <span className="text-xs font-medium text-[var(--text-secondary)]">{taskStatusLabel(task.status)}</span>}
+        {task && !task.terminal && <Button className="ml-auto" size="sm" variant="outline" disabled={cancelBusy || task.status === "cancel_requested"} onClick={() => void cancelTask()}>
+          {cancelBusy || task.status === "cancel_requested" ? <Loader2 size={14} className="animate-spin" /> : <X size={14} />}
+          {cancelBusy || task.status === "cancel_requested" ? "停止中..." : "停止提链"}
+        </Button>}
+      </div>
+      {!task ? <div className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-sm text-[var(--text-muted)]">
+        {checkoutBusy ? <Loader2 size={24} className="animate-spin" /> : <ListChecks size={24} />}
+        {checkoutBusy ? "正在获取任务信息…" : "暂无提链任务"}
+      </div> : <>
+        <dl className="grid grid-cols-3 divide-x divide-[var(--border)] rounded-lg bg-[var(--bg-pane)] py-3 text-center text-xs text-[var(--text-muted)]">
+          <div><dt>进度</dt><dd className="mt-1 text-base font-semibold text-[var(--text-primary)]">{task.progress || "0/0"}</dd></div>
+          <div><dt>成功</dt><dd className="mt-1 text-base font-semibold text-emerald-600">{task.success ?? task.success_count ?? 0}</dd></div>
+          <div><dt>失败</dt><dd className={`mt-1 text-base font-semibold ${task.error_count ? "text-red-500" : "text-[var(--text-primary)]"}`}>{task.error_count ?? 0}</dd></div>
+        </dl>
+        {task.terminal && task.status !== "succeeded" && <div className="mt-2 wrap-anywhere text-xs text-red-500">任务结束：{task.error || "请查看下方账户结果"}</div>}
+        <div className="mt-3 flex min-h-0 flex-1 flex-col border-t border-[var(--border)] pt-3">
           <button type="button" className="flex w-full items-center gap-2 text-left text-xs font-semibold disabled:cursor-default" aria-expanded={successListExpanded} disabled={!checkoutSuccesses.length} onClick={() => setSuccessListExpanded((value) => !value)}><span>成功账户</span><span className="rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[11px] text-emerald-600 dark:text-emerald-400" aria-live="polite">{checkoutSuccesses.length}</span>{checkoutSuccesses.length > 0 && <span className="ml-auto inline-flex items-center gap-1 text-[var(--text-muted)]">{successListExpanded ? "收起" : "展开"}{successListExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}</span>}</button>
-          {successListExpanded && checkoutSuccesses.length > 0 && <div className="mt-2"><ResizableDataTable label="提链结果" tableKey="checkout-results" columns={checkoutResultColumns} headers={["邮箱", "支付路径", "支付链接", "支付二维码", "操作"]}><tbody>{checkoutSuccesses.map((item) => <tr key={item.key} className="border-b border-[var(--border)]/60"><td className="p-2"><div className="truncate font-medium" title={item.email}>{item.email}</div></td><td className="p-2"><CompactBadge label={labelFor(item.path, pathLabels)} tone={pathTone(item.path)} /></td><td className="p-2"><button className="block w-full truncate text-left font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-2" title={`${item.link}\n点击复制支付链接`} onClick={() => void copy(item.link)}>{item.link}</button></td><td className="p-2">{item.qrImage ? <QRImageThumb src={item.qrImage} onClick={() => { setQrValue(item.qrData); setQrImage(item.qrImage); }} /> : item.qrData ? <div><QRThumb value={item.qrData} onClick={() => { setQrValue(item.qrData); setQrImage(""); }} />{item.qrExpiresAt > 0 && <QRExpiryLabel expiresAt={item.qrExpiresAt} status={item.qrStatus} />}</div> : <span className="text-[var(--text-muted)]">上游未提供免登录二维码</span>}</td><td className="p-2"><button className="sr-link inline-flex items-center gap-1 whitespace-nowrap" title="复制支付链接" onClick={() => void copy(item.link)}><Clipboard className="h-3 w-3" />复制</button></td></tr>)}</tbody></ResizableDataTable></div>}
+          {successListExpanded && checkoutSuccesses.length > 0 && <div className="checkout-results mt-2"><ResizableDataTable label="提链结果" tableKey="checkout-results" columns={checkoutResultColumns} headers={["邮箱", "支付路径", "支付链接", "支付二维码", "操作"]}><tbody>{checkoutSuccesses.map((item) => <tr key={item.key} className="border-b border-[var(--border)]/60"><td className="p-2"><div className="truncate font-medium" title={item.email}>{item.email}</div></td><td className="p-2"><CompactBadge label={labelFor(item.path, pathLabels)} tone={pathTone(item.path)} /></td><td className="p-2"><button className="block w-full truncate text-left font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-2" title={`${item.link}\n点击复制支付链接`} onClick={() => void copy(item.link)}>{item.link}</button></td><td className="p-2">{item.qrImage ? <QRImageThumb src={item.qrImage} onClick={() => { setQrValue(item.qrData); setQrImage(item.qrImage); }} /> : item.qrData ? <div><QRThumb value={item.qrData} onClick={() => { setQrValue(item.qrData); setQrImage(""); }} />{item.qrExpiresAt > 0 && <QRExpiryLabel expiresAt={item.qrExpiresAt} status={item.qrStatus} />}</div> : <span className="text-xs text-[var(--text-muted)]" title="上游未提供免登录二维码">暂无二维码</span>}</td><td className="p-2"><button className="sr-link inline-flex items-center gap-1 whitespace-nowrap" title="复制支付链接" onClick={() => void copy(item.link)}><Clipboard className="h-3 w-3" />复制</button></td></tr>)}</tbody></ResizableDataTable></div>}
         </div>
-    </section>}
-    <section className="checkout-list rounded-2xl border border-[var(--border)] bg-[var(--bg-shell)] p-5">
+      </>}
+    </section>
+    <section className="checkout-list col-span-full min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--bg-shell)] p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-3"><span className="text-sm font-semibold">账户 AT</span><button type="button" role="switch" aria-checked={systemAT} aria-label="使用系统 AT" className={`sr-switch-only ${systemAT ? "on" : ""}`} onClick={() => switchMode(!systemAT)}><span /></button><span className="text-xs text-[var(--text-muted)]">使用系统 AT</span></div>
         {!systemAT && <Button type="button" variant="outline" size="sm" disabled={precheckBusy || selectedExternalRows.length === 0} onClick={() => void precheck()}>
           {precheckBusy && <Loader2 className="h-4 w-4 animate-spin" />}{precheckBusy ? "检测中..." : "检测试用资格"}

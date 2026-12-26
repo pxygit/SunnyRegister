@@ -162,7 +162,17 @@
   padding: 24px;
   background: linear-gradient(110deg, var(--bg-elevated), var(--bg-card)) !important;
 }
-.checkout-manager > section > h2 { font-size: 15px; font-weight: 650; }
+.checkout-manager > section > h2,
+.checkout-manager .checkout-recent h2 { font-size: 15px; font-weight: 650; }
+.checkout-manager .checkout-results :is(th, td) { padding-inline: 5px; }
+.checkout-manager .checkout-results .sr-table-scroll { max-height: 20rem; }
+@media (min-width: 64rem) {
+  /* The configuration sets the row height; only the result rows scroll. */
+  .checkout-manager .checkout-results { flex: 1 1 0; min-height: 10rem; contain: size; }
+  .checkout-manager .checkout-results .sr-table-shell { display: flex; flex-direction: column; max-height: 100%; }
+  .checkout-manager .checkout-results .sr-table-scroll { max-height: none; }
+  .checkout-manager .checkout-results .sr-table-tools { flex-shrink: 0; }
+}
 .checkout-manager :is(input:not([type="checkbox"]), select, textarea) { border-radius: var(--radius-control); background-color: var(--bg-input); }
 .checkout-manager :is(input, select, textarea):focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; border-color: var(--accent-strong); }
 .checkout-manager textarea { line-height: 1.65; }
