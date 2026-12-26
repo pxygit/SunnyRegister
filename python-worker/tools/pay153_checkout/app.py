@@ -60,6 +60,7 @@ from payment_proof_contracts import (
     sentinel_flow,
 )
 from upi_local_extractor import generate_upi_payment_link
+from team_seat_offer import single_seat_link, single_seat_signup
 from ph_short_extractor import (
     CheckoutExtractor as PhShortCheckoutExtractor,
     ExtractorConfig as PhShortExtractorConfig,
@@ -901,11 +902,14 @@ def checkout_payload(options: dict, meta: dict) -> dict[str, Any]:
     }
     promo = options.get("promo_campaign", "").strip()
     if plan == "team":
-        common["entry_point"] = "team_workspace_purchase_modal"
+        seat_offer = single_seat_signup(options)
+        common["entry_point"] = "team_direct_signup" if seat_offer else "team_workspace_purchase_modal"
+        if seat_offer:
+            common["checkout_ui_mode"] = "custom"
         team_data = {
             "workspace_name": options.get("workspace_name") or "Codex Workspace",
             "price_interval": options.get("price_interval") or "month",
-            "seat_quantity": int(options.get("seat_quantity") or (1 if plan == "team" else 5)),
+            "seat_quantity": 2 if seat_offer else int(options.get("seat_quantity") or 1),
         }
         if options.get("workspace_id"):
             team_data["existing_workspace_id"] = options["workspace_id"]
@@ -1140,6 +1144,12 @@ def _create_checkout_unmanaged(
     text = resp.text or ""
     if resp.status_code != 200:
         lowered = text.lower()
+        if (resp.status_code == 400 and payload.get("plan_name") == PLANS["team"]
+                and "must purchase a minimum of 2 seats" in lowered):
+            raise PaymentFlowError(
+                "TEAM_MINIMUM_SEATS", "当前 Team 结账方式要求至少 2 席，无法直接创建 1 席链接",
+                phase="checkout", http_status=400,
+            )
         if diagnostic_label.strip().lower() == "momo":
             rebuild_error = momo_create_checkout_rebuild_error(
                 f"OpenAI Checkout HTTP {resp.status_code}: {text}",
@@ -3936,7 +3946,7 @@ class JobStore:
         lowered = text.lower()
         return any(marker in text for marker in (
             "提链尝试", "代理池", "代理校验", "自动设置地区", "计划=",
-            "优惠已", "优惠更新", "优惠同步", "金额校验", "今日应付",
+            "优惠已", "优惠更新", "优惠同步", "金额校验", "今日应付", "Team 单席位",
             "Checkout 创建", "支付方式已创建", "二维码生成", "链接生成",
             "提交 Checkout approval", "错误：", "本次未成功", "轮未命中",
         )) or any(marker in lowered for marker in (
@@ -4333,7 +4343,7 @@ class JobStore:
 
     def _run_locked(self, job_id: str, options: dict):
         retry_count = min(50, max(0, int(options.get("retry_count") or 0)))
-        max_attempts = min(51, retry_count + 1)
+        max_attempts = 1 if single_seat_signup(options) else min(51, retry_count + 1)
         gopay_creation_budget: CheckoutCreationBudget | None = None
         if options.get("link_type") == "gopay":
             raw_deadline = (
@@ -5538,6 +5548,8 @@ class JobStore:
 
             self.update(job_id, percent=18, text="生成 Sentinel 校验")
             payload = checkout_payload(options, meta)
+            if single_seat_signup(options):
+                self.log(job_id, "Team 单席位短链：仅创建一次 2 席自定义草稿，资格及金额校验完成前不返回链接")
             if provider == "paypal":
                 self.log(job_id, f"计划={options['plan']}，方式=paypal，账单={country}/{options['currency']}，PayPal订单={options.get('checkout_country')}/{options.get('checkout_currency')}")
             else:
@@ -5805,6 +5817,26 @@ class JobStore:
                 if provider == "hosted" and options["plan"] != "codex_low"
                 else ""
             )
+            if single_seat_signup(options):
+                self.update(job_id, percent=56, text="正在校验 Team 单席位资格及结账金额")
+                link, amount = single_seat_link(
+                    chatgpt_http,
+                    {"Authorization": f"Bearer {token}", "User-Agent": sc.CHROME_UA, "OAI-Device-Id": device_id},
+                    checkout_data, payload, lambda msg: self.log(job_id, msg), lambda: self.ensure_not_cancelled(job_id),
+                )
+                result.update({
+                    "requested_link_type": provider, "link_type": "oaics", "checkout_provider": "open_ai",
+                    "checkout_url": link, "short_link": link, "processor_entity": checkout_data["processor_entity"],
+                    "checkout_ui_mode": "custom", "checkout_amount": amount, "amount_currency": options["currency"],
+                    "amount_verification": "verified_zero" if amount == 0 else "nonzero",
+                    "standard_seats": 1, "premium_seats": 0,
+                })
+                self.log(
+                    job_id, f"Team 单席位已确认：普通 1 席、高级 0 席；应付 {amount} {options['currency']}"
+                    "（最小货币单位）。请在登录同一账号的浏览器打开短链",
+                )
+                self.update(job_id, percent=100, text="Team 单席位短链提取完成", status="done", result=result)
+                return
             if hosted_mode == "long" and not session_id.startswith(("cs_live_", "cs_test_")):
                 raise RuntimeError("本次未获得 Stripe 长链会话，可重试或选择提取短链")
             if promo_requested:
@@ -7314,7 +7346,7 @@ class JobStore:
                 error_text = "该账号已有其他币种的活跃结账会话，请等待原会话释放，或更换账号后再生成当前币种链接。"
             elif "amount_too_small" in lowered:
                 error_text = "当前地区换算后的结账金额低于支付提供商下限，请提高 Codex 积分数量后重试。"
-            if _is_proxy_ssl_error(raw_error):
+            if _is_proxy_ssl_error(raw_error) and not single_seat_signup(options):
                 entry_label = proxy_route_label(str(options.get("fixed_entry_proxy") or ""))
                 exit_label = proxy_route_label(str(options.get("fixed_exit_proxy") or ""))
                 diagnostic = (
@@ -7333,7 +7365,9 @@ class JobStore:
                     proxy_round=int(options.get("_proxy_round") or 1),
                 ))
             self.log(job_id, f"错误：{type(exc).__name__}: {error_text}")
-            if options.get("retry_wrapper"):
+            if options.get("retry_wrapper") and not single_seat_signup(options) and not (
+                payment_error and payment_error["code"] == "TEAM_MINIMUM_SEATS"
+            ):
                 self.update(
                     job_id,
                     status="running",
