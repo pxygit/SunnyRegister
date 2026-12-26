@@ -161,7 +161,7 @@ class CheckoutRequest(BaseModel):
     promo_code: str = ""
     workspace_name: str = ""
     workspace_id: str = ""
-    seat_quantity: int = 5
+    seat_quantity: int = 1
     price_interval: str = "month"
     credit_quantity: int = 13
     ideal_bank: str = ""

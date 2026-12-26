@@ -21,7 +21,7 @@ import (
 const sunnyCheckoutTaskType = "sunny_checkout_link"
 
 var checkoutProviders = []map[string]string{
-	{"value": "hosted", "label": "Hosted", "hint": "官方支付长链", "country": "US", "currency": "USD"},
+	{"value": "hosted", "label": "Hosted", "hint": "官方支付短链或长链", "country": "US", "currency": "USD"},
 	{"value": "ph_short", "label": "菲律宾短链", "hint": "US Checkout / TR 优惠", "country": "PH", "currency": "PHP"},
 	{"value": "paypal", "label": "PayPal", "hint": "Approve 跳转", "country": "US", "currency": "USD"},
 	{"value": "ideal", "label": "iDEAL", "hint": "荷兰银行支付", "country": "NL", "currency": "EUR"},
@@ -95,6 +95,7 @@ type sunnyCheckoutPrecheckRequest struct {
 	SystemAT         bool     `json:"system_at"`
 	SessionIDs       []uint   `json:"session_ids"`
 	ExternalATs      []string `json:"external_ats"`
+	CheckoutProxies  string   `json:"checkout_proxies"`
 	PromotionProxies string   `json:"promotion_proxies"`
 	UsePromo         bool     `json:"use_promo"`
 }
@@ -117,14 +118,14 @@ func splitCheckoutPool(raw string) ([]string, error) {
 	lines := strings.FieldsFunc(raw, func(r rune) bool { return r == '\r' || r == '\n' })
 	seen := map[string]bool{}
 	out := make([]string, 0, len(lines))
-	for _, line := range lines {
+	for index, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" || seen[line] {
 			continue
 		}
 		normalized, err := normalizeCheckoutProxy(line)
 		if err != nil {
-			return nil, fmt.Errorf("代理格式无效: %s", line)
+			return nil, fmt.Errorf("第 %d 条代理格式无效", index+1)
 		}
 		if seen[normalized] {
 			continue
@@ -196,6 +197,16 @@ func normalizeCheckoutRequest(in sunnyCheckoutRequest) (sunnyCheckoutRequest, []
 	if !map[string]bool{"plus": true, "pro": true, "team": true, "codex_low": true}[in.Plan] {
 		return in, nil, nil, fmt.Errorf("不支持的套餐")
 	}
+	in.UsePromo = in.Plan == "plus" && in.UsePromo
+	if in.UsePromo {
+		in.PromoCampaign = fallback(strings.TrimSpace(in.PromoCampaign), sunnyFreePlus)
+	} else {
+		in.PromoCampaign, in.PromoCountry = "", ""
+	}
+	in.PromoCode = strings.TrimSpace(in.PromoCode)
+	if in.Plan != "team" {
+		in.PromoCode = ""
+	}
 	in.LinkType = strings.ToLower(strings.TrimSpace(in.LinkType))
 	if !checkoutProviderSet[in.LinkType] {
 		return in, nil, nil, fmt.Errorf("不支持的支付路径")
@@ -232,8 +243,11 @@ func normalizeCheckoutRequest(in sunnyCheckoutRequest) (sunnyCheckoutRequest, []
 	if in.Concurrency < 1 {
 		in.Concurrency = 3
 	}
-	if in.SeatQuantity < 2 {
-		in.SeatQuantity = 5
+	if in.SeatQuantity < 1 {
+		in.SeatQuantity = 1
+	}
+	if in.Plan == "team" && in.PriceInterval == "" {
+		in.PriceInterval = "month"
 	}
 	if in.CreditQuantity < 1 {
 		in.CreditQuantity = 13
@@ -252,16 +266,18 @@ func normalizeCheckoutRequest(in sunnyCheckoutRequest) (sunnyCheckoutRequest, []
 		}
 		in.PixTaxID = digits
 	}
-	checkout, err := splitCheckoutPool(in.CheckoutProxies)
+	checkoutRaw, promotionRaw := strings.TrimSpace(in.CheckoutProxies), strings.TrimSpace(in.PromotionProxies)
+	if checkoutRaw == "" && promotionRaw == "" {
+		return in, nil, nil, fmt.Errorf("请至少填写一个代理池")
+	}
+	checkout, err := splitCheckoutPool(fallback(checkoutRaw, promotionRaw))
 	if err != nil {
 		return in, nil, nil, fmt.Errorf("Checkout 代理池: %w", err)
 	}
-	// Promotion is a separate route only when the caller explicitly enables
-	// the Plus promotion. With the toggle off, the Checkout route is enough and
-	// an empty Promotion pool must not block a no-promo payment task.
+	// Preserve pool order so paired rotation uses the same proxy on each attempt.
 	promotion := append([]string(nil), checkout...)
-	if in.UsePromo && in.LinkType != "gcash" {
-		promotion, err = splitCheckoutPool(in.PromotionProxies)
+	if in.UsePromo && in.LinkType != "gcash" && promotionRaw != "" && checkoutRaw != "" {
+		promotion, err = splitCheckoutPool(promotionRaw)
 		if err != nil {
 			return in, nil, nil, fmt.Errorf("Promotion 代理池: %w", err)
 		}
@@ -275,6 +291,10 @@ func checkoutCredentialID() string {
 }
 
 func (s *Server) sunnyCheckout(w http.ResponseWriter, r *http.Request, parts []string) {
+	if len(parts) == 1 && parts[0] == "proxy-check" && r.Method == http.MethodPost {
+		checkCheckoutProxyPool(w, r)
+		return
+	}
 	if len(parts) == 1 && parts[0] == "providers" && r.Method == http.MethodGet {
 		writeJSON(w, 200, map[string]any{"items": checkoutProviders, "countries": checkoutCountryCurrency})
 		return
@@ -292,7 +312,7 @@ func (s *Server) sunnyCheckout(w http.ResponseWriter, r *http.Request, parts []s
 		var promotion []string
 		if body.UsePromo {
 			var err error
-			promotion, err = splitCheckoutPool(body.PromotionProxies)
+			promotion, err = splitCheckoutPool(fallback(strings.TrimSpace(body.PromotionProxies), body.CheckoutProxies))
 			if err != nil {
 				writeError(w, http.StatusBadRequest, "Promotion 代理池: "+err.Error())
 				return
@@ -399,8 +419,20 @@ func (s *Server) sunnyCheckout(w http.ResponseWriter, r *http.Request, parts []s
 		s.checkoutMu.Lock()
 		s.checkoutCreds[id] = checkoutSecret{Tokens: values, Checkout: checkout, Promotion: promotion}
 		s.checkoutMu.Unlock()
-		payload := map[string]any{"credential_id": id, "credentials": make([]map[string]any, len(creds)), "plan": body.Plan, "link_type": body.LinkType, "country": body.Country, "currency": body.Currency, "retry_count": body.RetryCount, "concurrency": body.Concurrency, "use_promo": body.UsePromo, "promo_campaign": body.PromoCampaign, "promo_country": body.PromoCountry, "promo_code": body.PromoCode, "workspace_name": body.WorkspaceName, "workspace_id": body.WorkspaceID, "seat_quantity": body.SeatQuantity, "price_interval": body.PriceInterval, "credit_quantity": body.CreditQuantity, "pix_tax_id": body.PixTaxID, "pix_auto_kind": body.PixAutoKind, "ideal_bank": body.IdealBank}
-		payload["hosted_link_mode"] = body.HostedLinkMode
+		payload := map[string]any{
+			"credential_id": id, "credentials": make([]map[string]any, len(creds)),
+			"plan": body.Plan, "link_type": body.LinkType, "hosted_link_mode": body.HostedLinkMode,
+			"country": body.Country, "currency": body.Currency, "retry_count": body.RetryCount, "concurrency": body.Concurrency,
+			"use_promo": body.UsePromo, "workspace_name": body.WorkspaceName, "workspace_id": body.WorkspaceID,
+			"seat_quantity": body.SeatQuantity, "price_interval": body.PriceInterval, "credit_quantity": body.CreditQuantity,
+			"pix_tax_id": body.PixTaxID, "pix_auto_kind": body.PixAutoKind, "ideal_bank": body.IdealBank,
+		}
+		if body.UsePromo {
+			payload["promo_campaign"], payload["promo_country"] = body.PromoCampaign, body.PromoCountry
+		}
+		if body.PromoCode != "" {
+			payload["promo_code"] = body.PromoCode
+		}
 		items := payload["credentials"].([]map[string]any)
 		for i, c := range creds {
 			items[i] = map[string]any{"index": i, "email": c.Email, "checkout_kind": c.CheckoutKind, "session_id": c.SessionID, "external": c.External}
@@ -746,9 +778,14 @@ func (s *Server) requestSunnyCheckout(ctx context.Context, task *Task, token, ch
 		"checkout_kind":    checkoutKind,
 		"hosted_link_mode": text(payload["hosted_link_mode"]),
 		"plan":             payload["plan"], "link_type": payload["link_type"], "country": payload["country"], "currency": payload["currency"],
-		"retry_count": payload["retry_count"], "use_promo": payload["use_promo"], "promo_campaign": payload["promo_campaign"], "promo_country": payload["promo_country"],
-		"promo_code": payload["promo_code"], "workspace_name": payload["workspace_name"], "workspace_id": payload["workspace_id"], "seat_quantity": payload["seat_quantity"],
+		"retry_count": payload["retry_count"], "use_promo": payload["use_promo"],
+		"workspace_name": payload["workspace_name"], "workspace_id": payload["workspace_id"], "seat_quantity": payload["seat_quantity"],
 		"price_interval": payload["price_interval"], "credit_quantity": payload["credit_quantity"], "ideal_bank": payload["ideal_bank"], "pix_tax_id": payload["pix_tax_id"], "pix_auto_kind": payload["pix_auto_kind"],
+	}
+	for _, key := range []string{"promo_campaign", "promo_country", "promo_code"} {
+		if value := text(payload[key]); value != "" {
+			body[key] = value
+		}
 	}
 	data, _ := json.Marshal(body)
 	workerURL := strings.TrimRight(strings.TrimSpace(os.Getenv("PYTHON_WORKER_URL")), "/")

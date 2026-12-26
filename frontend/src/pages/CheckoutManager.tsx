@@ -1,6 +1,8 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { ChevronDown, ChevronUp, Clipboard, CreditCard, Download, ExternalLink, FileText, Filter, ListChecks, Loader2, Play, RefreshCw, ScrollText, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Clipboard, CreditCard, Download, ExternalLink, FileText, Filter, ListChecks, Loader2, RefreshCw, ScrollText, Trash2, X } from "lucide-react";
+import { checkoutPaymentParams, checkoutPools, initialCheckoutConfig, type CheckoutConfig, type CheckoutProvider } from "@/lib/checkout-config";
+import { CheckoutSettings } from "./CheckoutSettings";
 import { API_BASE, apiFetch, triggerBrowserDownload } from "@/lib/utils";
 import { ListSearchInput } from "@/components/ui/list-search-input";
 import { CountryValues, PageCheckbox, ResizableDataTable, RowActions } from "@/components/ui/data-table";
@@ -13,15 +15,13 @@ import { useLogSize } from "@/lib/use-log-size";
 import { Button } from "@/components/ui/button";
 
 type AnyRow = Record<string, any>;
-type Provider = { value: string; label: string; hint: string; country: string; currency: string };
 
-const fallbackProviders: Provider[] = [
-  ["hosted", "Hosted", "官方支付长链", "US", "USD"], ["ph_short", "菲律宾短链", "US Checkout / TR 优惠", "PH", "PHP"], ["paypal", "PayPal", "Approve 跳转", "US", "USD"],
+const fallbackProviders: CheckoutProvider[] = [
+  ["hosted", "Hosted", "官方支付短链或长链", "US", "USD"], ["ph_short", "菲律宾短链", "US Checkout / TR 优惠", "PH", "PHP"], ["paypal", "PayPal", "Approve 跳转", "US", "USD"],
   ["ideal", "iDEAL", "荷兰银行支付", "NL", "EUR"], ["upi", "UPI", "印度二维码", "IN", "INR"], ["pix", "PIX", "巴西即时支付", "BR", "BRL"],
   ["twint", "TWINT", "瑞士移动支付", "CH", "CHF"], ["momo", "MoMo", "越南电子钱包", "VN", "VND"], ["gcash", "GCash", "菲律宾电子钱包", "PH", "PHP"], ["gopay", "GoPay", "印尼 Midtrans 跳转", "ID", "IDR"], ["blik", "BLIK", "波兰银行动态码支付", "PL", "PLN"], ["kakao", "Kakao Pay", "韩国 Nicepay 跳转", "KR", "KRW"],
 ].map(([value, label, hint, country, currency]) => ({ value, label, hint, country, currency }));
 
-const planOptions = [{ value: "plus", label: "Plus", hint: "个人订阅" }, { value: "pro", label: "Pro", hint: "专业计划" }, { value: "team", label: "Team", hint: "工作空间" }, { value: "codex_low", label: "Codex", hint: "低价空间" }];
 const countryNames: Record<string, string> = {
   US: "美国", GB: "英国", JP: "日本", CN: "中国", HK: "中国香港", TW: "中国台湾", KR: "韩国",
   IN: "印度", BR: "巴西", AU: "澳大利亚", CA: "加拿大", NZ: "新西兰", SG: "新加坡", MY: "马来西亚",
@@ -67,7 +67,7 @@ const checkoutResultColumns: TableColumn[] = [
 type ProxyPoolSnapshot = { checkout: string; promotion: string };
 type ProxyPoolsByPath = Record<string, ProxyPoolSnapshot>;
 
-type CheckoutPreferences = {
+type CheckoutPreferences = Partial<CheckoutConfig> & {
   checkoutProxies?: string;
   promotionProxies?: string;
   systemAT?: boolean;
@@ -78,25 +78,6 @@ type CheckoutPreferences = {
   planFilter?: string;
   trialFilter?: string;
   paymentMethods?: string[];
-  plan?: string;
-  linkType?: string;
-  hostedLinkMode?: "short" | "long";
-  country?: string;
-  currency?: string;
-  retryCount?: number;
-  concurrency?: number;
-  usePromo?: boolean;
-  promoCampaign?: string;
-  promoCode?: string;
-  promoCountry?: string;
-  idealBank?: string;
-  workspaceName?: string;
-  workspaceId?: string;
-  seatQuantity?: number;
-  priceInterval?: string;
-  creditQuantity?: number;
-  pixTaxID?: string;
-  pixAutoKind?: string;
   pageSize?: number;
   logOpen?: boolean;
   sortBy?: string;
@@ -113,7 +94,7 @@ const statusLabels: Record<string, string> = {
 const planLabels: Record<string, string> = { free: "Free", plus: "Plus", k12: "K12", team: "Team", pro: "Pro" };
 const trialLabels: Record<string, string> = { eligible: "有0元试用", ineligible: "无0元试用", unknown: "未检测" };
 const pathLabels: Record<string, string> = {
-  hosted: "官方长链", ph_short: "菲律宾短链", paypal: "PayPal", ideal: "iDEAL", upi: "UPI",
+  hosted: "Hosted", ph_short: "菲律宾短链", paypal: "PayPal", ideal: "iDEAL", upi: "UPI",
   pix: "PIX", twint: "TWINT", momo: "MoMo", gcash: "GCash", gopay: "GoPay", blik: "BLIK", kakao: "Kakao Pay",
 };
 const paymentMethodOptions = ["paypal", "card", "link", "gcash", "gopay", "kakao_pay", "nicepay", "ideal", "momo", "twint", "pix", "upi", "paynow", "grabpay", "fpx", "promptpay", "paypay", "konbini", "boleto", "blik", "p24", "mb_way"];
@@ -192,6 +173,7 @@ function AccountPlanBadge({ value }: { value: unknown }) { const key = normalize
 function accountCommerceCheckable(row: AnyRow) { return Boolean(row.token) || (["已注册", "registered"].includes(String(row.status || "")) && normalized(row.plan_type) === "free"); }
 function AccountTrialValue({ row }: { row: AnyRow }) {
   if (!accountCommerceCheckable(row)) return <span className="text-slate-400">-</span>;
+  if (row.trial_check_error) return <span className="text-red-500" title={row.trial_check_error}>检测失败</span>;
   const key = normalized(row.trial_eligibility);
   const fallback = key === "eligible" ? <span className="font-semibold text-emerald-600 dark:text-emerald-400">{trialLabels.eligible}</span>
     : key === "ineligible" ? <span className="font-semibold text-red-500">{trialLabels.ineligible}</span> : <span className="text-slate-400">-</span>;
@@ -385,13 +367,14 @@ function CheckoutAccountDetail({ email, state, onClose }: { email: string; state
 export default function CheckoutManager() {
   const savedPreferences = useMemo(() => readCheckoutPreferences(), []);
   const savedTaskID = useMemo(() => readBrowserText(checkoutTaskStorageKey), []);
-  const initialLinkType = savedPreferences.linkType ?? "hosted";
+  const [config, setConfig] = useState(() => initialCheckoutConfig(savedPreferences));
+  const { linkType } = config;
   const savedProxyPools = useMemo(() => readProxyPoolsByPath(), []);
-  const initialProxyPools = savedProxyPools[initialLinkType] ?? {
+  const initialProxyPools = savedProxyPools[linkType] ?? {
     checkout: savedPreferences.checkoutProxies ?? readBrowserText("pay153.proxy_pool_2"),
     promotion: savedPreferences.promotionProxies ?? readBrowserText("pay153.proxy_pool_1"),
   };
-  const [providers, setProviders] = useState<Provider[]>(fallbackProviders);
+  const [providers, setProviders] = useState<CheckoutProvider[]>(fallbackProviders);
   const [countries, setCountries] = useState<Record<string, string>>(currencyByCountry);
   const [checkoutProxies, setCheckoutProxies] = useState(initialProxyPools.checkout);
   const [promotionProxies, setPromotionProxies] = useState(initialProxyPools.promotion);
@@ -411,28 +394,9 @@ export default function CheckoutManager() {
   const [trialCountryFilters, setTrialCountryFilters] = useState<string[]>(() => Array.isArray(savedPreferences.trialCountryFilters) ? savedPreferences.trialCountryFilters : []);
   const [trialCountryOptions, setTrialCountryOptions] = useState<string[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<string[]>(() => Array.isArray(savedPreferences.paymentMethods) ? savedPreferences.paymentMethods : []);
-  const [plan, setPlan] = useState(savedPreferences.plan ?? "plus");
-  const [linkType, setLinkType] = useState(initialLinkType);
-  const [hostedLinkMode, setHostedLinkMode] = useState<"short" | "long">(
-    savedPreferences.hostedLinkMode === "long" ? "long" : "short",
-  );
-  const [country, setCountry] = useState(savedPreferences.country ?? "US");
-  const [currency, setCurrency] = useState(savedPreferences.currency ?? "USD");
-  const [retryCount, setRetryCount] = useState(() => savedNumber(savedPreferences.retryCount, 10, 0, 50));
-  const [concurrency, setConcurrency] = useState(() => { const value = Number(savedPreferences.concurrency); return Number.isFinite(value) && value >= 1 ? Math.trunc(value) : 3; });
-  const [usePromo, setUsePromo] = useState(savedPreferences.usePromo ?? true);
-  const [promoCampaign, setPromoCampaign] = useState(savedPreferences.promoCampaign ?? "plus-1-month-free");
-  const [promoCode, setPromoCode] = useState(savedPreferences.promoCode ?? "");
-  const [promoCountry, setPromoCountry] = useState(savedPreferences.promoCountry ?? "");
-  const [idealBank, setIdealBank] = useState(savedPreferences.idealBank ?? "");
-  const [workspaceName, setWorkspaceName] = useState(savedPreferences.workspaceName ?? "Codex Workspace");
-  const [workspaceId, setWorkspaceId] = useState(savedPreferences.workspaceId ?? "");
-  const [seatQuantity, setSeatQuantity] = useState(() => savedNumber(savedPreferences.seatQuantity, 5, 1, 100));
-  const [priceInterval, setPriceInterval] = useState(savedPreferences.priceInterval ?? "month");
-  const [creditQuantity, setCreditQuantity] = useState(() => savedNumber(savedPreferences.creditQuantity, 13, 1, 10000));
-  const [pixTaxID, setPixTaxID] = useState(savedPreferences.pixTaxID ?? "");
-  const [pixAutoKind, setPixAutoKind] = useState(savedPreferences.pixAutoKind ?? "cpf");
   const [precheckBusy, setPrecheckBusy] = useState(false);
+  const precheckRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => precheckRequest.current?.abort(), [externalText, systemAT]);
   const [checkoutBusy, setCheckoutBusy] = useState(Boolean(savedTaskID));
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const listLoading = systemAT && sessionsLoading;
@@ -445,7 +409,14 @@ export default function CheckoutManager() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [task, setTask] = useState<AnyRow | null>(null);
   const [activeTaskID, setActiveTaskID] = useState(savedTaskID);
-  const [notice, setNotice] = useState("");
+  const [notice, setNoticeText] = useState("");
+  const noticeTimer = useRef(0);
+  const setNotice = useCallback((message: string) => {
+    window.clearTimeout(noticeTimer.current);
+    setNoticeText(message);
+    noticeTimer.current = window.setTimeout(() => setNoticeText(""), 3500);
+  }, []);
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
   const [qrValue, setQrValue] = useState("");
   const [qrImage, setQrImage] = useState("");
   const [logOpen, setLogOpen] = useState(savedPreferences.logOpen ?? Boolean(savedTaskID));
@@ -461,16 +432,14 @@ export default function CheckoutManager() {
     try {
       const preferences: CheckoutPreferences = {
         checkoutProxies, promotionProxies, systemAT, externalText, query, group, status, planFilter, trialFilter,
-        paymentMethods, plan, linkType, hostedLinkMode, country, currency, retryCount, concurrency, usePromo, promoCampaign,
-        promoCode, promoCountry, idealBank, workspaceName, workspaceId, seatQuantity, priceInterval,
-        creditQuantity, pixTaxID, pixAutoKind, pageSize, logOpen, sortBy, sortOrder, rebindEmailFilter, trialCountryFilters,
+        ...config, paymentMethods, pageSize, logOpen, sortBy, sortOrder, rebindEmailFilter, trialCountryFilters,
       };
       window.localStorage.setItem(checkoutPreferencesStorageKey, JSON.stringify(preferences));
       // Keep the legacy keys synchronized for older SunnyRegister builds.
       window.localStorage.setItem("pay153.proxy_pool_2", checkoutProxies);
       window.localStorage.setItem("pay153.proxy_pool_1", promotionProxies);
     } catch { /* private browsing may disable local storage */ }
-  }, [checkoutProxies, concurrency, country, creditQuantity, currency, externalText, group, hostedLinkMode, idealBank, linkType, logOpen, pageSize, paymentMethods, pixAutoKind, pixTaxID, plan, planFilter, priceInterval, promoCampaign, promoCode, promoCountry, promotionProxies, query, retryCount, seatQuantity, sortBy, sortOrder, status, systemAT, trialFilter, rebindEmailFilter, trialCountryFilters, usePromo, workspaceId, workspaceName]);
+  }, [checkoutProxies, config, externalText, group, logOpen, pageSize, paymentMethods, planFilter, promotionProxies, query, sortBy, sortOrder, status, systemAT, trialFilter, rebindEmailFilter, trialCountryFilters]);
   useEffect(() => {
     try {
       if (activeTaskID) window.localStorage.setItem(checkoutTaskStorageKey, activeTaskID);
@@ -583,6 +552,7 @@ export default function CheckoutManager() {
     };
     const watchTask = async () => {
       let consecutiveFailures = 0;
+      let notifyOnCompletion = activeTaskID !== savedTaskID;
       while (mounted) {
         try {
           openStream();
@@ -600,9 +570,10 @@ export default function CheckoutManager() {
             await readEvents().catch(() => {});
             setCheckoutBusy(false);
             setRefreshKey((value) => value + 1);
-            setNotice(current.status === "succeeded" ? "提链任务完成" : "提链任务结束，请查看结果");
+            if (notifyOnCompletion) setNotice(current.status === "succeeded" ? "提链任务完成" : "提链任务结束，请查看结果");
             return;
           }
+          notifyOnCompletion = true;
         } catch (error: any) {
           if (!mounted) return;
           const message = error?.message || String(error);
@@ -627,7 +598,7 @@ export default function CheckoutManager() {
       window.clearTimeout(timer);
       stream?.close();
     };
-  }, [activeTaskID]);
+  }, [activeTaskID, savedTaskID, setNotice]);
   const listQuery = useMemo(() => {
     const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
     if (sortBy) { params.set("sort_by", sortBy); params.set("sort_order", sortOrder); }
@@ -659,7 +630,7 @@ export default function CheckoutManager() {
       setTrialCountryOptions(Array.isArray(data.trial_country_options) ? data.trial_country_options.map((item: any) => String(item).toUpperCase()) : []);
     }).catch(error => { if (active) setNotice(error.message || String(error)); }).finally(() => { if (active) setSessionsLoading(false); });
     return () => { active = false; controller.abort(); };
-  }, [pageActive, systemAT, listQuery, page, pageSize, refreshKey]);
+  }, [pageActive, systemAT, listQuery, page, pageSize, refreshKey, setNotice]);
   useEffect(() => { setExternalRows(parseExternalRows(externalText)); }, [externalText]);
   useEffect(() => { if (logOpen && logScrollRef.current) logScrollRef.current.scrollTop = logScrollRef.current.scrollHeight; }, [logOpen, taskLogs]);
   const visibleExternalRows = useMemo(() => externalRows.slice((page - 1) * pageSize, page * pageSize), [externalRows, page, pageSize]);
@@ -717,7 +688,7 @@ export default function CheckoutManager() {
   }
   function changePage(value: number) { setPage(Math.min(pageCount, Math.max(1, value))); }
   function changePageSize(value: number) { setPageSize(value); setPage(1); }
-  function refreshRows() { if (systemAT) setRefreshKey((value) => value + 1); else setExternalRows(parseExternalRows(externalText)); setNotice("账户列表已刷新"); window.setTimeout(() => setNotice(""), 1800); }
+  function refreshRows() { if (systemAT) setRefreshKey((value) => value + 1); else setExternalRows(parseExternalRows(externalText)); setNotice("账户列表已刷新"); }
   const getSelection = useSelectionRequest(systemAT ? [systemAT, query, group, status, planFilter, trialFilter, rebindEmailFilter, trialCountryFilters, paymentMethods] : [systemAT, externalText], {
     selected, setSelected, onError: setNotice,
     path: () => {
@@ -760,48 +731,55 @@ export default function CheckoutManager() {
     setPromotionProxies(value);
     writeProxyPoolsForPath(linkType, checkoutProxies, value);
   }
-  function updatePath(value: string) {
-    if (value !== linkType) {
+  const pools = checkoutPools(checkoutProxies, promotionProxies);
+  function updateConfig(changes: Partial<CheckoutConfig>) {
+    if (changes.linkType && changes.linkType !== linkType) {
       writeProxyPoolsForPath(linkType, checkoutProxies, promotionProxies);
-      const targetPools = readProxyPoolsByPath()[value] ?? { checkout: "", promotion: "" };
-      setCheckoutProxies(targetPools.checkout);
-      setPromotionProxies(targetPools.promotion);
-      setLinkType(value);
+      const target = readProxyPoolsByPath()[changes.linkType];
+      if (target) {
+        setCheckoutProxies(target.checkout);
+        setPromotionProxies(target.promotion);
+      }
     }
-    const provider = providers.find((item) => item.value === value);
-    if (provider) {
-      setCountry(provider.country);
-      setCurrency(provider.currency);
-      setPromoCountry(provider.country);
-    }
+    setConfig(current => ({ ...current, ...changes }));
   }
   async function precheck() {
-    const promoRequested = plan === "plus" && usePromo;
-    if (!promoRequested) { setNotice("当前未开启 Plus 优惠，无需进行试用资格检测"); return; }
-    const effectivePromotionProxies = linkType === "gcash" ? checkoutProxies : promotionProxies;
-    if (!splitLines(effectivePromotionProxies).length || !selected.length) {
-      setNotice(linkType === "gcash" ? "请先填写 PH 代理池并勾选账户" : "请先填写 Promotion 代理池并勾选账户");
-      return;
-    }
+    if (systemAT || !selectedExternalRows.length || precheckBusy) return;
+    if (!pools.promotion) { setNotice("请至少填写一个代理池"); return; }
+    const controller = new AbortController();
+    precheckRequest.current = controller;
     setPrecheckBusy(true);
     try {
-      const data = await apiFetch("/sunny/checkout/precheck", { method: "POST", body: JSON.stringify({ system_at: systemAT, session_ids: systemAT ? selected : [], external_ats: systemAT ? [] : selectedExternalRows.map((x) => x.token), promotion_proxies: effectivePromotionProxies, use_promo: promoRequested }) });
-      const byEmail = new Map((data.items || []).map((item: AnyRow) => [item.email, item]));
-      const apply = (old: AnyRow[]) => old.map((row) => {
-        const found = byEmail.get(row.email) as AnyRow | undefined;
+      const data = await apiFetch("/sunny/checkout/precheck", {
+        method: "POST", signal: controller.signal,
+        body: JSON.stringify({
+          system_at: false, external_ats: selectedExternalRows.map(row => row.token), use_promo: true,
+          promotion_proxies: linkType === "gcash" ? pools.checkout : pools.promotion,
+        }),
+      });
+      if (controller.signal.aborted) return;
+      // The API returns one result per submitted line, even for invalid tokens.
+      // Email is optional and may be shared by more than one imported AT.
+      const results = new Map(selectedExternalRows.map((row, index) => [row.index, data.items[index]]));
+      setExternalRows(old => old.map(row => {
+        const found = results.get(row.index);
         if (!found) return row;
         return {
-          ...row,
-          trial_eligibility: found.trial_eligibility,
-          trial_message: found.trial_message,
-          trial_check_error: found.check_error,
+          ...row, email: found.email || row.email,
+          at_status: found.check_status === "invalid" ? "invalid" : found.check_status === "checked" ? "valid" : row.at_status,
+          trial_eligibility: found.trial_eligibility, trial_message: found.trial_message, trial_check_error: found.check_error,
         };
-      });
-      if (systemAT) setSessions(apply); else setExternalRows(apply);
-      setNotice("试用资格检测完成");
-    } catch (error: any) { setNotice(error.message || String(error)); } finally { setPrecheckBusy(false); }
+      }));
+      const eligible = data.items.filter((row: AnyRow) => row.trial_eligibility === "eligible").length;
+      setNotice(`已检测 ${data.items.length} 个 AT，${eligible} 个有 0 元试用资格`);
+    } catch (error) {
+      if (!controller.signal.aborted) setNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      precheckRequest.current = null;
+      setPrecheckBusy(false);
+    }
   }
-  async function copy(value: string) { await navigator.clipboard?.writeText(value); setNotice("支付链接已复制"); window.setTimeout(() => setNotice(""), 1800); }
+  async function copy(value: string) { await navigator.clipboard?.writeText(value); setNotice("支付链接已复制"); }
   async function cancelTask() {
     if (!task?.id || task.terminal || cancelBusy) return;
     setCancelBusy(true);
@@ -813,13 +791,10 @@ export default function CheckoutManager() {
     } catch (error: any) { setNotice(error.message || String(error)); } finally { setCancelBusy(false); }
   }
   async function start() {
-    const promoRequested = plan === "plus" && usePromo;
-    const promotionRequired = promoRequested && linkType !== "gcash";
-    const effectivePromotionProxies = linkType === "gcash" || !promoRequested ? checkoutProxies : promotionProxies;
-    if (!splitLines(checkoutProxies).length || (promotionRequired && !splitLines(effectivePromotionProxies).length)) {
-      setNotice(linkType === "gcash" ? "GCash 必须填写 PH Checkout 代理池" : promotionRequired ? "Checkout 代理池和 Promotion 代理池都必须填写" : "请先填写 Checkout 代理池");
-      return;
-    }
+    if (checkoutBusy) return;
+    if (!pools.checkout) { setNotice("请至少填写一个代理池"); return; }
+    if (config.plan === "team" && !config.workspaceName.trim()) { setNotice("请填写空间名称"); return; }
+    if (config.plan === "team" && config.useTeamCode && !config.promoCode.trim()) { setNotice("请填写 Team 优惠码或停用优惠码"); return; }
     if (!selected.length) { setNotice("请先勾选需要提链的账户"); return; }
     setCheckoutBusy(true); setTask(null); setTaskLogs([]); setCheckoutSuccesses([]); setSuccessListExpanded(false); setDetailKey(""); setLogOpen(true);
     setCheckoutLive((old) => {
@@ -829,7 +804,16 @@ export default function CheckoutManager() {
       return Object.fromEntries(Object.entries(old).filter(([key]) => !currentBatchKeys.has(key)));
     });
     try {
-      const response = await apiFetch("/sunny/checkout", { method: "POST", body: JSON.stringify({ system_at: systemAT, session_ids: systemAT ? selected : [], external_ats: systemAT ? [] : selectedExternalRows.map((x) => x.token), checkout_proxies: checkoutProxies, promotion_proxies: effectivePromotionProxies, plan, link_type: linkType, hosted_link_mode: linkType === "hosted" && plan !== "codex_low" ? hostedLinkMode : undefined, country, currency, retry_count: retryCount, concurrency, use_promo: promoRequested, promo_campaign: promoRequested ? promoCampaign : "", promo_country: linkType === "gcash" ? "PH" : promoCountry, promo_code: promoCode, ideal_bank: idealBank, workspace_name: workspaceName, workspace_id: workspaceId, seat_quantity: seatQuantity, price_interval: priceInterval, credit_quantity: creditQuantity, pix_tax_id: pixTaxID, pix_auto_kind: pixAutoKind }) });
+      const payment = checkoutPaymentParams(config);
+      const response = await apiFetch("/sunny/checkout", {
+        method: "POST",
+        body: JSON.stringify({
+          ...payment, system_at: systemAT, session_ids: systemAT ? selected : [],
+          external_ats: systemAT ? [] : selectedExternalRows.map(row => row.token),
+          checkout_proxies: pools.checkout,
+          promotion_proxies: payment.use_promo && linkType !== "gcash" ? pools.promotion : pools.checkout,
+        }),
+      });
       const taskID = String(response.id || response.task_id);
       setTask(response);
       setActiveTaskID(taskID);
@@ -839,73 +823,32 @@ export default function CheckoutManager() {
       setNotice(error.message || String(error));
     }
   }
-  const statusLabel = task ? `${task.status} · ${task.progress || ""}` : selectedCount ? `已选择 ${selectedCount} 个账户` : "未选择账户";
   const detailRow = detailKey ? rows.find((row) => checkoutLiveKey(row) === detailKey) : undefined;
   const detailState = detailKey ? checkoutLive[detailKey] : undefined;
-  return <div className="checkout-manager space-y-5">
-    {notice && <div className="checkout-toast fixed right-5 top-20 z-[500] rounded-xl bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-white shadow-xl" role="status">{notice}</div>}
-    <section className="checkout-heading rounded-2xl border border-[var(--border)] bg-[var(--bg-shell)] p-5 shadow-sm"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-[var(--accent)]">PAYMENT ROUTER</p><h1 className="mt-1 text-2xl font-black">提链管理</h1><p className="mt-2 text-sm text-[var(--text-secondary)]">为已注册 ChatGPT 账户批量提取支付链接、跳转地址和支付二维码。</p></div><div className="rounded-full border border-[var(--border)] px-3 py-1 text-xs text-[var(--text-muted)]">{statusLabel}</div></div></section>
-    <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-shell)] p-5"><div className={`grid gap-4 ${linkType === "gcash" ? "md:grid-cols-1" : "md:grid-cols-2"}`}><label><span className="mb-2 block text-sm font-semibold">{linkType === "gcash" ? "PH Checkout 代理池" : "Checkout 代理池"} <b className="text-red-500">*</b></span><textarea className="min-h-28 w-full rounded-xl border border-[var(--border)] bg-transparent p-3 text-sm outline-none focus:border-[var(--accent)]" value={checkoutProxies} onChange={(e) => updateCheckoutProxies(e.target.value)} placeholder="每行一个代理，支持 http://、https://、socks5://" /></label>{linkType !== "gcash" && <label><span className="mb-2 block text-sm font-semibold">Promotion 代理池 <b className="text-red-500">*</b></span><textarea className="min-h-28 w-full rounded-xl border border-[var(--border)] bg-transparent p-3 text-sm outline-none focus:border-[var(--accent)]" value={promotionProxies} onChange={(e) => updatePromotionProxies(e.target.value)} placeholder="每行一个代理，支持 http://、https://、socks5://" /></label>}</div><p className="mt-3 text-xs text-[var(--text-muted)]">{linkType === "gcash" ? "GCash 每次尝试选用一个 PH 代理，并复用同一会话完成 Checkout、taxes、confirm 与 start。" : "每个代理池最多 500 条。每轮重试会重新选择代理组合；Checkout 创建与支付处理使用 Checkout 代理池，试用检查与优惠更新使用 Promotion 代理池。"}</p></section>
-    <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-shell)] p-5"><h2 className="mb-3 text-sm font-semibold">订阅 / 空间</h2><div className="grid grid-cols-2 gap-2 md:grid-cols-4">{planOptions.map((item) => <button key={item.value} type="button" onClick={() => setPlan(item.value)} className={`rounded-xl border p-3 text-left transition ${plan === item.value ? "border-[var(--accent)] bg-[var(--accent)]/10" : "border-[var(--border)] hover:border-[var(--accent)]/60"}`}><b className="block">{item.label}</b><small className="text-xs text-[var(--text-muted)]">{item.hint}</small></button>)}</div>{plan === "team" && <div className="mt-4 grid gap-3 md:grid-cols-4"><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} placeholder="空间名称" /><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)} placeholder="已有空间 ID" /><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" type="number" min={2} value={seatQuantity} onChange={(e) => setSeatQuantity(Number(e.target.value))} placeholder="席位数量" /><select className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" value={priceInterval} onChange={(e) => setPriceInterval(e.target.value)}><option value="month">按月</option><option value="year">按年</option></select></div>}{plan === "codex_low" && <div className="mt-4 grid gap-3 md:grid-cols-2"><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} placeholder="Codex 空间名称" /><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" type="number" min={1} value={creditQuantity} onChange={(e) => setCreditQuantity(Number(e.target.value))} placeholder="积分数量" /></div>}</section>
-    <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-shell)] p-5">
-      <h2 className="mb-3 text-sm font-semibold">支付路径</h2>
-      <div className="checkout-provider-options grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-        {providers.map((item) => {
-          const selected = linkType === item.value;
-          const cardClass = `min-w-0 rounded-xl border px-3 py-2 text-left ${selected ? "border-[var(--accent)] bg-[var(--accent)]/10" : "border-[var(--border)]"}`;
-          if (item.value === "hosted" && plan !== "codex_low") {
-            return <div key={item.value} className={cardClass}>
-              <b className="block text-sm">{item.label}</b>
-              <div className="mt-0.5 grid grid-cols-2 gap-1" role="group" aria-label="Hosted 提链模式">
-                {(["short", "long"] as const).map((mode) => (
-                  <button key={mode} type="button"
-                    aria-pressed={selected && hostedLinkMode === mode}
-                    title={mode === "short" ? "在已登录账户的浏览器中使用" : "可在未登录的浏览器中使用"}
-                    className={`rounded-md px-0.5 py-0.5 text-center text-[11px] whitespace-nowrap transition-colors ${selected && hostedLinkMode === mode ? "bg-[var(--accent)]/15 font-semibold text-[var(--accent)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
-                    onClick={() => {
-                      setHostedLinkMode(mode);
-                      if (!selected) updatePath(item.value);
-                    }}>
-                    {mode === "short" ? "提取短链" : "提取长链"}
-                  </button>
-                ))}
-              </div>
-            </div>;
-          }
-          return <button key={item.value} type="button" onClick={() => updatePath(item.value)} className={cardClass}>
-            <b className="block text-sm">{item.label}</b>
-            <small className="block truncate text-[11px] text-[var(--text-muted)]">{item.hint}</small>
-          </button>;
-        })}
-      </div>
-      <div className="mt-4 flex flex-wrap items-end gap-3">
-        <label className="w-56 max-w-full"><span className="mb-1 block text-xs text-[var(--text-muted)]">国家 / 地区</span><select className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={country} onChange={(e) => { setCountry(e.target.value); setCurrency(countries[e.target.value] || currencyByCountry[e.target.value] || "USD"); }}>{Object.keys(countries).map((key) => <option key={key} value={key}>{key} · {countryNames[key] || key}</option>)}</select></label>
-        <label className="w-36 max-w-full"><span className="mb-1 block text-xs text-[var(--text-muted)]">币种</span><select className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={currency} onChange={(e) => setCurrency(e.target.value)}>{Object.values(countries).filter((x, i, a) => a.indexOf(x) === i).map((value) => <option key={value}>{value}</option>)}</select></label>
-        <label className="w-56 max-w-full"><span className="mb-1 block text-xs text-[var(--text-muted)]">Promotion 国家 / 地区</span><select className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={promoCountry} onChange={(e) => setPromoCountry(e.target.value)}><option value="">按支付路径默认</option>{Object.keys(countries).map((key) => <option key={key} value={key}>{key} · {countryNames[key] || key}</option>)}{!countries.TR && <option value="TR">TR · 土耳其</option>}</select></label>
-        {linkType === "ideal" && <label className="w-60 max-w-full"><span className="mb-1 block text-xs text-[var(--text-muted)]">iDEAL 银行</span><select className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={idealBank} onChange={(e) => setIdealBank(e.target.value)}><option value="">在 iDEAL 支付页面选择</option></select></label>}
-      </div>
-      {linkType === "pix" && <div className="mt-3 grid gap-3 md:grid-cols-2"><select className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" value={pixAutoKind} onChange={(e) => setPixAutoKind(e.target.value)}><option value="cpf">主要生成 CPF</option><option value="mixed">CPF / CNPJ 交替</option><option value="cnpj">仅生成 CNPJ</option></select><input className="rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" value={pixTaxID} onChange={(e) => setPixTaxID(e.target.value)} placeholder="固定 CPF / CNPJ（选填）" /></div>}
+  return <div className="checkout-manager space-y-4">
+    {notice && <div className="checkout-toast fixed right-5 top-20 z-[500] flex items-center gap-3 rounded-xl bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-white shadow-xl" role="status">
+      {notice}<button type="button" aria-label="关闭提示" onClick={() => setNoticeText("")}><X className="h-4 w-4" /></button>
+    </div>}
+    <section className="checkout-heading flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-2xl border border-[var(--border)] p-4! sm:px-5!">
+      <h1 className="text-2xl font-black">提链管理</h1>
+      <p className="text-sm text-[var(--text-secondary)]">为所选账户提取支付链接或二维码。</p>
     </section>
-    <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-shell)] p-5">
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="w-64 max-w-full"><span className="mb-1 flex h-5 items-center gap-2 text-xs text-[var(--text-muted)]"><span>优惠配置</span><button type="button" className={`sr-switch-only scale-90 ${usePromo ? "on" : ""}`} aria-label="启用优惠配置" onClick={(event) => { event.preventDefault(); setUsePromo(!usePromo); }}><span /></button></span><input className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={promoCampaign} onChange={(e) => setPromoCampaign(e.target.value)} disabled={!usePromo || plan !== "plus"} placeholder="Plus Campaign" /></label>
-        <label className="w-52 max-w-full"><span className="mb-1 flex h-5 items-center text-xs text-[var(--text-muted)]">优惠码（Team）</span><input className="h-10 w-full rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={promoCode} onChange={(e) => setPromoCode(e.target.value)} disabled={plan !== "team"} placeholder="选填" /></label>
-        <label><span className="mb-1 flex h-5 items-center text-xs text-[var(--text-muted)]">失败重试次数</span><input className="h-10 w-24 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" type="number" min={0} max={50} value={retryCount} onChange={(e) => setRetryCount(Number(e.target.value))} /></label>
-        <label><span className="mb-1 flex h-5 items-center text-xs text-[var(--text-muted)]">提链并发</span><input className="h-10 w-24 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" type="number" min={1} value={concurrency} onChange={(e) => setConcurrency(Math.max(1, Math.trunc(Number(e.target.value) || 1)))} /></label>
-        <Button variant="outline" disabled={precheckBusy || selectedCount === 0} onClick={() => void precheck()}>{precheckBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{precheckBusy ? "检测中..." : "检测试用资格"}</Button>
-        <Button className="ml-auto" disabled={checkoutBusy || selectedCount === 0} onClick={() => void start()}>{checkoutBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Play className="mr-2 h-4 w-4" />}{checkoutBusy ? "提链中..." : "开始提链"}</Button>
-      </div>
-      {task && <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--bg-main)]/40 p-3">
+    <CheckoutSettings config={config} onChange={updateConfig} providers={providers} countries={countries} countryNames={countryNames}
+      checkout={checkoutProxies} promotion={promotionProxies} onCheckout={updateCheckoutProxies} onPromotion={updatePromotionProxies}
+      busy={checkoutBusy} selectedCount={selectedCount} onStart={() => void start()} />
+    {task && <section aria-label="最近提链任务" className="rounded-2xl border border-[var(--border)] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3"><div><div className="text-sm font-semibold">最近提链任务</div><div className="mt-1 text-xs text-[var(--text-muted)]">状态：{taskStatusLabel(task.status)} · 进度：{task.progress || "0/0"} · 成功 {task.success ?? task.success_count ?? 0} · 失败 {task.error_count ?? 0}</div></div>{!task.terminal && <Button variant="outline" disabled={cancelBusy || task.status === "cancel_requested"} onClick={() => void cancelTask()}>{cancelBusy || task.status === "cancel_requested" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <X className="mr-2 h-4 w-4" />}{cancelBusy || task.status === "cancel_requested" ? "停止中..." : "停止提链"}</Button>}</div>
         {task.terminal && <div className={`mt-2 text-xs ${task.status === "succeeded" ? "text-emerald-600" : "text-red-500"}`}>{task.status === "succeeded" ? `任务完成：成功 ${task.success ?? task.success_count ?? 0}，失败 ${task.error_count ?? 0}` : `任务结束：${task.error || "请查看下方账户结果"}`}</div>}
         <div className="mt-3 border-t border-[var(--border)] pt-3">
           <button type="button" className="flex w-full items-center gap-2 text-left text-xs font-semibold disabled:cursor-default" aria-expanded={successListExpanded} disabled={!checkoutSuccesses.length} onClick={() => setSuccessListExpanded((value) => !value)}><span>成功账户</span><span className="rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[11px] text-emerald-600 dark:text-emerald-400" aria-live="polite">{checkoutSuccesses.length}</span>{checkoutSuccesses.length > 0 && <span className="ml-auto inline-flex items-center gap-1 text-[var(--text-muted)]">{successListExpanded ? "收起" : "展开"}{successListExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}</span>}</button>
           {successListExpanded && checkoutSuccesses.length > 0 && <div className="mt-2"><ResizableDataTable label="提链结果" tableKey="checkout-results" columns={checkoutResultColumns} headers={["邮箱", "支付路径", "支付链接", "支付二维码", "操作"]}><tbody>{checkoutSuccesses.map((item) => <tr key={item.key} className="border-b border-[var(--border)]/60"><td className="p-2"><div className="truncate font-medium" title={item.email}>{item.email}</div></td><td className="p-2"><CompactBadge label={labelFor(item.path, pathLabels)} tone={pathTone(item.path)} /></td><td className="p-2"><button className="block w-full truncate text-left font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-2" title={`${item.link}\n点击复制支付链接`} onClick={() => void copy(item.link)}>{item.link}</button></td><td className="p-2">{item.qrImage ? <QRImageThumb src={item.qrImage} onClick={() => { setQrValue(item.qrData); setQrImage(item.qrImage); }} /> : item.qrData ? <div><QRThumb value={item.qrData} onClick={() => { setQrValue(item.qrData); setQrImage(""); }} />{item.qrExpiresAt > 0 && <QRExpiryLabel expiresAt={item.qrExpiresAt} status={item.qrStatus} />}</div> : <span className="text-[var(--text-muted)]">上游未提供免登录二维码</span>}</td><td className="p-2"><button className="sr-link inline-flex items-center gap-1 whitespace-nowrap" title="复制支付链接" onClick={() => void copy(item.link)}><Clipboard className="h-3 w-3" />复制</button></td></tr>)}</tbody></ResizableDataTable></div>}
         </div>
-      </div>}
-    </section>
+    </section>}
     <section className="checkout-list rounded-2xl border border-[var(--border)] bg-[var(--bg-shell)] p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-3"><span className="text-sm font-semibold">账户 AT</span><button type="button" role="switch" aria-checked={systemAT} aria-label="使用系统 AT" className={`sr-switch-only ${systemAT ? "on" : ""}`} onClick={() => switchMode(!systemAT)}><span /></button><span className="text-xs text-[var(--text-muted)]">使用系统 AT</span></div>
+        {!systemAT && <Button type="button" variant="outline" size="sm" disabled={precheckBusy || selectedExternalRows.length === 0} onClick={() => void precheck()}>
+          {precheckBusy && <Loader2 className="h-4 w-4 animate-spin" />}{precheckBusy ? "检测中..." : "检测试用资格"}
+        </Button>}
         <button type="button" className="sr-log-toggle ml-auto" title="提链日志" aria-expanded={logOpen} onClick={()=>setLogOpen(v=>!v)}><ScrollText size={16}/>日志</button>
         {!systemAT && <div className="flex flex-wrap gap-2"><button className="sr-text-btn" disabled={!selected.length} onClick={() => { const doomed = new Set(selected); const tokens = splitLines(externalText).filter((_, index) => !doomed.has(index)); setExternalText(tokens.join("\n")); setSelected([]); setPage(Math.min(page, Math.max(1, checkoutPageCount(tokens.length, pageSize)))); }}><Trash2 className="h-4 w-4" />删除选中</button><button className="sr-text-btn" onClick={() => { setExternalText(""); setExternalRows([]); setSelected([]); setPage(1); }}><Trash2 className="h-4 w-4" />全部清空</button></div>}</div>
       {!systemAT && <textarea className="mb-3 min-h-28 w-full rounded-xl border border-[var(--border)] bg-transparent p-3 text-sm" value={externalText} onChange={(e) => { setExternalText(e.target.value); setSelected([]); setPage(1); }} placeholder="每行一个 AT，支持任意数量；内容仅保存在当前浏览器本地" />}

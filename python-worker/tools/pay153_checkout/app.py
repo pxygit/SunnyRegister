@@ -905,7 +905,7 @@ def checkout_payload(options: dict, meta: dict) -> dict[str, Any]:
         team_data = {
             "workspace_name": options.get("workspace_name") or "Codex Workspace",
             "price_interval": options.get("price_interval") or "month",
-            "seat_quantity": int(options.get("seat_quantity") or 5),
+            "seat_quantity": int(options.get("seat_quantity") or (1 if plan == "team" else 5)),
         }
         if options.get("workspace_id"):
             team_data["existing_workspace_id"] = options["workspace_id"]
@@ -7710,7 +7710,7 @@ def start_checkout():
         "promo_code": str(data.get("promo_code") or "") if plan == "team" else "",
         "workspace_name": str(data.get("workspace_name") or "")[:80],
         "workspace_id": str(data.get("workspace_id") or "")[:120],
-        "seat_quantity": min(999, max(2, int(data.get("seat_quantity") or 5))),
+        "seat_quantity": min(999, max(1 if plan == "team" else 2, int(data.get("seat_quantity") or (1 if plan == "team" else 5)))),
         "price_interval": "year" if data.get("price_interval") == "year" else "month",
         "credit_quantity": min(100000, max(1, int(data.get("credit_quantity") or 13))),
         "ideal_bank": str(data.get("ideal_bank") or "")[:40] if link_type == "ideal" else "",

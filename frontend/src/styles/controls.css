@@ -241,7 +241,7 @@
   .sunny-page .sr-toolbar .sr-custom-select-trigger { padding-inline: 6px; font-size: 13px; gap: 3px; }
   .sr-mailbox-stat-card { padding-inline: 6px; }
   .sr-mailbox-stat-card .sr-mailbox-stat-label { gap: 4px; font-size: 11px; }
-  .checkout-provider-options > div:first-child { grid-column: span 2; }
+  .checkout-provider-options small { font-size: 11px; }
   .payment-management .payment-method-tabs small, .payment-management .gopay-nav button svg { display: none; }
 }
 

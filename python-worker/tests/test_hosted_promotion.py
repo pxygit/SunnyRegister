@@ -68,6 +68,17 @@ def test_long_mode_preserves_plan_and_team_coupon(plan: str) -> None:
         assert payload["entry_point"] == "settings_upsell"
 
 
+def test_team_hosted_payload_defaults_to_one_seat() -> None:
+    payload = checkout_app.checkout_payload({
+        "plan": "team",
+        "link_type": "hosted",
+        "country": "US",
+        "currency": "USD",
+    }, {})
+
+    assert payload["team_plan_data"]["seat_quantity"] == 1
+
+
 @pytest.mark.parametrize(
     ("mode", "session_id", "source_url", "stripe_url", "expected_url"),
     [

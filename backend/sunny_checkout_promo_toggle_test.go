@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"slices"
 	"sync/atomic"
 	"testing"
 )
@@ -26,15 +26,19 @@ func TestNormalizeCheckoutRequestNoPromoReusesCheckoutPool(t *testing.T) {
 	}
 }
 
-func TestNormalizeCheckoutRequestPromoStillRequiresPromotionPool(t *testing.T) {
-	_, _, _, err := normalizeCheckoutRequest(sunnyCheckoutRequest{
-		Plan:            "plus",
-		LinkType:        "momo",
-		UsePromo:        true,
-		CheckoutProxies: "http://vn-checkout.example:8080",
-	})
-	if err == nil || !strings.Contains(err.Error(), "Promotion 代理池") {
-		t.Fatalf("expected Promotion pool validation error, got %v", err)
+func TestCheckoutSinglePoolIsSharedInBothDirections(t *testing.T) {
+	const pool = "first.example:8080\nsecond.example:8080\nfirst.example:8080"
+	for _, in := range []sunnyCheckoutRequest{
+		{Plan: "plus", LinkType: "momo", UsePromo: true, CheckoutProxies: pool, PromotionProxies: " \n"},
+		{Plan: "plus", LinkType: "hosted", UsePromo: true, PromotionProxies: pool},
+		{Plan: "plus", LinkType: "gcash", UsePromo: true, PromotionProxies: pool},
+		{Plan: "pro", LinkType: "hosted", PromotionProxies: pool},
+		{Plan: "team", LinkType: "hosted", PromotionProxies: pool},
+	} {
+		_, checkout, promotion, err := normalizeCheckoutRequest(in)
+		if err != nil || len(checkout) != 2 || !slices.Equal(checkout, promotion) {
+			t.Fatalf("%s/%s: checkout=%#v promotion=%#v err=%v", in.Plan, in.LinkType, checkout, promotion, err)
+		}
 	}
 }
 

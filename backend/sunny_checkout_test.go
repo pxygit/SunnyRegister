@@ -142,16 +142,36 @@ func TestNormalizeNoPromoRequestUsesCheckoutPoolForPromotion(t *testing.T) {
 	}
 }
 
-func TestNormalizePromoRequestStillRequiresPromotionPool(t *testing.T) {
-	_, _, _, err := normalizeCheckoutRequest(sunnyCheckoutRequest{
-		Plan:             "plus",
-		LinkType:         "momo",
-		UsePromo:         true,
-		CheckoutProxies:  "http://vn-checkout-proxy.example:8080",
-		PromotionProxies: "",
-	})
-	if err == nil || !strings.Contains(err.Error(), "Promotion 代理池") {
-		t.Fatalf("expected promotion pool validation error, got %v", err)
+func TestCheckoutRequiresAtLeastOnePoolAndValidatesSeparatePromotionPool(t *testing.T) {
+	for _, in := range []sunnyCheckoutRequest{
+		{LinkType: "hosted", UsePromo: true},
+		{LinkType: "hosted", CheckoutProxies: "\n", PromotionProxies: " "},
+		{LinkType: "momo", UsePromo: true, CheckoutProxies: "checkout.example:8080", PromotionProxies: "invalid"},
+	} {
+		if _, _, _, err := normalizeCheckoutRequest(in); err == nil {
+			t.Fatal("invalid proxy pools accepted")
+		}
+	}
+}
+
+func TestCheckoutPlanSpecificPromotionsAndSeats(t *testing.T) {
+	for _, mode := range []string{"short", "long"} {
+		for _, plan := range []string{"plus", "pro", "team"} {
+			in := sunnyCheckoutRequest{Plan: plan, LinkType: "hosted", HostedLinkMode: mode, CheckoutProxies: "checkout.example:8080",
+				UsePromo: true, PromoCountry: "PH", PromoCode: " TEAM ", PromoCampaign: " "}
+			out, _, _, err := normalizeCheckoutRequest(in)
+			if err != nil || out.HostedLinkMode != mode || out.UsePromo != (plan == "plus") {
+				t.Fatalf("invalid %s %s checkout: %#v err=%v", plan, mode, out, err)
+			}
+			if plan == "plus" && (out.PromoCampaign != sunnyFreePlus || out.PromoCountry != "PH") ||
+				plan != "plus" && (out.PromoCampaign != "" || out.PromoCountry != "") {
+				t.Fatalf("wrong campaign: %#v", out)
+			}
+			if plan == "team" && (out.PromoCode != "TEAM" || out.SeatQuantity != 1 || out.PriceInterval != "month") ||
+				plan != "team" && out.PromoCode != "" {
+				t.Fatalf("wrong coupon or workspace defaults: %#v", out)
+			}
+		}
 	}
 }
 

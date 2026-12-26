@@ -73,7 +73,7 @@ def start_checkout(payload: dict[str, Any]) -> str:
         "promo_code": str(payload.get("promo_code") or ""),
         "workspace_name": str(payload.get("workspace_name") or "")[:80],
         "workspace_id": str(payload.get("workspace_id") or "")[:120],
-        "seat_quantity": int(payload.get("seat_quantity") or 5),
+        "seat_quantity": int(payload.get("seat_quantity") or (1 if str(payload.get("plan") or "plus").strip().lower() == "team" else 5)),
         "price_interval": "year" if payload.get("price_interval") == "year" else "month",
         "credit_quantity": int(payload.get("credit_quantity") or 13),
         "ideal_bank": str(payload.get("ideal_bank") or "")[:40],
