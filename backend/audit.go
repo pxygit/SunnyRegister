@@ -208,6 +208,11 @@ func (s *Server) auditPageAccess(next http.Handler, w http.ResponseWriter, r *ht
 }
 
 func (s *Server) readAuditRequestBody(r *http.Request) map[string]any {
+	// Payment requests can contain one-time session material or a replacement
+	// channel key. Audit only the route, outcome and validated response metadata.
+	if strings.HasPrefix(r.URL.Path, "/api/payments/paycore/") {
+		return map[string]any{}
+	}
 	if r.Body == nil || strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
 		return map[string]any{}
 	}
@@ -316,6 +321,21 @@ func auditMetaForRequest(r *http.Request, body, response map[string]any, status 
 		meta.Status, meta.Level = "failed", "error"
 	}
 	switch {
+	case strings.HasPrefix(path, "/api/payments/paycore/"):
+		meta.Category, meta.EntityType = "payment", "paycore_order"
+		switch {
+		case strings.HasSuffix(path, "/settings"):
+			meta.Action, meta.EntityType = "update", "paycore_settings"
+		case strings.HasSuffix(path, "/price"):
+			meta.Action = "quote"
+		case strings.HasSuffix(path, "/reconcile"):
+			meta.Action = "reconcile"
+		case strings.Contains(path, "/sync"):
+			meta.Action = "refresh"
+		}
+		if response["status"] == "failed" || response["status"] == "unknown" || intValue(response["failed"], 0) > 0 {
+			meta.Status, meta.Level = "failed", "error"
+		}
 	case strings.Contains(path, "/sunny/phones/provider-options"):
 		meta.Category, meta.Action, meta.EntityType = "sms", "refresh", "sms_provider_options"
 	case strings.Contains(path, "/sunny/sessions/health-check"):
@@ -395,8 +415,8 @@ func auditAction(path, method string) string {
 }
 
 func auditSummary(category, action, status string, count int, entity string) string {
-	categoryLabels := map[string]string{"authentication": "系统认证", "mailbox": "邮箱配置", "sms": "接码配置", "reverse_proxy": "反代配置", "proxy": "代理配置", "account": "账户管理", "registration_task": "注册任务", "audit": "日志管理", "configuration": "系统配置", "system": "系统"}
-	actionLabels := map[string]string{"login": "登录", "logout": "退出登录", "create": "新增", "update": "修改", "delete": "删除", "import": "导入", "export": "导出", "health_check": "账户测活", "subscription_check": "订阅检测", "payment_probe": "支付探测", "refresh_access_token": "AT 续期", "acquire_refresh_token": "获取 RT", "check": "检测", "refresh": "刷新", "cancel": "取消", "batch_update": "批量修改", "toggle": "启用状态切换", "test": "测试", "restart": "重启"}
+	categoryLabels := map[string]string{"payment": "协议支付", "authentication": "系统认证", "mailbox": "邮箱配置", "sms": "接码配置", "reverse_proxy": "反代配置", "proxy": "代理配置", "account": "账户管理", "registration_task": "注册任务", "audit": "日志管理", "configuration": "系统配置", "system": "系统"}
+	actionLabels := map[string]string{"quote": "询价", "reconcile": "核对订单", "login": "登录", "logout": "退出登录", "create": "新增", "update": "修改", "delete": "删除", "import": "导入", "export": "导出", "health_check": "账户测活", "subscription_check": "订阅检测", "payment_probe": "支付探测", "refresh_access_token": "AT 续期", "acquire_refresh_token": "获取 RT", "check": "检测", "refresh": "刷新", "cancel": "取消", "batch_update": "批量修改", "toggle": "启用状态切换", "test": "测试", "restart": "重启"}
 	result := "成功"
 	if status != "success" {
 		result = "失败"

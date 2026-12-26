@@ -35,7 +35,7 @@ SunnyRegister 将邮箱资源、账号注册/登录、手机号验证、代理�
 | 代理配置 | 代理批量导入、自动检测、国家识别、启停与流量统计；通过功能标签分别服务注册/登录、账户检测和支付探测；临时故障只切换代理，不永久判定失效 |
 | 账户管理 | 管理 Session、LS、SK、AT、RT 和换绑邮箱；批量测活、AT 检测/续期、订阅检测、试用资格与支付方式探测；筛选、排序、导出、换绑和反代操作 |
 | 提链管理 | Plus、Pro、Team 与 Codex 计划的批量 Checkout 任务；支持 Hosted、PayPal、iDEAL、TWINT、UPI、PIX、MoMo、GCash、GoPay、BLIK、Kakao Pay 等路径；代理池、优惠开关、任务恢复和结果导出 |
-| 支付管理 | GoPay 账号与支付生命周期、MoMo OAICS 协议提链、PayPal Billing Agreement 和直卡协议任务；展示逐账户进度、结果及实时日志 |
+| 支付管理 | GoPay、MoMo OAICS、PayPal Billing Agreement、直卡协议和[协议支付（PayCore）](./docs/paycore.md)。协议支付通过独立的 PayCore 服务询价、提交订单、同步进度和核对结果 |
 | 日志管理 | 以邮箱账户为核心的结构化审计日志；按类别、行为、操作者、对象和结果筛选，查看任务、请求及操作详情 |
 
 其他界面能力包括：中英文切换、Light/Dark 主题、可拖拽表格列宽、菜单页面缓存、表单草稿保留，以及通过轮询/SSE 持续更新运行中的任务。
@@ -49,6 +49,7 @@ Browser
 Go API + React static frontend (port 8000)
   |                         |
   |                         +--> PostgreSQL
+  |                         +--> PayCore OpenAPI v1 (optional)
   |
   +--> Python FastAPI Worker (internal port 8765)
           |

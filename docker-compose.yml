@@ -47,6 +47,10 @@ services:
       APP_PASSWORD: ${APP_PASSWORD:-}
       ADMIN_PASSWORD_FILE: /app/data/admin_password.txt
       DATABASE_URL: postgresql://${POSTGRES_USER:-sunnyregister}:${POSTGRES_PASSWORD:-sunnyregister}@postgres:5432/${POSTGRES_DB:-sunnyregister}?sslmode=disable
+      PAYCORE_BASE_URL: ${PAYCORE_BASE_URL:-}
+      PAYCORE_API_KEY_FILE: ${PAYCORE_API_KEY_FILE:-}
+      PAYCORE_API_KEY: ${PAYCORE_API_KEY:-}
+      PAYCORE_CONFIG_FILE: ${PAYCORE_CONFIG_FILE:-}
       PYTHON_WORKER_URL: http://python-worker:8765
       PYTHON_WORKER_TOKEN: ${PYTHON_WORKER_TOKEN:-}
       PYTHON_TASK_TYPES: ${PYTHON_TASK_TYPES:-sunny_register,sunny_login,sunny_refresh_session,sunny_acquire_rt,sunny_rebind}

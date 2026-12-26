@@ -1,9 +1,9 @@
 import { ListSearchInput } from "@/components/ui/list-search-input";
 import { ResizableDataTable, RowActions } from "@/components/ui/data-table";
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity, BadgeDollarSign, CheckCircle2, CircleAlert, CircleDollarSign, Clock3, CreditCard,
-  KeyRound, LayoutDashboard, ListRestart, Loader2, MessageSquareText, Phone,
+  KeyRound, LayoutDashboard, ListRestart, Loader2, MessageSquareText, Network, Phone,
   Plus, RefreshCw, Search, Settings2, ShieldCheck, Smartphone, Trash2, UserRound,
   UsersRound, WalletCards, X,
 } from "lucide-react";
@@ -12,10 +12,11 @@ import { apiFetch, cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n-context";
 import DirectCardPayment from "@/pages/payments/DirectCardPayment";
 import MomoPayment from "@/pages/payments/MomoPayment";
+import PayCorePayment from "@/pages/payments/PayCorePayment";
 
 type Row = Record<string, any>;
 type GoPayView = "overview" | "register" | "pool" | "accounts" | "payment" | "settings";
-type PaymentMethod = "gopay" | "momo" | "paypal" | "direct_card";
+type PaymentMethod = "gopay" | "momo" | "paypal" | "direct_card" | "paycore";
 type RunAction = (key: string, action: () => Promise<any>, success: string, refresh?: () => Promise<void>) => Promise<boolean>;
 
 const api = (path: string, options?: RequestInit) => apiFetch(`/payments/gopay${path}`, options);
@@ -51,7 +52,13 @@ function Modal({ title, subtitle, onClose, children }: { title: string; subtitle
 
 export default function PaymentManagement() {
   const { language } = useI18n();
-  const [method, setMethod] = useState<PaymentMethod>("gopay");
+  const [method, setMethod] = useState<PaymentMethod>(() => {
+    try { return sessionStorage.getItem("sunnyregister.payment-method") === "paycore" ? "paycore" : "gopay"; }
+    catch { return "gopay"; }
+  });
+  const [payCoreRefresh, setPayCoreRefresh] = useState(0);
+  const payCoreActive = method === "paycore";
+  const payCoreVisible = useRef(payCoreActive);
   const [view, setView] = useState<GoPayView>("overview");
   const [accounts, setAccounts] = useState<Row[]>([]);
   const [phones, setPhones] = useState<Row[]>([]);
@@ -93,19 +100,26 @@ export default function PaymentManagement() {
   const refreshAll = useCallback(async (showToast = false) => {
     try {
       await Promise.all([loadAccounts(), loadPhones(), loadJobs(), loadSms(), loadCaptcha(), loadPaypal()]);
-      if (showToast) toast("GoPay 数据已刷新");
-    } catch (error) { toast(error instanceof Error ? error.message : "GoPay 数据加载失败", "error"); }
+      if (showToast && !payCoreVisible.current) toast("GoPay 数据已刷新");
+    } catch (error) { if (!payCoreVisible.current) toast(error instanceof Error ? error.message : "GoPay 数据加载失败", "error"); }
     finally { setLoading(false); }
   }, [loadAccounts, loadPhones, loadJobs, loadSms, loadCaptcha, loadPaypal, toast]);
 
   useEffect(() => {
+    payCoreVisible.current = payCoreActive;
+    try {
+      if (payCoreActive) sessionStorage.setItem("sunnyregister.payment-method", "paycore");
+      else sessionStorage.removeItem("sunnyregister.payment-method");
+    } catch { /* Storage is optional. */ }
+    if (payCoreActive) return;
     const timer = window.setTimeout(() => { void refreshAll(); }, 0);
     return () => window.clearTimeout(timer);
-  }, [refreshAll]);
+  }, [refreshAll, payCoreActive]);
   useEffect(() => {
+    if (payCoreActive) return;
     const timer = window.setInterval(() => { void Promise.all([loadJobs(), loadPaypal()]).catch(() => undefined); }, 3000);
     return () => window.clearInterval(timer);
-  }, [loadJobs, loadPaypal]);
+  }, [loadJobs, loadPaypal, payCoreActive]);
 
   const run = useCallback(async (key: string, action: () => Promise<any>, success: string, refresh?: () => Promise<void>) => {
     setBusy(key);
@@ -135,7 +149,7 @@ export default function PaymentManagement() {
     {notice && <div className={cn("gopay-toast", notice.type === "error" && "is-error")} role={notice.type === "error" ? "alert" : "status"}>{notice.type === "error" ? <CircleAlert /> : <CheckCircle2 />}{notice.text}</div>}
     <header className="payment-heading">
       <div><h1>{language === "en-US" ? "Payment Management" : "支付管理"}</h1><p>{language === "en-US" ? "Manage payment channels and their operational workflows." : "统一管理支付渠道与相关业务流程。"}</p></div>
-      <Button variant="outline" onClick={() => void refreshAll(true)} disabled={loading || busy !== ""}><RefreshCw className={cn("mr-2 h-4 w-4", loading && "animate-spin")} />刷新数据</Button>
+      <Button variant="outline" onClick={() => payCoreActive ? setPayCoreRefresh((v) => v + 1) : void refreshAll(true)} disabled={!payCoreActive && (loading || busy !== "")}><RefreshCw className={cn("mr-2 h-4 w-4", !payCoreActive && loading && "animate-spin")} />{language === "en-US" ? "Refresh" : "刷新数据"}</Button>
     </header>
 
     <nav className="payment-method-tabs" aria-label="支付方式">
@@ -143,6 +157,7 @@ export default function PaymentManagement() {
       <button className={method === "momo" ? "active" : ""} type="button" aria-pressed={method === "momo"} onClick={() => setMethod("momo")}><span className="momo-method-mark">M</span><span><strong>MOMO 支付</strong><small>Vietnam OAICS</small></span></button>
       <button className={method === "paypal" ? "active" : ""} type="button" aria-pressed={method === "paypal"} onClick={() => setMethod("paypal")}><CreditCard /><span><strong>PayPal 支付</strong><small>Billing Agreement</small></span></button>
       <button className={method === "direct_card" ? "active" : ""} type="button" aria-pressed={method === "direct_card"} onClick={() => setMethod("direct_card")}><span className="direct-card-method-mark"><CreditCard /></span><span><strong>直卡协议</strong><small>Card Protocol</small></span></button>
+      <button className={payCoreActive ? "active" : ""} type="button" aria-pressed={payCoreActive} onClick={() => { setNotice(null); setMethod("paycore"); }}><span className="paycore-method-mark"><Network /></span><span><strong>{language === "en-US" ? "Protocol Pay" : "协议支付"}</strong><small>PayCore</small></span></button>
     </nav>
 
     <div className={cn("gopay-workspace", method !== "gopay" && "paypal-workspace")}>
@@ -157,7 +172,7 @@ export default function PaymentManagement() {
           <div><span><Activity />进行中</span><strong>{stats.running}</strong></div>
         </section>}
 
-        {loading ? <div className="gopay-loading"><Loader2 className="animate-spin" />正在加载支付模块...</div> : <>
+        {payCoreActive ? <PayCorePayment refresh={payCoreRefresh} notify={toast} /> : loading ? <div className="gopay-loading"><Loader2 className="animate-spin" />正在加载支付模块...</div> : <>
           {method === "momo" ? <MomoPayment /> : method === "paypal" ? <PayPalView key={`${paypalConfig.country || ""}-${paypalConfig.buyer_mode || ""}`} jobs={paypalJobs} config={paypalConfig} busy={busy} run={run} refresh={loadPaypal} /> : method === "direct_card" ? <DirectCardPayment /> : <>
             {view === "overview" && <Overview registerJobs={registerJobs} paymentJobs={paymentJobs} onView={setView} />}
             {view === "register" && <RegisterView jobs={registerJobs} busy={busy} run={run} refresh={loadJobs} onLogs={setLogJob} />}

@@ -38,6 +38,8 @@ type Server struct {
 	atCheckMu      sync.Mutex
 	trialCheckMu   sync.Mutex
 	paymentProbeMu sync.Mutex
+	payCoreMu      sync.Mutex
+	payCoreSyncMu  sync.Mutex
 	maintenanceMu  sync.RWMutex
 	maintenance    map[string]any
 	smsOptionsMu   sync.Mutex
@@ -103,6 +105,7 @@ func main() {
 	go s.sunnyWarmSMSProviderOptions()
 	go s.sunnyAccountHealthScheduleLoop()
 	go s.auditMaintenanceLoop()
+	go s.payCoreSyncLoop()
 	log.Printf("admin login enabled: username=%s password_file=%s", adminUser, adminPasswordFile())
 	go s.runtimeLoop()
 	mux := http.NewServeMux()
@@ -458,10 +461,12 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		http.FileServer(s.staticFS).ServeHTTP(w, r)
 		return
 	}
-	r2 := *r
-	r2.URL.Path = "/index.html"
+	// Serve the SPA entry point in place. FileServer redirects explicit
+	// /index.html requests to ./, losing the current route on reload.
+	r2 := r.Clone(r.Context())
+	r2.URL.Path, r2.URL.RawPath = "/", ""
 	w.Header().Set("Cache-Control", "no-cache")
-	http.FileServer(s.staticFS).ServeHTTP(w, &r2)
+	http.FileServer(s.staticFS).ServeHTTP(w, r2)
 }
 
 type gzipResponseWriter struct {

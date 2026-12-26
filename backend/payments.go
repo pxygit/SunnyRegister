@@ -12,6 +12,10 @@ import (
 const gopayRequestBodyLimit = 2 << 20
 
 func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request, rest string) {
+	if strings.HasPrefix(rest, "/paycore/") {
+		s.handlePayCore(w, r, strings.TrimPrefix(rest, "/paycore/"))
+		return
+	}
 	if !strings.HasPrefix(rest, "/gopay/") {
 		writeError(w, http.StatusNotFound, "not found")
 		return

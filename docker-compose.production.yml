@@ -51,6 +51,10 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-sunnyadmin}
       ADMIN_PASSWORD_FILE: /run/secrets/admin_password
       DATABASE_URL_FILE: /run/secrets/database_url
+      PAYCORE_BASE_URL: ${PAYCORE_BASE_URL:-}
+      PAYCORE_API_KEY_FILE: ${PAYCORE_API_KEY_FILE:-}
+      PAYCORE_API_KEY: ${PAYCORE_API_KEY:-}
+      PAYCORE_CONFIG_FILE: ${PAYCORE_CONFIG_FILE:-}
       PYTHON_WORKER_URL: http://python-worker:8765
       PYTHON_WORKER_TOKEN_FILE: /run/secrets/python_worker_token
       PYTHON_TASK_TYPES: ${PYTHON_TASK_TYPES:-sunny_register,sunny_login,sunny_refresh_session,sunny_acquire_rt,sunny_rebind}

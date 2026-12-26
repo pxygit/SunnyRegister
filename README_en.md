@@ -41,6 +41,7 @@ SunnyRegister provides a unified web console for managing mailboxes, phone numbe
 - Registration proxy pool, connectivity checks, and outbound proxy controls
 - Session, access token, and account metadata management and export
 - sub2api configuration, target group selection, and account import
+- Payment Management includes GoPay, MoMo, PayPal, direct card payments and [Protocol Pay](./docs/paycore.md). Protocol Pay uses a separate PayCore v1 service for quotes, order submission, status updates and cancellation.
 - Simplified Chinese / English and Light / Dark modes
 
 ## Supported Platforms

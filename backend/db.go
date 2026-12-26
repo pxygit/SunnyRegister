@@ -94,7 +94,7 @@ func databaseModels() []any {
 		&PlatformCapabilityOverride{}, &TaskLog{}, &Task{}, &TaskEvent{}, &Proxy{}, &SmsPoolBlacklist{},
 		&SunnyMailboxGroup{}, &SunnyPhone{}, &SunnyProxy{}, &SunnyMailboxLease{},
 		&SunnyKVConfig{}, &SunnySMSProviderOption{}, &SunnySMSProviderNumber{},
-		&AuditLog{}, &AuditSetting{}, &AuditExportJob{},
+		&AuditLog{}, &AuditSetting{}, &AuditExportJob{}, &PayCoreOrder{},
 	}
 }
 
