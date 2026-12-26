@@ -577,7 +577,7 @@ func (s *Server) sunnyMaybeScheduleHealthCheck() {
 	if raw := strings.TrimSpace(os.Getenv("SUNNY_HEALTHCHECK_TIME")); raw != "" {
 		timeText = raw
 	}
-	now := time.Now().In(applicationLocation())
+	now := time.Now().In(scheduleLocation())
 	if !sunnyScheduledTaskDue(now, timeText, intValue(config["health_frequency_hours"], 24), s.latestScheduledTaskTime(sunnyHealthTaskType)) {
 		return
 	}

@@ -697,15 +697,17 @@ func (s *Server) completeSunnyAccessTokenCheckTask(task *Task, result map[string
 }
 
 func sunnyScheduledTaskDue(now time.Time, timeText string, frequencyHours int, latest *time.Time) bool {
-	configured, err := time.ParseInLocation("15:04", timeText, now.Location())
+	location := scheduleLocation()
+	now = now.In(location)
+	configured, err := time.ParseInLocation("15:04", timeText, location)
 	if err != nil {
 		return false
 	}
-	anchor := time.Date(now.Year(), now.Month(), now.Day(), configured.Hour(), configured.Minute(), 0, 0, now.Location())
+	anchor := time.Date(now.Year(), now.Month(), now.Day(), configured.Hour(), configured.Minute(), 0, 0, location)
 	if latest == nil {
 		return !now.Before(anchor)
 	}
-	return !now.Before(latest.Add(time.Duration(frequencyHours) * time.Hour))
+	return !now.Before(latest.In(location).Add(time.Duration(frequencyHours) * time.Hour))
 }
 
 func (s *Server) latestScheduledTaskTime(taskType string) *time.Time {
@@ -713,7 +715,7 @@ func (s *Server) latestScheduledTaskTime(taskType string) *time.Time {
 	s.db.Where("type = ?", taskType).Order("created_at desc").Limit(30).Find(&tasks)
 	for _, task := range tasks {
 		if boolValue(jsonMap(task.PayloadJSON)["scheduled"], false) {
-			created := task.CreatedAt.In(applicationLocation())
+			created := task.CreatedAt.In(scheduleLocation())
 			return &created
 		}
 	}
@@ -730,7 +732,7 @@ func (s *Server) sunnyMaybeScheduleAccessTokenCheck() {
 	if healthTasks > 0 {
 		return
 	}
-	now := time.Now().In(applicationLocation())
+	now := time.Now().In(scheduleLocation())
 	if !sunnyScheduledTaskDue(now, text(config["at_time"]), intValue(config["at_frequency_hours"], 24), s.latestScheduledTaskTime(sunnyAccessTokenCheckTaskType)) {
 		return
 	}

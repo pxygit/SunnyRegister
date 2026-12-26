@@ -1414,6 +1414,38 @@ func TestSunnyScheduledTaskDueUsesConfiguredTimeAndFrequency(t *testing.T) {
 	}
 }
 
+func TestSunnyScheduledTaskDueUsesShanghaiTimeAcrossServerTimezones(t *testing.T) {
+	tests := []struct {
+		name   string
+		before time.Time
+		at     time.Time
+	}{
+		{
+			name:   "Japan",
+			before: time.Date(2026, 7, 30, 7, 29, 0, 0, time.FixedZone("Asia/Tokyo", 9*60*60)),
+			at:     time.Date(2026, 7, 30, 7, 30, 0, 0, time.FixedZone("Asia/Tokyo", 9*60*60)),
+		},
+		{
+			name:   "United States",
+			before: time.Date(2026, 7, 29, 15, 29, 0, 0, time.FixedZone("America/Los_Angeles", -7*60*60)),
+			at:     time.Date(2026, 7, 29, 15, 30, 0, 0, time.FixedZone("America/Los_Angeles", -7*60*60)),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if sunnyScheduledTaskDue(test.before, "06:30", 24, nil) {
+				t.Fatalf("task ran before 06:30 Shanghai time: %s", test.before)
+			}
+			if !sunnyScheduledTaskDue(test.at, "06:30", 24, nil) {
+				t.Fatalf("task did not run at 06:30 Shanghai time: %s", test.at)
+			}
+			if got := test.at.In(scheduleLocation()); got.Hour() != 6 || got.Minute() != 30 {
+				t.Fatalf("server time %s was not converted to 06:30 Shanghai time: %s", test.at, got)
+			}
+		})
+	}
+}
+
 func TestSunnyRefreshTaskRejectsEmptySelection(t *testing.T) {
 	s := newSunnySessionTestServer(t)
 	req := httptest.NewRequest(http.MethodPost, "/api/sunny/tasks/refresh-session", strings.NewReader(`{"session_ids":[]}`))

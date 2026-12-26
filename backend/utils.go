@@ -300,10 +300,20 @@ func formatTime(t time.Time) string {
 	return t.In(applicationLocation()).Format(time.RFC3339)
 }
 
-var sunnyApplicationLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
+var (
+	sunnyApplicationLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
+	// Scheduled maintenance times are always configured in China Standard Time.
+	// Keep this separate from applicationLocation because the application may use
+	// another display or storage timezone on the deployment server.
+	sunnyScheduleLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
+)
 
 func applicationLocation() *time.Location {
 	return sunnyApplicationLocation
+}
+
+func scheduleLocation() *time.Location {
+	return sunnyScheduleLocation
 }
 
 func configureApplicationTimezone() {
