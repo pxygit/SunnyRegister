@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } 
 import type { Dispatch, SetStateAction } from 'react'
 import { apiFetch } from './utils'
 import { PageActivityContext } from './page-cache-hooks'
+import { shouldResetSelectionOnFilterChange } from './selection'
 
 export function useDebouncedValue<T>(value: T, delay = 200): T {
   const [debounced, setDebounced] = useState(value)
@@ -59,6 +60,7 @@ type SelectionOptions = {
   path: () => string
   onError: (message: string) => void
   onItems?: (items: { id: number; email: string }[]) => void
+  preserveSelectionOnFilterChange?: boolean
 }
 
 // Page changes keep a multi-page selection. On return from another screen,
@@ -69,6 +71,7 @@ export function useSelectionRequest(filters: unknown[], options: SelectionOption
   const previous = useRef(key)
   const read = useLatestList(key)
   const { selected, setSelected, path, onError, onItems } = options
+  const preserveSelectionOnFilterChange = options.preserveSelectionOnFilterChange === true
   const reset = useEffectEvent(() => {
     setSelected([])
     onItems?.([])
@@ -91,10 +94,13 @@ export function useSelectionRequest(filters: unknown[], options: SelectionOption
     }
   })
   useEffect(() => {
-    if (previous.current !== key) reset()
-    else if (active) void revalidate()
+    if (shouldResetSelectionOnFilterChange(previous.current !== key, preserveSelectionOnFilterChange)) {
+      reset()
+    } else if (active && !preserveSelectionOnFilterChange) {
+      void revalidate()
+    }
     previous.current = key
-  }, [active, key])
+  }, [active, key, preserveSelectionOnFilterChange])
   return () => read(path())
 }
 

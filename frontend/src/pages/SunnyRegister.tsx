@@ -10,6 +10,7 @@ import { mailboxBatchPatch, mailboxEditPatch, mailboxEditValues, mailboxFiltersA
 import { paymentMethodLabel, paymentProbeRows } from "@/lib/payment-probe";
 import { useLogSize } from "@/lib/use-log-size";
 import { useDebouncedValue, useLatestList, useListView, useMailboxGroups, useSelectionRequest } from "@/lib/use-list-query";
+import { mergeSelectionIds } from "@/lib/selection";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -3992,7 +3993,7 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
     if (completed) void load();
   },[persistentTasks]);
   const getSelection = useSelectionRequest([query, status, loginSecretFilter, rebindEmailFilter, plan, trialEligibility, trialCountryFilters, paymentMethods, paymentProbeFilter, group], {
-    selected, setSelected, onError: error => notify("fail", error),
+    selected, setSelected, preserveSelectionOnFilterChange: true, onError: error => notify("fail", error),
     path: () => `/sunny/sessions?${allSelectionParams(sessionParams())}`,
   });
   const selectAllFiltered=async()=>{
@@ -4001,7 +4002,7 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
       const result = await getSelection();
       if (!result) return;
       const ids=selectionIDs(result);
-      setSelected(ids);
+      setSelected(current => mergeSelectionIds(current, ids));
       notify("ok",template(t.selectAllDone,{count:ids.length}));
     } catch(e:any) { notify("fail",e.message||String(e)); }
     finally { setSelectingAll(false); }
