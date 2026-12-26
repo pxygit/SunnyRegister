@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import re
+import sys
 import time
 import uuid
-import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from curl_cffi import requests as curl_requests
 
@@ -40,33 +43,60 @@ def _safe_json(response: Any) -> tuple[dict[str, Any], str]:
     return {}, f"HTTP {response.status_code} returned {content_type or 'non-JSON'} content"
 
 
+def _probe_egress_country(session: Any) -> tuple[str, bool, str]:
+    """Measure the current exit, preferring the Checkout origin. Never pass auth headers."""
+    attempts = (
+        ("https://chatgpt.com/cdn-cgi/trace", "checkout_trace"),
+        ("https://www.cloudflare.com/cdn-cgi/trace", "trace"),
+        ("https://ipinfo.io/country", "ipinfo"),
+    )
+    last_error = ""
+    for endpoint, source in attempts:
+        try:
+            response = session.get(endpoint, timeout=6, allow_redirects=False)
+            if int(getattr(response, "status_code", 0)) != 200:
+                last_error = f"{source}: HTTP {getattr(response, 'status_code', 0)}"
+                continue
+            body = str(getattr(response, "text", "") or "").strip()
+            if source != "ipinfo":
+                match = re.search(r"(?m)^loc=([A-Za-z]{2})\s*$", body)
+                country = match.group(1).upper() if match else ""
+            else:
+                country = body.splitlines()[0].strip().upper() if body else ""
+            if re.fullmatch(r"[A-Z]{2}", country) and country != "XX":
+                return country, True, source
+            last_error = f"{source}: country missing"
+        except Exception as exc:
+            last_error = f"{source}: {type(exc).__name__}"
+    return "", False, last_error
+
+
+def _checkout_kind(session_id: str) -> str:
+    value = str(session_id or "").strip().lower()
+    if value.startswith("oaics_"):
+        return "oaics"
+    if value.startswith("cs_live_"):
+        return "cs_live"
+    if value.startswith("cs_test_"):
+        return "cs_test"
+    return "unknown"
+
+
+def _load_checkout_engine() -> None:
+    engine_dir = str(Path(__file__).resolve().parents[1] / "tools" / "pay153_checkout")
+    if engine_dir not in sys.path:
+        sys.path.insert(0, engine_dir)
+
+
+def _payment_snapshot(payload: dict[str, Any]) -> tuple[list[str], bool]:
+    _load_checkout_engine()
+    from provider_checkout import published_payment_method_snapshot
+
+    return published_payment_method_snapshot(payload, for_probe=True)
+
+
 def _payment_methods(payload: dict[str, Any]) -> list[str]:
-    methods: list[str] = []
-    # Checkout revisions may expose standard methods and country-specific
-    # custom methods in separate fields. Keep both, including fields added by
-    # future API revisions, so the backend can persist and filter unknown ones.
-    for key in ("payment_method_types", "custom_payment_methods", "payment_methods", "available_payment_methods", "payment_method_specs"):
-        raw = payload.get(key) or []
-        if not isinstance(raw, list):
-            continue
-        for item in raw:
-            method = str(
-                (item.get("type") or item.get("id") or item.get("name") or "")
-                if isinstance(item, dict) else item
-            ).strip().lower()
-            if method and method not in methods:
-                methods.append(method)
-    return methods
-
-
-def _merge_payment_methods(*groups: list[str]) -> list[str]:
-    methods: list[str] = []
-    for group in groups:
-        for method in group:
-            normalized = str(method or "").strip().lower()
-            if normalized and normalized not in methods:
-                methods.append(normalized)
-    return methods
+    return _payment_snapshot(payload)[0]
 
 
 def _request_with_retry(request: Any) -> Any:
@@ -111,84 +141,196 @@ def _payment_probe_options(country: str, currency: str, use_trial_promotion: boo
     }
 
 
+def _probe_failure(exc: Exception, stage: str) -> dict[str, Any]:
+    # The adapter can include response bodies or proxy credentials in errors.
+    # Only the operation, HTTP code and exception class may leave the worker.
+    message = str(exc)
+    match = re.search(r"\bHTTP\s+(\d{3})\b|^init 失败 \[(\d{3})\]", message, re.I)
+    status = int(getattr(exc, "http_status", 0) or ((match[1] or match[2]) if match else 0))
+    if stage == "checkout" and status == 400 and "billing country must match" in message.lower():
+        return {
+            "http": status, "error_stage": stage, "error": "Checkout rejected the billing country",
+            "classification": "egress_denied", "decision": "billing_country_mismatch",
+            "conclusive": False, "retryable": True,
+        }
+    invalid = status == 401 and stage == "checkout" and (
+        message.lower().startswith("openai checkout http 401") or getattr(exc, "phase", "") == "checkout"
+    )
+    if status == 401 and stage == "checkout" and not invalid:
+        stage = "checkout_setup"
+    retryable = status in {0, 408, 425, 429} or status >= 500
+    return {
+        "http": status, "error_stage": stage,
+        "error": f"{stage}: HTTP {status}" if status else f"{stage}: {type(exc).__name__}",
+        "classification": "auth_invalid" if invalid else "probe_failed",
+        "decision": "access_token_invalid" if invalid else f"{stage}_failed",
+        "conclusive": False, "retryable": retryable and not invalid,
+    }
+
+
+def _probe_amount(snapshot: dict[str, Any]) -> int | None:
+    from ph_short_extractor import checkout_amount_minor, money_minor_units
+
+    due = checkout_amount_minor(snapshot)
+    return due if due is not None else money_minor_units(snapshot.get("amount_minor"))
+
+
+def _probe_session_issue(snapshot: dict[str, Any], session_id: str) -> str:
+    # Elements can have its own unrelated session_id. Only compare Checkout
+    # identifiers, never Elements session IDs or arbitrary provider object IDs.
+    for key in ("checkout_session_id", "checkoutSessionId", "session_id", "id"):
+        value = str(snapshot.get(key) or "").strip()
+        if _checkout_kind(value) != "unknown" and value != session_id:
+            return "checkout_session_mismatch"
+    if any(snapshot.get(key) is False for key in ("livemode", "live_mode", "liveMode")):
+        return "non_live_checkout"
+    for key in ("checkout_status", "checkoutStatus", "status"):
+        if str(snapshot.get(key) or "").strip().lower() in {"expired", "canceled", "cancelled", "complete", "completed"}:
+            return "checkout_inactive"
+    return ""
+
+
 def _task_style_payment_probe(
     access_token: str,
     country: str,
     currency: str,
     checkout_proxy_url: str,
     use_trial_promotion: bool = False,
+    *,
+    device_id: str = "",
+    http_session: Any = None,
 ) -> dict[str, Any]:
-    """Run the same Checkout creation path used by PayPal extraction tasks."""
-    engine_dir = Path(__file__).resolve().parents[1] / "tools" / "pay153_checkout"
-    if str(engine_dir) not in sys.path:
-        sys.path.insert(0, str(engine_dir))
-    from app import (
-        checkout_payload,
-        create_checkout,
-        fetch_custom_checkout_session_with_retry,
-    )
+    """Read the current checkout's published methods without confirming a payment."""
+    _load_checkout_engine()
+    from app import checkout_payload, create_checkout, fetch_custom_checkout_session
+    from ph_short_extractor import checkout_currency
 
     options = _payment_probe_options(country, currency, use_trial_promotion)
     payload = checkout_payload(options, {})
-    device_id = str(uuid.uuid4())
-    did = str(uuid.uuid4())
+    billing = payload.get("billing_details") or {}
+    device_id = device_id.strip() or str(uuid.uuid4())
     created = create_checkout(
-        access_token,
-        payload,
-        checkout_proxy_url,
-        device_id,
-        did,
-        lambda _message: None,
-        use_sen=True,
-        use_so=True,
-        allow_sentinel_fallback=True,
+        access_token, payload, checkout_proxy_url, device_id, device_id, lambda _message: None,
+        use_sen=True, use_so=True, allow_sentinel_fallback=True, http_session=http_session,
     )
-    data = created.get("data") or {}
-    session_id = str(data.get("checkout_session_id") or "")
+    http = created["http"]
+    stage = "checkout"
     try:
-        methods = _payment_methods(data)
-        if session_id.startswith("oaics_"):
-            processor = str(data.get("processor_entity") or "openai_ie").strip() or "openai_ie"
-            custom_data = fetch_custom_checkout_session_with_retry(
-                created.get("http"),
-                access_token,
-                session_id,
-                processor,
-                device_id,
-                attempts=3,
-                delay_seconds=0.5,
-            )
-            methods = _merge_payment_methods(methods, _payment_methods(custom_data))
-        elif session_id.startswith(("cs_live_", "cs_test_")):
+        data = created.get("data") or {}
+        session_id = str(data.get("checkout_session_id") or "").strip()
+        kind = _checkout_kind(session_id)
+        processor = str(data.get("processor_entity") or "").strip()
+        snapshots = [("checkout_response", data)]
+        if kind == "oaics":
+            stage = "custom_checkout"
+            processor = processor or "openai_ie"
+            # OAICS sometimes publishes the inventory asynchronously. Record
+            # each read so an explicit [] survives a subsequent missing field.
+            for attempt in range(3):
+                if attempt:
+                    time.sleep(0.5 * attempt)
+                detail = fetch_custom_checkout_session(http, access_token, session_id, processor, device_id)
+                snapshots.append((stage, detail))
+                if _payment_methods(detail):
+                    break
+        elif kind == "cs_live":
             import stripe_checkout as stripe
 
+            stage = "stripe_init"
             profile = stripe._profile(country)
-            publishable_key = str(data.get("publishable_key") or "") or stripe.verify_pk(
-                created.get("http"), session_id, lambda _message: None,
-            )
+            publishable_key = data.get("publishable_key") or stripe.verify_pk(http, session_id, lambda _message: None)
             init_data, version, context = stripe.init_checkout(
-                created.get("http"), session_id, publishable_key, profile, lambda _message: None,
+                http, session_id, publishable_key, profile, lambda _message: None,
             )
+            snapshots.append((stage, init_data))
+            stage = "stripe_elements"
+            # The payment transport defaults to card and USD. Do not let a
+            # synthetic request value become evidence in an Elements response.
+            published_types = _payment_methods({
+                key: init_data[key] for key in (
+                    "payment_method_types", "paymentMethodTypes", "payment_method_specs", "paymentMethodSpecs",
+                    "ordered_payment_method_types", "orderedPaymentMethodTypes",
+                ) if key in init_data
+            })
+            amount = _probe_amount(init_data)
+            context["checkout_amount"] = amount if amount is not None else _probe_amount(data)
+            context["currency"] = (checkout_currency(init_data) or billing.get("currency") or currency).lower()
             elements_data = stripe.fetch_elements_session(
-                created.get("http"), publishable_key, session_id, context, version, profile, lambda _message: None,
+                http, publishable_key, session_id, context, version, profile, lambda _message: None,
+                published_types=published_types,
             )
-            methods = _merge_payment_methods(
-                methods,
-                _payment_methods(init_data),
-                _payment_methods(elements_data),
-                [str(item) for item in context.get("payment_method_types") or []],
-                [str(item) for item in context.get("elements_payment_method_types") or []],
-            )
+            snapshots.append((stage, elements_data))
+
+        methods: list[str] = []
+        sources: list[str] = []
+        seen: dict[str, list[str]] = {}
+        amount = None
+        actual_currency = ""
+        billing_country = ""
+        session_issue = ""
+        expected_currency = str(billing.get("currency") or currency).upper()
+        for source, snapshot in snapshots:
+            if not isinstance(snapshot, dict):
+                continue
+            session_issue = session_issue or _probe_session_issue(snapshot, session_id)
+            current, explicit = _payment_snapshot(snapshot)
+            if explicit and (kind != "cs_live" or source != "checkout_response"):
+                # A later explicit list (even []) supersedes a stale one.
+                # Missing fields allow the last published inventory to stand.
+                methods = current
+                if source not in sources:
+                    sources.append(source)
+                for method in methods:
+                    if source not in seen.setdefault(method, []):
+                        seen[method].append(source)
+            due = _probe_amount(snapshot)
+            if due is not None:
+                amount = due
+            details = snapshot.get("billing_details") or snapshot.get("billingDetails")
+            details = details if isinstance(details, dict) else {}
+            # A conflicting Checkout region cannot be repaired by a later
+            # Elements response echoing the requested values.
+            for value in (details.get("country"), snapshot.get("billing_country"), snapshot.get("billingCountry")):
+                if value and (not billing_country or billing_country == country):
+                    billing_country = str(value).strip().upper()
+            for value in (checkout_currency(details), checkout_currency(snapshot)):
+                if value and (not actual_currency or actual_currency == expected_currency):
+                    actual_currency = value
+
+        decision = "payment_method_inventory_available"
+        if kind not in {"oaics", "cs_live"}:
+            decision = "non_live_checkout"
+        elif session_issue:
+            decision = session_issue
+        elif billing_country and billing_country != country:
+            decision = "billing_country_mismatch"
+        elif actual_currency and actual_currency != expected_currency:
+            decision = "billing_currency_mismatch"
+        elif not methods:
+            decision = "payment_method_inventory_empty" if sources else "payment_method_inventory_missing"
+        confirmed = decision == "payment_method_inventory_available"
+        results = {}
+        for method, evidence in seen.items():
+            available = confirmed and method in methods
+            results[method] = {
+                "available": True if available else None,
+                "conclusive": available, "classification": "eligible" if available else "unknown",
+                "evidence_sources": evidence,
+            }
         return {
-            "payment_methods": methods,
-            "http": 200,
-            "error": "",
+            "payment_methods": methods if confirmed else [], "method_results": results,
+            "classification": "eligible" if confirmed else "unknown", "conclusive": confirmed,
+            "decision": decision, "http": 200, "error": "", "retryable": False,
+            "checkout_kind": kind, "processor_entity": processor, "amount_minor": amount,
+            "currency": actual_currency or expected_currency, "billing_currency": expected_currency,
+            "billing_country": billing_country or country,
+            "evidence_sources": sources,
         }
+    except Exception as exc:
+        return {"payment_methods": [], **_probe_failure(exc, stage)}
     finally:
-        http = created.get("http")
-        close = getattr(http, "close", None)
-        if callable(close):
-            close()
+        if http_session is None:
+            http.close()
 
 
 def _trial_personal_id(payload: dict[str, Any]) -> str:
@@ -271,44 +413,65 @@ def probe_trial(access_token: str, proxy_url: str = "", offer: str = "plus-1-mon
         session.close()
 
 
+def _verify_payment_route(session: Any, checkout: dict[str, Any], country: str, stage: str) -> bool:
+    measured, verified, source = _probe_egress_country(session)
+    checkout.update(egress_country=measured, egress_verified=verified, egress_evidence_source=source)
+    if verified and measured == country:
+        return True
+    # A rotating proxy can change countries between preflight and Checkout.
+    # Keep the underlying evidence for diagnosis, never as current methods.
+    checkout.update(payment_methods=[], classification="unknown", conclusive=False, decision="egress_unverified",
+                    error_stage=stage, retryable=True)
+    for row in checkout["method_results"].values():
+        row.update(available=None, conclusive=False, classification="unknown")
+    if verified and measured:
+        checkout.update(classification="egress_denied", decision="proxy_country_mismatch",
+                        error=f"proxy egress {measured} does not match {country}")
+    return False
+
+
 def probe_payment_methods(
     access_token: str,
     proxy_url: str = "",
     country: str = "US",
     currency: str = "USD",
     use_trial_promotion: bool = False,
+    *,
+    device_id: str = "",
 ) -> dict[str, Any]:
     token = str(access_token or "").strip()
-    if not token:
-        return {
-            "checkout": {"payment_methods": [], "http": 0, "error": "missing access token"},
-            "traffic": {"requests": 0, "total_bytes": 0},
-        }
-    billing_country = str(country or "US").strip().upper() or "US"
-    billing_currency = str(currency or "USD").strip().upper() or "USD"
-    selected_proxy = str(proxy_url or "").strip()
-    meter = ProxyTrafficMeter(
-        proxy_url=selected_proxy,
-        tracked_proxy=bool(selected_proxy),
-        operation="payment_method_probe",
-    )
-    result: dict[str, Any] = {
-        "checkout": {"payment_methods": [], "http": 0, "error": ""},
-        "traffic": {"requests": 0, "total_bytes": 0},
+    country = str(country or "").strip().upper()
+    currency = str(currency or "").strip().upper()
+    proxy = str(proxy_url or "").strip()
+    checkout: dict[str, Any] = {
+        "payment_methods": [], "method_results": {}, "evidence_sources": [], "http": 0, "error": "",
+        "classification": "unknown", "conclusive": False, "retryable": False, "decision": "egress_unverified",
+        "egress_country": "", "egress_verified": False, "billing_country": country, "currency": currency,
     }
+    meter = ProxyTrafficMeter(proxy_url=proxy, tracked_proxy=bool(proxy), operation="payment_method_probe")
+    stage = "configuration"
     try:
-        with use_traffic_meter(meter):
-            result["checkout"] = _task_style_payment_probe(
-                token,
-                billing_country,
-                billing_currency,
-                selected_proxy,
-                use_trial_promotion,
-            )
+        route = urlsplit(proxy)
+        if not token:
+            checkout.update(classification="auth_invalid", decision="missing_access_token",
+                            error="missing access token", error_stage=stage)
+        elif not route.hostname or route.scheme not in {"http", "https", "socks5", "socks5h"}:
+            checkout.update(classification="probe_failed", decision="invalid_proxy",
+                            error="invalid payment proxy", error_stage=stage)
+        elif not re.fullmatch(r"[A-Z]{2}", country) or not re.fullmatch(r"[A-Z]{3}", currency):
+            checkout.update(decision="invalid_billing_region", error_stage=stage)
+        else:
+            stage = "egress_preflight"
+            with use_traffic_meter(meter), closing(_session(proxy)) as http:
+                if _verify_payment_route(http, checkout, country, stage):
+                    stage = "checkout"
+                    checkout.update(_task_style_payment_probe(
+                        token, country, currency, proxy, use_trial_promotion,
+                        device_id=device_id, http_session=http,
+                    ))
+                    if checkout["conclusive"]:
+                        stage = "egress_postflight"
+                        _verify_payment_route(http, checkout, country, stage)
     except Exception as exc:
-        message = f"{type(exc).__name__}: {str(exc)[:240]}"
-        status = 401 if "HTTP 401" in message else 403 if "HTTP 403" in message else 0
-        result["checkout"]["http"] = status
-        result["checkout"]["error"] = message
-    result["traffic"] = meter.snapshot()
-    return result
+        checkout.update(payment_methods=[], method_results={}, **_probe_failure(exc, stage))
+    return {"checkout": checkout, "traffic": meter.snapshot()}

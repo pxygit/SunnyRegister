@@ -294,10 +294,63 @@ def _method_label_is_available(value: Any) -> bool:
     return not _marker_denotes_unavailable(normalized)
 
 
+def _probe_method_name(entry: dict[str, Any]) -> str:
+    """Choose one provider identifier, never an opaque saved instrument or display alias."""
+    fields = {_canonical_method_key(key): value for key, value in entry.items()}
+    for key in ("payment_method_type", "custom_payment_method_type", "method_type", "type",
+                "method", "provider", "name", "display_name", "label", "id"):
+        token = fields.get(key)
+        if key == "provider" and isinstance(token, dict):
+            token = token.get("type") or token.get("name") or token.get("id")
+        if isinstance(token, str) and token.strip().lower() not in {"", "custom", "wallet", "payment_method"}:
+            return token.strip()
+    return ""
+
+
+_PROBE_INSTRUMENT_PREFIXES = ("pm_", "src_", "cus_", "cs_", "seti_", "pi_")
+_PROBE_STATUS_KEYS = {"status", "state", "availability", "eligibility"}
+_PROBE_NEGATIVE_KEYS = _METHOD_NEGATIVE_AVAILABILITY_KEYS | {"unavailable", "excluded", "is_excluded"}
+_PROBE_FLAGS = _METHOD_POSITIVE_AVAILABILITY_KEYS | _PROBE_NEGATIVE_KEYS | _PROBE_STATUS_KEYS
+
+
+def _probe_method_key(value: str) -> str:
+    # Match explicit denials against the same provider's alternate spellings.
+    # The actual identifier returned to the caller is left untouched.
+    key = re.sub(r"[^\w]", "_", value.strip().casefold()).strip("_")
+    key = key.removeprefix("cpmt_").removeprefix("payment_method_")
+    return {
+        "credit_card": "card", "direct_card": "card", "card_payment": "card", "cards": "card",
+        "go_pay_wallet": "gopay", "gopay_wallet": "gopay", "go_pay": "gopay", "paypal_express": "paypal",
+        "gcash_wallet": "gcash", "kakao": "kakao_pay", "kakaopay": "kakao_pay", "nice_pay": "nicepay",
+        "ideal_bank": "ideal", "momo_wallet": "momo", "twint_wallet": "twint", "pix_qr": "pix",
+        "upi_collect": "upi", "pay_now": "paynow", "grab_pay": "grabpay", "prompt_pay": "promptpay",
+        "pay_pay": "paypay", "przelewy24": "p24", "mbway": "mb_way",
+    }.get(key, key)
+
+
+def _probe_method_allowed(entry: dict[str, Any]) -> bool:
+    # A saved instrument can have a perfectly valid type even though it is
+    # not the current Checkout's offer. Pending flags are not positive proof.
+    if str(entry.get("id") or "").strip().lower().startswith(_PROBE_INSTRUMENT_PREFIXES):
+        return False
+    for raw_key, value in entry.items():
+        key = _canonical_method_key(raw_key)
+        if key in _METHOD_POSITIVE_AVAILABILITY_KEYS or key in _PROBE_STATUS_KEYS:
+            if isinstance(value, dict):
+                if not _probe_method_allowed(value) or _method_mapping_availability(value) is not True:
+                    return False
+            elif _availability_scalar(value) is not True:
+                return False
+        elif key in _PROBE_NEGATIVE_KEYS and _availability_scalar(value) is not False:
+            return False
+    return _method_entry_is_available(entry)
+
+
 def _published_payment_method_snapshot(
     payload: Any,
     *,
     include_custom_methods: bool = True,
+    for_probe: bool = False,
 ) -> tuple[list[str], bool]:
     """Return normalized methods plus whether the response explicitly listed them.
 
@@ -306,7 +359,9 @@ def _published_payment_method_snapshot(
     Native OAICS callers can disable them so a generic custom ``wallet`` entry
     is not mistaken for a native payment method.
     """
+    container_keys = _METHOD_CONTAINER_KEYS | {"ordered_payment_method_types"} if for_probe else _METHOD_CONTAINER_KEYS
     found: list[str] = []
+    excluded: set[str] = set()
     explicit = False
 
     def includes_container(key: str) -> bool:
@@ -326,6 +381,15 @@ def _published_payment_method_snapshot(
 
     def add(value: Any) -> None:
         if not _method_label_is_available(value):
+            return
+        if for_probe:
+            # The probe keeps new provider tokens verbatim for the backend to
+            # canonicalize. Never expose a saved instrument ID as a method.
+            token = str(value).strip()
+            if (re.fullmatch(r"[\w][\w. +:-]{0,127}", token) and not token.isnumeric()
+                    and not token.lower().startswith(_PROBE_INSTRUMENT_PREFIXES)
+                    and token.lower() not in {"custom", "wallet", "payment_method"} and token not in found):
+                found.append(token)
             return
         normalized = _canonical_method_key(value)
         if (
@@ -352,14 +416,25 @@ def _published_payment_method_snapshot(
             for item in value:
                 collect(item, depth + 1)
         elif isinstance(value, dict):
-            if not _method_entry_is_available(value):
+            if for_probe:
+                if str(value.get("id") or "").lower().startswith(_PROBE_INSTRUMENT_PREFIXES):
+                    return
+                name = _probe_method_name(value)
+                if not _probe_method_allowed(value):
+                    if name:
+                        excluded.add(_probe_method_key(name))
+                    return
+                if name:
+                    add(name)
+                    return
+            elif not _method_entry_is_available(value):
                 return
             has_type = False
             for raw_key, candidate in value.items():
                 key = _canonical_method_key(raw_key)
                 if key not in _METHOD_TYPE_KEYS:
                     continue
-                if isinstance(candidate, (str, int, float)):
+                if not for_probe and isinstance(candidate, (str, int, float)):
                     has_type = True
                     add(candidate)
             if not has_type:
@@ -367,14 +442,20 @@ def _published_payment_method_snapshot(
                 # {"gopay": {"available": false}, "card": {"available": true}}.
                 for raw_key, nested in value.items():
                     key = _canonical_method_key(raw_key)
-                    if key in _METHOD_TYPE_KEYS or key in _METHOD_CONTAINER_KEYS:
+                    if key in _METHOD_TYPE_KEYS or key in container_keys:
+                        continue
+                    if for_probe and (key == "id" or key in _PROBE_FLAGS):
                         continue
                     decision = _method_mapping_availability(nested)
+                    if for_probe and isinstance(nested, dict) and not _probe_method_allowed(nested):
+                        decision = False
                     if decision is True:
                         add(raw_key)
+                    elif for_probe and decision is False:
+                        excluded.add(_probe_method_key(str(raw_key)))
             for raw_key, nested in value.items():
                 key = _canonical_method_key(raw_key)
-                if key in _METHOD_CONTAINER_KEYS and includes_container(key):
+                if key in container_keys and includes_container(key):
                     collect(nested, depth + 1)
 
     def collect_level(nodes: list[Any], depth: int) -> bool:
@@ -385,7 +466,7 @@ def _published_payment_method_snapshot(
                 continue
             for raw_key, nested in node.items():
                 key = _canonical_method_key(raw_key)
-                if key not in _METHOD_CONTAINER_KEYS or not includes_container(key):
+                if key not in container_keys or not includes_container(key):
                     continue
                 # Empty containers explicitly withdraw previously published
                 # methods. Null/scalar values are malformed/missing and may
@@ -412,6 +493,8 @@ def _published_payment_method_snapshot(
     depth = 0
     while frontier and depth <= 6:
         if collect_level(frontier, depth):
+            if for_probe:
+                return [method for method in found if _probe_method_key(method) not in excluded], True
             explicit = True
             return found, explicit
 
@@ -420,9 +503,13 @@ def _published_payment_method_snapshot(
             if isinstance(node, dict):
                 for raw_key, nested in node.items():
                     key = _canonical_method_key(raw_key)
-                    if key in _SAVED_METHOD_PARENT_KEYS or key in _METHOD_CONTAINER_KEYS:
+                    if key in _SAVED_METHOD_PARENT_KEYS or key in container_keys:
                         continue
                     if not isinstance(nested, (dict, list, tuple)):
+                        continue
+                    if for_probe and (key.startswith(("saved_", "disabled_", "excluded_", "unavailable_", "request_"))
+                                      or key in {"metadata", "payment_method_options", "past", "archived", "historical",
+                                                 "request", "params", "input", "echo", "example", "defaults", "debug"}):
                         continue
                     if is_stale_snapshot_parent(key):
                         stale_roots.extend(child_nodes(nested))
@@ -432,6 +519,10 @@ def _published_payment_method_snapshot(
                 next_frontier.extend(child_nodes(node))
         frontier = next_frontier
         depth += 1
+
+    if for_probe:
+        # A historical list is not evidence for the current billing country.
+        return [], False
 
     # Controlled legacy fallback: use only the nearest explicit stale
     # snapshot, and never merge several generations together.
@@ -446,7 +537,7 @@ def _published_payment_method_snapshot(
             if isinstance(node, dict):
                 for raw_key, nested in node.items():
                     key = _canonical_method_key(raw_key)
-                    if key in _SAVED_METHOD_PARENT_KEYS or key in _METHOD_CONTAINER_KEYS:
+                    if key in _SAVED_METHOD_PARENT_KEYS or key in container_keys:
                         continue
                     if isinstance(nested, (dict, list, tuple)):
                         next_frontier.extend(child_nodes(nested))
@@ -474,11 +565,13 @@ def published_payment_method_snapshot(
     payload: Any,
     *,
     include_custom_methods: bool = True,
+    for_probe: bool = False,
 ) -> tuple[list[str], bool]:
-    """Public OAICS/CS Live contract for the latest explicit method snapshot."""
+    """Probe mode keeps unknown identifiers and excludes legacy/history fallbacks."""
     return _published_payment_method_snapshot(
         payload,
         include_custom_methods=include_custom_methods,
+        for_probe=for_probe,
     )
 
 

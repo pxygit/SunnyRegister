@@ -3434,21 +3434,13 @@ func (s *Server) sunnyTrialCountryOptions() []string {
 // new country-specific methods should become filterable as soon as they are
 // returned by the upstream checkout API.
 func (s *Server) sunnyPaymentMethodOptions() []string {
-	var rows []struct {
-		PaymentMethodsJSON      string `gorm:"column:payment_methods_json"`
-		PaymentProbeMethodsJSON string `gorm:"column:payment_probe_methods_json"`
-	}
-	if err := s.db.Model(&SunnyAccount{}).Distinct("payment_methods_json", "payment_probe_methods_json").Find(&rows).Error; err != nil {
+	var rows []struct{ Methods string }
+	if err := s.db.Model(&SunnyAccount{}).Select("DISTINCT " + sunnyPaymentMethodsColumn + " AS methods").Scan(&rows).Error; err != nil {
 		return nil
 	}
 	methods := make([]string, 0)
 	for _, row := range rows {
-		for _, raw := range []string{row.PaymentMethodsJSON, row.PaymentProbeMethodsJSON} {
-			var values []string
-			if json.Unmarshal([]byte(raw), &values) == nil {
-				methods = append(methods, values...)
-			}
-		}
+		methods = append(methods, sunnySessionPaymentMethods(row.Methods)...)
 	}
 	return normalizeSunnyPaymentMethods(methods)
 }

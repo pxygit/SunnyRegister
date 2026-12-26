@@ -492,17 +492,19 @@ def init_checkout(http, session_id: str, pk: str, profile: dict, log) -> tuple[d
     raise RuntimeError("init 失败：所有 Stripe 版本均不可用")
 
 
-def fetch_elements_session(http, pk: str, session_id: str, ctx: dict, version: str, profile: dict, log) -> dict:
+def fetch_elements_session(
+    http, pk: str, session_id: str, ctx: dict, version: str, profile: dict, log,
+    *, published_types: list[str] | None = None,
+) -> dict:
     locale_short = ctx.get("locale") or _locale_short(profile)
     currency = (ctx.get("currency") or "usd").lower()
     amount = ctx.get("checkout_amount")
-    amount = 0 if amount is None else int(amount)
-    pmt = ctx.get("payment_method_types") or ["card"]
+    # A discovery request must not seed or echo the payment flow's fallback card.
+    pmt = published_types if published_types is not None else (ctx.get("payment_method_types") or ["card"])
     params = {
         "client_betas[0]": "custom_checkout_server_updates_1",
         "client_betas[1]": "custom_checkout_manual_approval_1",
         "deferred_intent[mode]": "subscription",
-        "deferred_intent[amount]": str(amount),
         "deferred_intent[currency]": currency,
         "deferred_intent[setup_future_usage]": "off_session",
         "currency": currency,
@@ -515,6 +517,10 @@ def fetch_elements_session(http, pk: str, session_id: str, ctx: dict, version: s
         "type": "deferred_intent",
         "checkout_session_id": session_id,
     }
+    # A missing total is not a zero-price offer. Preserve the original
+    # payment flow's default, but never make one up during discovery.
+    if amount is not None or published_types is None:
+        params["deferred_intent[amount]"] = str(0 if amount is None else int(amount))
     customer_session_secret = CHECKOUT_CUSTOMER_SESSION_SECRETS.get(session_id, "")
     if customer_session_secret:
         params["customer_session_client_secret"] = customer_session_secret
@@ -535,7 +541,7 @@ def fetch_elements_session(http, pk: str, session_id: str, ctx: dict, version: s
         ctx["elements_session_id"] = real
     if data.get("config_id"):
         ctx["elements_session_config_id"] = data["config_id"]
-    types = [s["type"] for s in data.get("payment_method_specs", []) if isinstance(s, dict) and s.get("type")]
+    types = [s["type"] for s in (data.get("payment_method_specs") or []) if isinstance(s, dict) and s.get("type")]
     ctx["elements_payment_method_types"] = types
     if types:
         ctx["payment_method_types"] = types

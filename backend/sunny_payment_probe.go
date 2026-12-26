@@ -5,14 +5,19 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const sunnyPaymentProbeTaskType = "sunny_account_payment_probe"
@@ -24,19 +29,16 @@ type sunnyPaymentProbeCandidate struct {
 	AccountID   uint
 	Email       string
 	AccessToken string
+	DeviceID    string
 	SkipReason  string
 	Error       string
 }
 
 type sunnyPaymentCountryProbe struct {
-	Country      string
-	Methods      []string
-	ProxyID      uint
-	Attempts     int
-	HTTP         int
-	InvalidToken bool
-	Error        string
-	TrafficBytes int64
+	sunnyPaymentProbeResponse
+	Country  string
+	ProxyID  uint
+	Attempts int
 }
 
 type sunnyPaymentAccountProbe struct {
@@ -44,28 +46,86 @@ type sunnyPaymentAccountProbe struct {
 	Methods      []string
 	Countries    map[string]any
 	Errors       []string
-	Succeeded    int
 	InvalidToken bool
 	TrafficBytes int64
+}
+
+type sunnyPaymentMethodResult struct {
+	Available       *bool    `json:"available"`
+	Classification  string   `json:"classification"`
+	Conclusive      bool     `json:"conclusive"`
+	EvidenceSources []string `json:"evidence_sources"`
+	RawMethods      []string `json:"raw_methods,omitempty"`
 }
 
 type sunnyPaymentProbeResponse struct {
-	Methods      []string
-	HTTP         int
-	InvalidToken bool
-	Error        string
-	TrafficBytes int64
+	Methods         []string                            `json:"payment_methods"`
+	MethodResults   map[string]sunnyPaymentMethodResult `json:"method_results"`
+	Classification  string                              `json:"classification"`
+	Decision        string                              `json:"decision"`
+	Conclusive      bool                                `json:"conclusive"`
+	CheckoutKind    string                              `json:"checkout_kind"`
+	ProcessorEntity string                              `json:"processor_entity"`
+	AmountMinor     *int64                              `json:"amount_minor"`
+	Currency        string                              `json:"currency"`
+	BillingCountry  string                              `json:"billing_country"`
+	BillingCurrency string                              `json:"billing_currency"`
+	EvidenceSources []string                            `json:"evidence_sources"`
+	EgressCountry   string                              `json:"egress_country"`
+	EgressVerified  bool                                `json:"egress_verified"`
+	EgressSource    string                              `json:"egress_evidence_source"`
+	ErrorStage      string                              `json:"error_stage"`
+	Retryable       bool                                `json:"retryable"`
+	HTTP            int                                 `json:"http"`
+	Error           string                              `json:"error"`
+	InvalidToken    bool                                `json:"-"`
+	TrafficBytes    int64                               `json:"-"`
 }
+
+const (
+	sunnyPaymentEligible    = "eligible"
+	sunnyPaymentUnknown     = "unknown"
+	sunnyPaymentAuthInvalid = "auth_invalid"
+	sunnyPaymentEgressDeny  = "egress_denied"
+	sunnyPaymentProbeFail   = "probe_failed"
+)
+
+type sunnyPaymentDeviceContextKey struct{}
 
 var sunnyProbePaymentMethods = probeSunnyPaymentMethods
 
+func sunnyPaymentInstrumentID(value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	for _, prefix := range []string{"pm_", "src_", "cus_", "cs_", "seti_", "pi_"} {
+		if strings.HasPrefix(value, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeSunnyPaymentMethod(value string) string {
 	method := strings.ToLower(strings.TrimSpace(value))
+	if len([]rune(method)) > 128 {
+		return ""
+	}
+	// Keep future provider identifiers instead of dropping them just because
+	// they use a separator not known by today's alias table.
+	method = strings.Map(func(char rune) rune {
+		if unicode.IsLetter(char) || unicode.IsDigit(char) || char == '_' {
+			return char
+		}
+		return '_'
+	}, method)
+	method = strings.Trim(method, "_")
 	method = strings.TrimPrefix(method, "cpmt_")
 	method = strings.TrimPrefix(method, "payment_method_")
-	method = strings.NewReplacer("-", "_", " ", "_").Replace(method)
+	if method == "" || sunnyPaymentInstrumentID(method) || method == "custom" || method == "wallet" || method == "payment_method" || strings.IndexFunc(method, unicode.IsLetter) == -1 {
+		return ""
+	}
 	aliases := map[string]string{
-		"credit_card": "card", "cards": "card", "paypal_express": "paypal",
+		"credit_card": "card", "direct_card": "card", "card_payment": "card", "cards": "card",
+		"go_pay_wallet": "gopay", "gopay_wallet": "gopay", "paypal_express": "paypal",
 		"gcash_wallet": "gcash", "kakao": "kakao_pay", "kakaopay": "kakao_pay",
 		"nice_pay": "nicepay", "ideal_bank": "ideal", "momo_wallet": "momo",
 		"twint_wallet": "twint", "pix_qr": "pix", "upi_collect": "upi", "go_pay": "gopay",
@@ -74,14 +134,6 @@ func normalizeSunnyPaymentMethod(value string) string {
 	}
 	if canonical := aliases[method]; canonical != "" {
 		method = canonical
-	}
-	if len(method) > 64 {
-		return ""
-	}
-	for _, char := range method {
-		if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '_' {
-			return ""
-		}
 	}
 	return method
 }
@@ -115,6 +167,130 @@ func normalizeSunnyPaymentMethods(values []string) []string {
 		return methods[i] < methods[j]
 	})
 	return methods
+}
+
+func sortedPaymentValues(values []string) []string {
+	values = compactStrings(values...)
+	sort.Strings(values)
+	return slices.Compact(values)
+}
+
+// The Checkout creation response alone is not a Stripe inventory. Only
+// accept sources that correspond to the actual live session type.
+func (p *sunnyPaymentProbeResponse) publishedSources(sources []string) []string {
+	valid := make([]string, 0, len(sources))
+	for _, source := range sources {
+		if !slices.Contains(p.EvidenceSources, source) {
+			continue
+		}
+		if (p.CheckoutKind == "oaics" && (source == "custom_checkout" || source == "checkout_response")) ||
+			(p.CheckoutKind == "cs_live" && (source == "stripe_init" || source == "stripe_elements")) {
+			valid = append(valid, source)
+		}
+	}
+	return sortedPaymentValues(valid)
+}
+
+// Never treat HTTP success, a test session or a proxy label as eligibility.
+func (p *sunnyPaymentProbeResponse) classify(country string) {
+	p.EgressCountry = strings.ToUpper(strings.TrimSpace(p.EgressCountry))
+	p.BillingCountry = strings.ToUpper(strings.TrimSpace(p.BillingCountry))
+	p.Currency = strings.ToUpper(strings.TrimSpace(p.Currency))
+	p.BillingCurrency = strings.ToUpper(strings.TrimSpace(p.BillingCurrency))
+	p.CheckoutKind = normalizeSunnyCheckoutKind(p.CheckoutKind)
+	p.Error = sanitizePersistedString(strings.TrimSpace(p.Error))
+	p.EgressVerified = p.EgressVerified && sunnyProxyCountryCodes[p.EgressCountry]
+	p.InvalidToken = p.HTTP == http.StatusUnauthorized && p.ErrorStage == "checkout"
+	expectedCurrency := fallback(p.BillingCurrency, checkoutCountryCurrency[country])
+	original := p.MethodResults
+	published := p.publishedSources(p.EvidenceSources)
+	reported := make([]string, 0, len(p.Methods))
+	if original == nil {
+		original = map[string]sunnyPaymentMethodResult{}
+	}
+	hasDetails := len(original) > 0
+	for _, raw := range p.Methods {
+		detail, present := original[raw]
+		if !present && !hasDetails {
+			detail.EvidenceSources = published
+			original[raw] = detail
+		}
+		if (detail.Available != nil && !*detail.Available) ||
+			(detail.Classification != "" && (detail.Classification != sunnyPaymentEligible || !detail.Conclusive)) ||
+			len(p.publishedSources(detail.EvidenceSources)) == 0 {
+			continue
+		}
+		reported = append(reported, raw)
+	}
+	methods := normalizeSunnyPaymentMethods(reported)
+	if p.Decision == "payment_method_inventory_available" {
+		p.Decision = "" // Recompute after checking each method and the route.
+	}
+	switch {
+	case p.InvalidToken:
+		p.Classification, p.Decision, p.Retryable = sunnyPaymentAuthInvalid, "access_token_invalid", false
+		p.Error = fallback(p.Error, "Access Token 无效或已过期")
+	case p.Classification == sunnyPaymentEgressDeny || (p.EgressVerified && p.EgressCountry != country):
+		p.Classification, p.Decision, p.Retryable = sunnyPaymentEgressDeny, fallback(p.Decision, "proxy_country_mismatch"), true
+		p.Error = fallback(p.Error, fmt.Sprintf("代理出口 %s 与目标国家 %s 不符", p.EgressCountry, country))
+	case p.Classification == sunnyPaymentUnknown && p.Error == "" && p.HTTP == 0 && p.ErrorStage != "":
+		p.Decision = fallback(p.Decision, "egress_unverified")
+	case p.HTTP < 200 || p.HTTP >= 300 || p.Error != "" || p.Classification == sunnyPaymentProbeFail || p.Classification == sunnyPaymentAuthInvalid:
+		if p.Classification == "" {
+			p.Retryable = p.HTTP == 0 || p.HTTP == 408 || p.HTTP == 429 || p.HTTP >= 500
+		}
+		p.Classification, p.Decision = sunnyPaymentProbeFail, fallback(p.Decision, "checkout_failed")
+		p.Error = fallback(p.Error, fmt.Sprintf("支付探测失败（HTTP %d）", p.HTTP))
+	case !p.EgressVerified:
+		p.Classification, p.Decision = sunnyPaymentUnknown, "egress_unverified"
+	case p.BillingCountry != "" && p.BillingCountry != country:
+		p.Classification, p.Decision = sunnyPaymentUnknown, "billing_country_mismatch"
+	case p.Currency != "" && expectedCurrency != "" && p.Currency != expectedCurrency:
+		p.Classification, p.Decision = sunnyPaymentUnknown, "billing_currency_mismatch"
+	case p.CheckoutKind != "oaics" && p.CheckoutKind != "cs_live":
+		p.Classification, p.Decision = sunnyPaymentUnknown, "non_live_checkout"
+	case len(published) == 0:
+		p.Classification, p.Decision = sunnyPaymentUnknown, fallback(p.Decision, "payment_method_inventory_missing")
+	case len(methods) == 0:
+		p.Classification, p.Decision = sunnyPaymentUnknown, fallback(p.Decision, "payment_method_inventory_empty")
+	case p.Classification != sunnyPaymentEligible || !p.Conclusive || p.Decision != "":
+		p.Classification, p.Decision = sunnyPaymentUnknown, fallback(p.Decision, "payment_method_inventory_unconfirmed")
+	default:
+		p.Decision = "payment_method_inventory_available"
+	}
+	p.Conclusive = p.Classification == sunnyPaymentEligible
+	p.Methods = []string{}
+	if p.Conclusive {
+		p.Methods = methods
+		p.Retryable = false
+	}
+	// Keep the exact provider names alongside their filter keys. When aliases
+	// collapse, withdrawn entries cannot contribute to the current evidence.
+	p.MethodResults = make(map[string]sunnyPaymentMethodResult, len(original))
+	for raw, evidence := range original {
+		name := normalizeSunnyPaymentMethod(raw)
+		if name == "" {
+			continue
+		}
+		active := slices.Contains(p.Methods, name)
+		if active && !slices.Contains(reported, raw) {
+			continue
+		}
+		row := p.MethodResults[name]
+		row.RawMethods = append(row.RawMethods, raw)
+		row.EvidenceSources = append(row.EvidenceSources, evidence.EvidenceSources...)
+		row.Classification = sunnyPaymentUnknown
+		if active {
+			available := true
+			row.Classification, row.Conclusive, row.Available = sunnyPaymentEligible, true, &available
+		}
+		p.MethodResults[name] = row
+	}
+	for name, row := range p.MethodResults {
+		row.RawMethods = sortedPaymentValues(row.RawMethods)
+		row.EvidenceSources = sortedPaymentValues(row.EvidenceSources)
+		p.MethodResults[name] = row
+	}
 }
 
 func normalizeSunnyPaymentMethodFilter(value string) []string {
@@ -166,19 +342,18 @@ func sunnyHasAllPaymentMethods(value any, required []string) bool {
 }
 
 func probeSunnyPaymentMethods(ctx context.Context, accessToken, country, currency, proxyURL string) sunnyPaymentProbeResponse {
-	useTrialPromotion, _ := ctx.Value(sunnyPaymentPromotionContextKey{}).(bool)
-	if workerResult, ok := probeSunnyPaymentMethodsViaWorker(ctx, accessToken, country, currency, proxyURL, useTrialPromotion); ok {
-		return workerResult
+	promotion, _ := ctx.Value(sunnyPaymentPromotionContextKey{}).(bool)
+	proxy, err := url.Parse(proxyURL)
+	if err != nil || proxy.Hostname() == "" || !containsString([]string{"http", "https", "socks5", "socks5h"}, proxy.Scheme) {
+		return sunnyPaymentProbeResponse{Classification: sunnyPaymentProbeFail, Decision: "invalid_proxy", ErrorStage: "configuration", Error: "支付代理地址无效", Retryable: true}
 	}
-	meter := sunnyTrafficMeterFromContext(ctx)
-	client := sunnyCommerceHTTPClientWithMeter(meter, proxyURL)
-	methods, invalid, err := probeSunnyPaymentMethodsForCountry(ctx, client, accessToken, country, currency, useTrialPromotion)
-	result := sunnyPaymentProbeResponse{Methods: normalizeSunnyPaymentMethods(methods), HTTP: http.StatusOK, InvalidToken: invalid}
-	if err != nil {
-		result.HTTP = 0
-		result.Error = err.Error()
+	if result, ok := probeSunnyPaymentMethodsViaWorker(ctx, accessToken, country, currency, proxyURL, promotion); ok {
+		return result
 	}
-	return result
+	client := sunnyCommerceHTTPClientWithMeter(sunnyTrafficMeterFromContext(ctx), proxyURL)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	defer client.CloseIdleConnections()
+	return probeSunnyPaymentNative(ctx, client, accessToken, country, currency, promotion)
 }
 
 func probeSunnyPaymentMethodsViaWorker(ctx context.Context, accessToken, country, currency, proxyURL string, useTrialPromotion bool) (sunnyPaymentProbeResponse, bool) {
@@ -187,7 +362,11 @@ func probeSunnyPaymentMethodsViaWorker(ctx context.Context, accessToken, country
 	if workerURL == "" {
 		workerURL = "http://127.0.0.1:8765"
 	}
-	body, _ := json.Marshal(map[string]any{"access_token": accessToken, "proxy_url": proxyURL, "country": country, "currency": currency, "use_trial_promotion": useTrialPromotion})
+	deviceID, _ := ctx.Value(sunnyPaymentDeviceContextKey{}).(string)
+	body, _ := json.Marshal(map[string]any{
+		"access_token": accessToken, "proxy_url": proxyURL, "country": country, "currency": currency,
+		"use_trial_promotion": useTrialPromotion, "device_id": deviceID,
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, workerURL+"/probe-payment-methods", bytes.NewReader(body))
 	if err != nil {
 		return result, false
@@ -196,36 +375,36 @@ func probeSunnyPaymentMethodsViaWorker(ctx context.Context, accessToken, country
 	if token := secretValue("PYTHON_WORKER_TOKEN", "PYTHON_WORKER_TOKEN_FILE"); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := (&http.Client{Timeout: 100 * time.Second}).Do(req)
+	client := &http.Client{Timeout: 100 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
 	if err != nil {
-		return result, false
+		// Do not create a second Checkout after a worker timeout or cancellation.
+		if ctx.Err() != nil || os.IsTimeout(err) {
+			return sunnyPaymentProbeResponse{Classification: sunnyPaymentProbeFail, ErrorStage: "worker", Decision: "worker_timeout", Error: "支付探测服务超时或任务已取消"}, true
+		}
+		// Fall back only when the worker connection was never established.
+		// A response cut off after delivery might already have created a session.
+		var networkError *net.OpError
+		if errors.As(err, &networkError) && networkError.Op == "dial" {
+			return result, false
+		}
+		return sunnyPaymentProbeResponse{Classification: sunnyPaymentProbeFail, Decision: "worker_response_invalid", ErrorStage: "worker", Error: "支付探测服务连接中断"}, true
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-	if err != nil || resp.StatusCode == http.StatusNotFound || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode == http.StatusNotFound {
 		return result, false
 	}
 	var payload struct {
-		Checkout struct {
-			PaymentMethods []string `json:"payment_methods"`
-			HTTP           int      `json:"http"`
-			Error          string   `json:"error"`
-		} `json:"checkout"`
-		Traffic struct {
+		Checkout *sunnyPaymentProbeResponse `json:"checkout"`
+		Traffic  struct {
 			TotalBytes int64 `json:"total_bytes"`
 		} `json:"traffic"`
 	}
-	if json.Unmarshal(raw, &payload) != nil {
-		return result, false
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&payload) != nil || payload.Checkout == nil {
+		return sunnyPaymentProbeResponse{Classification: sunnyPaymentProbeFail, Decision: "worker_response_invalid", ErrorStage: "worker", Error: fmt.Sprintf("支付探测服务响应异常（HTTP %d）", resp.StatusCode)}, true
 	}
-	result.Methods = normalizeSunnyPaymentMethods(payload.Checkout.PaymentMethods)
-	result.HTTP = payload.Checkout.HTTP
-	result.InvalidToken = payload.Checkout.HTTP == http.StatusUnauthorized
-	result.Error = strings.TrimSpace(payload.Checkout.Error)
+	result = *payload.Checkout
 	result.TrafficBytes = payload.Traffic.TotalBytes
-	if result.HTTP < 200 || result.HTTP >= 300 {
-		result.Error = fallback(result.Error, fmt.Sprintf("ChatGPT Checkout 接口返回 HTTP %d", result.HTTP))
-	}
 	return result, true
 }
 
@@ -252,6 +431,7 @@ func (s *Server) sunnyPaymentProbeCandidates(ids []uint) ([]sunnyPaymentProbeCan
 		candidate := sunnyPaymentProbeCandidate{
 			SessionID: session.ID, AccountID: firstUint(session.AccountID, account.ID), Email: session.Email,
 			AccessToken: sunnyPreferredAccessToken(session.AccessToken, sunnyAccessTokenFromSessionJSON(session.SessionJSON), account.AccessToken),
+			DeviceID:    sunnyPaymentDeviceID(session),
 		}
 		if strings.TrimSpace(candidate.AccessToken) == "" {
 			candidate.Error = "账户缺少 Access Token"
@@ -392,30 +572,30 @@ func (s *Server) probeSunnyPaymentCountryContext(ctx context.Context, candidate 
 	result := sunnyPaymentCountryProbe{Country: country}
 	currency := checkoutCountryCurrency[country]
 	if currency == "" {
-		currency = "USD"
+		result.Classification, result.Decision, result.ErrorStage = sunnyPaymentUnknown, "currency_unknown", "configuration"
+		return result
 	}
 	for _, proxy := range shuffledSunnyProxies(proxies) {
 		if ctx.Err() != nil {
-			result.Error = "任务已取消"
-			return result
+			break
 		}
 		result.Attempts++
 		probeCtx, cancel := context.WithTimeout(ctx, 105*time.Second)
 		meter := &sunnyTrafficMeter{}
 		probeCtx = withSunnyTrafficMeter(probeCtx, meter)
+		probeCtx = context.WithValue(probeCtx, sunnyPaymentDeviceContextKey{}, candidate.DeviceID)
 		probed := sunnyProbePaymentMethods(probeCtx, candidate.AccessToken, country, currency, normalizeSunnyProxyAddress(proxy.Address))
 		cancel()
-		result.TrafficBytes += meter.totalBytes() + probed.TrafficBytes
-		result.ProxyID, result.HTTP, result.InvalidToken, result.Error = proxy.ID, probed.HTTP, probed.InvalidToken, probed.Error
-		if probed.InvalidToken {
-			return result
-		}
-		if strings.TrimSpace(probed.Error) == "" && probed.HTTP >= 200 && probed.HTTP < 300 {
-			result.Methods = normalizeSunnyPaymentMethods(probed.Methods)
+		probed.classify(country)
+		probed.TrafficBytes += result.TrafficBytes + meter.totalBytes()
+		result.sunnyPaymentProbeResponse, result.ProxyID = probed, proxy.ID
+		if !probed.Retryable {
 			return result
 		}
 	}
-	result.Error = fallback(result.Error, "该国家没有可用的支付探测代理")
+	if result.Attempts == 0 {
+		result.Classification, result.Error = sunnyPaymentProbeFail, "该国家没有可用的支付探测代理"
+	}
 	return result
 }
 
@@ -436,58 +616,100 @@ func (s *Server) probeSunnyPaymentAccountContext(ctx context.Context, candidate 
 	probes := streamSunnyWorkerPoolContext(ctx, countries, s.sunnyPaymentCountryConcurrency(), func(country string) sunnyPaymentCountryProbe {
 		return s.probeSunnyPaymentCountryContext(ctx, candidate, country, groups[country])
 	})
-	allMethods := []string{}
+	checkoutAccepted := false
 	for probe := range probes {
 		result.TrafficBytes += probe.TrafficBytes
-		detail := map[string]any{"methods": probe.Methods, "proxy_id": probe.ProxyID, "attempts": probe.Attempts, "http": probe.HTTP}
+		detail := map[string]any{
+			"methods": probe.Methods, "method_results": probe.MethodResults,
+			"classification": fallback(probe.Classification, sunnyPaymentUnknown),
+			"decision":       probe.Decision, "conclusive": probe.Conclusive,
+			"checkout_kind":    fallback(probe.CheckoutKind, sunnyCheckoutUnknown),
+			"processor_entity": probe.ProcessorEntity, "billing_country": probe.BillingCountry,
+			"egress_evidence_source": probe.EgressSource, "checked_at": time.Now().UTC().Format(time.RFC3339),
+			"amount_minor": probe.AmountMinor, "currency": probe.Currency, "billing_currency": probe.BillingCurrency,
+			"evidence_sources": probe.EvidenceSources, "egress_country": probe.EgressCountry,
+			"egress_verified": probe.EgressVerified, "error_stage": probe.ErrorStage,
+			"retryable": probe.Retryable, "proxy_id": probe.ProxyID,
+			"attempts": probe.Attempts, "http": probe.HTTP,
+		}
 		if probe.Error != "" {
 			detail["error"] = probe.Error
 			result.Errors = append(result.Errors, probe.Country+": "+probe.Error)
-		} else {
-			result.Succeeded++
-			allMethods = append(allMethods, probe.Methods...)
 		}
+		checkoutAccepted = checkoutAccepted || (probe.HTTP == http.StatusOK && probe.CheckoutKind != "" && probe.CheckoutKind != sunnyCheckoutUnknown)
 		result.InvalidToken = result.InvalidToken || probe.InvalidToken
 		result.Countries[probe.Country] = detail
 	}
 	sort.Strings(result.Errors)
-	result.Methods = normalizeSunnyPaymentMethods(allMethods)
+	result.InvalidToken = result.InvalidToken && !checkoutAccepted
+	result.Methods = sunnyConfirmedPaymentMethods(result.Countries)
 	return result
+}
+
+func summarizeSunnyPaymentQualification(countries map[string]any) (string, int, int, int) {
+	eligible, unknown, failed := 0, 0, 0
+	for _, rawCountry := range countries {
+		detail, _ := rawCountry.(map[string]any)
+		switch text(detail["classification"]) {
+		case sunnyPaymentEligible:
+			eligible++
+		case sunnyPaymentUnknown:
+			unknown++
+		default:
+			failed++
+		}
+	}
+	switch {
+	case eligible > 0 && (unknown > 0 || failed > 0):
+		return "partial", eligible, unknown, failed
+	case eligible > 0:
+		return sunnyPaymentEligible, eligible, unknown, failed
+	case unknown > 0:
+		return sunnyPaymentUnknown, eligible, unknown, failed
+	default:
+		return sunnyPaymentProbeFail, eligible, unknown, failed
+	}
+}
+
+func sunnyPaymentSnapshotConfirmed(country string, detail map[string]any) bool {
+	return text(detail["error"]) == "" && text(detail["classification"]) == sunnyPaymentEligible &&
+		boolValue(detail["conclusive"], false) && boolValue(detail["egress_verified"], false) &&
+		text(detail["egress_country"]) == country && len(stringSlice(detail["methods"])) > 0
+}
+
+func sunnyConfirmedPaymentMethods(countries map[string]any) []string {
+	methods := []string{}
+	for country, value := range countries {
+		if detail, ok := value.(map[string]any); ok && sunnyPaymentSnapshotConfirmed(country, detail) {
+			methods = append(methods, stringSlice(detail["methods"])...)
+		}
+	}
+	return normalizeSunnyPaymentMethods(methods)
 }
 
 func mergeSunnyPaymentProbeResults(existingJSON string, current map[string]any) (map[string]any, []string) {
 	merged := jsonMap(existingJSON)
 	for country, currentValue := range current {
-		currentDetail, ok := currentValue.(map[string]any)
-		if !ok {
-			currentDetail = map[string]any{}
+		detail, _ := currentValue.(map[string]any)
+		if detail == nil {
+			detail = map[string]any{}
 		}
-		if text(currentDetail["error"]) != "" {
-			if existingDetail, ok := merged[country].(map[string]any); ok {
-				preserved := make(map[string]any, len(existingDetail)+len(currentDetail))
-				for key, value := range existingDetail {
-					preserved[key] = value
+		if !sunnyPaymentSnapshotConfirmed(country, detail) {
+			// Legacy rows have no measured exit. Retain their methods for
+			// display, without adding them to today's eligible inventory.
+			if previous, ok := merged[country].(map[string]any); ok {
+				prior := previous["previous_methods"]
+				if sunnyPaymentSnapshotConfirmed(country, previous) || (text(previous["classification"]) == "" && len(stringSlice(previous["methods"])) > 0) {
+					prior = previous["methods"]
 				}
-				for key, value := range currentDetail {
-					if key == "methods" {
-						continue
-					}
-					preserved[key] = value
+				if len(stringSlice(prior)) > 0 {
+					detail["previous_methods"] = prior
 				}
-				currentDetail = preserved
 			}
 		}
-		merged[country] = currentDetail
+		merged[country] = detail
 	}
-	methods := []string{}
-	for _, value := range merged {
-		detail, ok := value.(map[string]any)
-		if !ok {
-			continue
-		}
-		methods = append(methods, stringSlice(detail["methods"])...)
-	}
-	return merged, normalizeSunnyPaymentMethods(methods)
+	return merged, sunnyConfirmedPaymentMethods(merged)
 }
 
 func (s *Server) persistSunnyPaymentProbe(candidate sunnyPaymentProbeCandidate, countries map[string]any, message string, now time.Time) ([]string, error) {
@@ -572,7 +794,7 @@ func (s *Server) executeSunnyPaymentProbeTask(task *Task, payload map[string]any
 			candidates[index].SkipReason = "已有支付方式探测任务正在执行，已跳过"
 		}
 	}
-	result := map[string]any{"requested": len(candidates), "detected": 0, "partial": 0, "skipped": 0, "failed": 0, "items": []any{}, "use_trial_promotion": useTrialPromotion}
+	result := map[string]any{"requested": len(candidates), "detected": 0, "unknown": 0, "partial": 0, "skipped": 0, "failed": 0, "items": []any{}, "use_trial_promotion": useTrialPromotion}
 	items := make([]any, 0, len(candidates))
 	probeCtx := context.WithValue(ctx, sunnyPaymentPromotionContextKey{}, useTrialPromotion)
 	outcomes := streamSunnyWorkerPoolContext(probeCtx, candidates, s.sunnyPaymentProbeConcurrency(), func(candidate sunnyPaymentProbeCandidate) sunnyPaymentAccountProbe {
@@ -583,7 +805,13 @@ func (s *Server) executeSunnyPaymentProbeTask(task *Task, payload map[string]any
 			break
 		}
 		now := time.Now()
-		item := map[string]any{"session_id": outcome.Candidate.SessionID, "email": outcome.Candidate.Email, "payment_methods": outcome.Methods, "countries": outcome.Countries, "proxy_traffic_bytes": outcome.TrafficBytes}
+		qualification, eligible, unknown, failed := summarizeSunnyPaymentQualification(outcome.Countries)
+		item := map[string]any{
+			"session_id": outcome.Candidate.SessionID, "email": outcome.Candidate.Email,
+			"payment_methods": outcome.Methods, "countries": outcome.Countries,
+			"payment_qualification": qualification, "proxy_traffic_bytes": outcome.TrafficBytes,
+			"eligible_countries": eligible, "unknown_countries": unknown, "failed_countries": failed,
+		}
 		s.recordSunnyProxyTraffic(outcome.Candidate.SessionID, outcome.Candidate.Email, outcome.TrafficBytes)
 		if outcome.Candidate.SkipReason == "" && outcome.Candidate.Error == "" {
 			countries := make([]string, 0, len(outcome.Countries))
@@ -595,53 +823,50 @@ func (s *Server) executeSunnyPaymentProbeTask(task *Task, payload map[string]any
 				detail, _ := outcome.Countries[country].(map[string]any)
 				methods := stringSlice(detail["methods"])
 				errorText := text(detail["error"])
+				classification := fallback(text(detail["classification"]), sunnyPaymentUnknown)
 				level := "info"
-				message := fmt.Sprintf("[%s] [支付探测] %s 探测完成：%s（HTTP %d，代理 #%d，尝试 %d 次）", outcome.Candidate.Email, country, fallback(strings.Join(methods, ", "), "未识别支付方式"), intValue(detail["http"], 0), intValue(detail["proxy_id"], 0), intValue(detail["attempts"], 0))
+				message := fmt.Sprintf("[%s] [支付探测] %s 探测完成：%s（资格 %s，HTTP %d，代理 #%d，尝试 %d 次）", outcome.Candidate.Email, country, fallback(strings.Join(methods, ", "), "未识别支付方式"), classification, intValue(detail["http"], 0), intValue(detail["proxy_id"], 0), intValue(detail["attempts"], 0))
+				if classification == sunnyPaymentUnknown {
+					level = "warning"
+					message = fmt.Sprintf("[%s] [支付探测] %s 未确认（%s，代理 #%d，尝试 %d 次）", outcome.Candidate.Email, country, text(detail["decision"]), intValue(detail["proxy_id"], 0), intValue(detail["attempts"], 0))
+				}
 				if errorText != "" {
 					level = "warning"
 					message = fmt.Sprintf("[%s] [支付探测] %s 探测失败：%s（代理 #%d，尝试 %d 次）", outcome.Candidate.Email, country, errorText, intValue(detail["proxy_id"], 0), intValue(detail["attempts"], 0))
 				}
 				s.appendAccountTaskEvent(task.ID, outcome.Candidate.Email, "payment", "payment_probe.country", message, level, map[string]any{
 					"session_id": outcome.Candidate.SessionID, "country": country, "methods": methods,
-					"http": detail["http"], "proxy_id": detail["proxy_id"], "attempts": detail["attempts"], "error": errorText,
+					"classification": classification, "decision": detail["decision"], "egress_country": detail["egress_country"], "http": detail["http"], "proxy_id": detail["proxy_id"], "attempts": detail["attempts"], "error": errorText,
 				})
 			}
 		}
+		status := "failed"
 		switch {
 		case outcome.Candidate.SkipReason != "":
-			result["skipped"] = result["skipped"].(int) + 1
-			item["status"], item["message"] = "skipped", outcome.Candidate.SkipReason
+			status = "skipped"
+			item["message"], item["payment_qualification"] = outcome.Candidate.SkipReason, "skipped"
 		case outcome.Candidate.Error != "":
-			result["failed"] = result["failed"].(int) + 1
-			item["status"], item["error"] = "failed", outcome.Candidate.Error
-		case outcome.Succeeded == 0:
-			message := strings.Join(outcome.Errors, "; ")
-			result["failed"] = result["failed"].(int) + 1
-			item["status"], item["error"] = "failed", message
-			if mergedMethods, persistErr := s.persistSunnyPaymentProbe(outcome.Candidate, outcome.Countries, message, now); persistErr == nil {
-				item["payment_methods"] = mergedMethods
-			}
+			item["error"] = outcome.Candidate.Error
 		default:
-			message := strings.Join(outcome.Errors, "; ")
-			status := "detected"
-			if message != "" {
-				status = "partial"
-				result["partial"] = result["partial"].(int) + 1
-			} else {
-				result["detected"] = result["detected"].(int) + 1
+			switch qualification {
+			case sunnyPaymentEligible:
+				status = "detected"
+			case sunnyPaymentUnknown, "partial":
+				status = qualification
 			}
-			item["status"] = status
+			message := strings.Join(outcome.Errors, "; ")
 			if message != "" {
 				item["error"] = message
 			}
-			mergedMethods, updateErr := s.persistSunnyPaymentProbe(outcome.Candidate, outcome.Countries, message, now)
-			item["payment_methods"] = mergedMethods
-			if updateErr != nil {
-				result[status] = result[status].(int) - 1
-				result["failed"] = result["failed"].(int) + 1
-				item["status"], item["error"] = "failed", updateErr.Error()
+			// Task counts and methods describe only this selection, never the
+			// union of other countries stored on the account.
+			if _, err := s.persistSunnyPaymentProbe(outcome.Candidate, outcome.Countries, message, now); err != nil {
+				status = "failed"
+				item["error"] = err.Error()
 			}
 		}
+		item["status"] = status
+		result[status] = result[status].(int) + 1
 		if outcome.InvalidToken {
 			errorMessage := fallback(strings.Join(outcome.Errors, "; "), "Access Token 无效或已过期")
 			updateSunnyIdentitySessionByID(s.db, outcome.Candidate.SessionID, map[string]any{"access_token_status": "invalid", "access_token_error": errorMessage, "access_token_checked_at": now})
@@ -649,11 +874,12 @@ func (s *Server) executeSunnyPaymentProbeTask(task *Task, payload map[string]any
 		items = append(items, item)
 		task.ProgressCurrent++
 		s.persistTaskProgress(task, intValue(result["detected"], 0)+intValue(result["partial"], 0), intValue(result["failed"], 0), now)
-		status := text(item["status"])
 		progressMessage := fmt.Sprintf("[%s] [支付探测] 账户任务完成：%d/%d，结果=%s，支付方式=%s", outcome.Candidate.Email, task.ProgressCurrent, task.ProgressTotal, status, fallback(strings.Join(outcome.Methods, ", "), "-"))
 		progressLevel := "info"
 		if status == "failed" {
 			progressLevel = "error"
+		} else if status == sunnyPaymentUnknown || status == "partial" {
+			progressLevel = "warning"
 		}
 		s.appendAccountTaskEvent(task.ID, outcome.Candidate.Email, "payment", "payment_probe.completed", progressMessage, progressLevel, map[string]any{
 			"session_id": outcome.Candidate.SessionID, "status": status, "current": task.ProgressCurrent, "total": task.ProgressTotal, "methods": outcome.Methods,
@@ -676,7 +902,7 @@ func (s *Server) failSunnyPaymentProbeTask(task *Task, message string) {
 	task.Status = TaskFailed
 	task.Error = message
 	task.ErrorCount = task.ProgressTotal
-	task.ResultJSON = dumpJSON(map[string]any{"requested": task.ProgressTotal, "detected": 0, "partial": 0, "skipped": 0, "failed": task.ProgressTotal})
+	task.ResultJSON = dumpJSON(map[string]any{"requested": task.ProgressTotal, "detected": 0, "unknown": 0, "partial": 0, "skipped": 0, "failed": task.ProgressTotal})
 	task.FinishedAt = sql.NullTime{Time: time.Now(), Valid: true}
 	s.db.Save(task)
 	s.appendTaskEvent(task.ID, message, "log", "error", nil)

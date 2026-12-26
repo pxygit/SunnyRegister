@@ -1020,9 +1020,11 @@ def _create_checkout_unmanaged(
     _session_holder: list[Any] | None = None,
     client_context: CheckoutClientContext | None = None,
     proof_policy: ProofPolicy | None = None,
+    http_session: Any | None = None,
 ) -> dict:
-    http = sc.build_http(proxy or None)
-    if _session_holder is not None:
+    # A caller that preflighted the proxy owns its session, including on errors.
+    http = http_session if http_session is not None else sc.build_http(proxy or None)
+    if http_session is None and _session_holder is not None:
         _session_holder.append(http)
     is_gopay = str(diagnostic_label or "").strip().lower() == "gopay"
     if is_gopay:
@@ -1262,12 +1264,14 @@ def create_checkout(
     diagnostic_label: str = "",
     client_context: CheckoutClientContext | None = None,
     proof_policy: ProofPolicy | None = None,
+    http_session: Any | None = None,
 ) -> dict:
     """Create a Checkout and close its HTTP session when creation fails.
 
     A successful result transfers ownership of ``http`` to the caller, which
     closes it after the full payment flow.  Any exception before that handoff
     must release the session here so retries do not accumulate open pools.
+    A supplied http_session remains owned by its caller on both paths.
     """
     session_holder: list[Any] = []
     try:
@@ -1283,6 +1287,7 @@ def create_checkout(
             allow_sentinel_fallback=allow_sentinel_fallback,
             diagnostic_label=diagnostic_label,
             _session_holder=session_holder,
+            http_session=http_session,
             client_context=client_context,
             proof_policy=proof_policy,
         )

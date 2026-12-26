@@ -3,7 +3,6 @@ package main
 import (
 	"database/sql"
 	_ "embed"
-	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -383,15 +382,11 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 	expiresAt := sunnyAccessTokenExpiry(accessToken, row.ExpiresAt)
 	accessTokenExpired := accessToken != "" && row.AccessTokenStatus == "invalid" && row.AccessTokenCheckedAt != nil
 	plan := sunnySessionDisplayPlan(row.AccountType, row.SessionJSON)
-	methodsJSON := row.PaymentMethodsJSON
-	if row.PaymentProbedAt != nil {
-		methodsJSON = row.PaymentProbeMethodsJSON
-	}
 	offers := readTrialOffers(row.TrialCountryResultsJSON)
-	methods := sunnySessionPaymentMethods(methodsJSON)
-	probes := map[string]any{}
-	if err := json.Unmarshal([]byte(fallback(row.PaymentProbeResultsJSON, "{}")), &probes); err != nil {
-		probes = map[string]any{}
+	probes := jsonMap(row.PaymentProbeResultsJSON)
+	methods := sunnySessionPaymentMethods(row.PaymentMethodsJSON)
+	if row.PaymentProbedAt != nil {
+		methods = sunnyConfirmedPaymentMethods(probes)
 	}
 	lastCheck := ""
 	if row.LastHealthCheckedAt != nil {

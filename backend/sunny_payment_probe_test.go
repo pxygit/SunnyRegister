@@ -106,7 +106,7 @@ func TestSunnyPaymentProbeUsesPolishZloty(t *testing.T) {
 	var probedCountry, probedCurrency string
 	sunnyProbePaymentMethods = func(_ context.Context, _, country, currency, _ string) sunnyPaymentProbeResponse {
 		probedCountry, probedCurrency = country, currency
-		return sunnyPaymentProbeResponse{Methods: []string{"card"}, HTTP: http.StatusOK}
+		return sunnyConfirmedPaymentProbe(country, "card")
 	}
 	t.Cleanup(func() { sunnyProbePaymentMethods = previousProbe })
 
@@ -143,9 +143,187 @@ func TestSunnyPaymentProbeWorkerReceivesTrialPromotion(t *testing.T) {
 	}
 }
 
+func sunnyConfirmedPaymentProbe(country string, methods ...string) sunnyPaymentProbeResponse {
+	return sunnyPaymentProbeResponse{HTTP: http.StatusOK, Methods: methods, Classification: sunnyPaymentEligible, Conclusive: true,
+		CheckoutKind: "oaics", EgressCountry: country, EgressVerified: true, BillingCountry: country, Currency: checkoutCountryCurrency[country],
+		EvidenceSources: []string{"custom_checkout"}}
+}
+
+func TestSunnyPaymentProbeWorkerReceivesOnlyScopedDevice(t *testing.T) {
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var received map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Error(err)
+			return
+		}
+		if received["device_id"] != "device-1" || received["use_trial_promotion"] != false || received["cookie_header"] != nil || received["account_email"] != nil {
+			t.Errorf("worker device context=%v", received)
+		}
+		writeJSON(w, 200, map[string]any{"checkout": map[string]any{
+			"payment_methods": []string{"future.wallet:v2", "cpmt_gopay"}, "http": 200,
+			"classification": "eligible", "conclusive": true, "egress_country": "JP", "egress_verified": true,
+			"checkout_kind": "cs_live", "currency": "jpy", "amount_minor": 2800, "evidence_sources": []string{"stripe_init", "stripe_elements"},
+			"method_results": map[string]any{
+				"future.wallet:v2": map[string]any{"available": true, "conclusive": true, "classification": "eligible", "evidence_sources": []string{"stripe_elements"}},
+				"cpmt_gopay":       map[string]any{"available": true, "conclusive": true, "classification": "eligible", "evidence_sources": []string{"stripe_init", "stripe_elements"}},
+			},
+		}, "traffic": map[string]any{"total_bytes": 42}})
+	}))
+	defer worker.Close()
+	t.Setenv("PYTHON_WORKER_URL", worker.URL)
+	result := (&Server{}).probeSunnyPaymentCountry(sunnyPaymentProbeCandidate{AccessToken: "test-token", DeviceID: "device-1"}, "JP", []SunnyProxy{{ID: 7, Address: "http://jp.example"}})
+	detail := result.MethodResults["future_wallet_v2"]
+	if result.Classification != sunnyPaymentEligible || !result.Conclusive || strings.Join(result.Methods, ",") != "gopay,future_wallet_v2" || result.AmountMinor == nil || *result.AmountMinor != 2800 || result.Currency != "JPY" || result.TrafficBytes != 42 || strings.Join(detail.RawMethods, ",") != "future.wallet:v2" || strings.Join(detail.EvidenceSources, ",") != "stripe_elements" {
+		t.Fatalf("worker result=%#v", result)
+	}
+}
+
+func TestSunnyPaymentProbeDoesNotPromoteUnverifiedInventory(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*sunnyPaymentProbeResponse)
+		want   string
+	}{
+		{"empty", func(p *sunnyPaymentProbeResponse) { p.Methods = nil }, sunnyPaymentUnknown},
+		{"invalid method", func(p *sunnyPaymentProbeResponse) { p.Methods = []string{"!!!"} }, sunnyPaymentUnknown},
+		{"unverified", func(p *sunnyPaymentProbeResponse) { p.EgressVerified = false }, sunnyPaymentUnknown},
+		{"mismatch", func(p *sunnyPaymentProbeResponse) { p.EgressCountry = "US" }, sunnyPaymentEgressDeny},
+		{"billing mismatch", func(p *sunnyPaymentProbeResponse) { p.BillingCountry = "PH" }, sunnyPaymentUnknown},
+		{"currency mismatch", func(p *sunnyPaymentProbeResponse) { p.Currency = "USD" }, sunnyPaymentUnknown},
+		{"auth outside checkout", func(p *sunnyPaymentProbeResponse) { p.HTTP = 401 }, sunnyPaymentProbeFail},
+		{"synthetic evidence", func(p *sunnyPaymentProbeResponse) { p.EvidenceSources = []string{"request_default"} }, sunnyPaymentUnknown},
+		{"creation only for Stripe", func(p *sunnyPaymentProbeResponse) {
+			p.CheckoutKind = "cs_live"
+			p.EvidenceSources = []string{"checkout_response"}
+		}, sunnyPaymentUnknown},
+		{"contradictory decision", func(p *sunnyPaymentProbeResponse) { p.Decision = "payment_method_inventory_empty" }, sunnyPaymentUnknown},
+		{"no per-method evidence", func(p *sunnyPaymentProbeResponse) {
+			p.MethodResults = map[string]sunnyPaymentMethodResult{"card": {Conclusive: true, Classification: "eligible"}}
+		}, sunnyPaymentUnknown},
+		{"test session", func(p *sunnyPaymentProbeResponse) { p.CheckoutKind = "cs_test" }, sunnyPaymentUnknown},
+		{"unconfirmed", func(p *sunnyPaymentProbeResponse) { p.Conclusive = false }, sunnyPaymentUnknown},
+		{"no source", func(p *sunnyPaymentProbeResponse) { p.EvidenceSources = nil }, sunnyPaymentUnknown},
+		{"rejected method", func(p *sunnyPaymentProbeResponse) {
+			no := false
+			p.MethodResults = map[string]sunnyPaymentMethodResult{"card": {Available: &no}}
+		}, sunnyPaymentUnknown},
+		{"checkout auth", func(p *sunnyPaymentProbeResponse) { p.HTTP = 401; p.ErrorStage = "checkout" }, sunnyPaymentAuthInvalid},
+		{"provider auth", func(p *sunnyPaymentProbeResponse) { p.HTTP = 401; p.ErrorStage = "stripe_init" }, sunnyPaymentProbeFail},
+		{"provider failure", func(p *sunnyPaymentProbeResponse) { p.HTTP = 503 }, sunnyPaymentProbeFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := sunnyConfirmedPaymentProbe("JP", "card")
+			tc.mutate(&p)
+			p.classify("JP")
+			if p.Classification != tc.want || p.Conclusive || len(p.Methods) > 0 || p.InvalidToken != (tc.want == sunnyPaymentAuthInvalid) {
+				t.Fatalf("probe=%#v", p)
+			}
+			for _, row := range p.MethodResults {
+				if row.Available != nil && *row.Available {
+					t.Fatalf("unconfirmed method available: %#v", row)
+				}
+			}
+		})
+	}
+}
+
+func TestSunnyPaymentProbeAggregatesUnknownQualificationWithoutMarkingDetected(t *testing.T) {
+	if qualification, eligible, unknown, failed := summarizeSunnyPaymentQualification(map[string]any{
+		"JP": map[string]any{"classification": sunnyPaymentUnknown},
+		"VN": map[string]any{"classification": sunnyPaymentUnknown},
+	}); qualification != sunnyPaymentUnknown || eligible != 0 || unknown != 2 || failed != 0 {
+		t.Fatalf("all unknown qualification=%q eligible=%d unknown=%d failed=%d", qualification, eligible, unknown, failed)
+	}
+	if qualification, _, _, _ := summarizeSunnyPaymentQualification(map[string]any{
+		"JP": map[string]any{"classification": sunnyPaymentEligible},
+		"VN": map[string]any{"classification": sunnyPaymentUnknown},
+	}); qualification != "partial" {
+		t.Fatalf("eligible plus unknown qualification=%q", qualification)
+	}
+}
+
+func TestSunnyPaymentProbeTaskPersistsUnknownQualification(t *testing.T) {
+	s := newSunnySessionTestServer(t)
+	var session SunnySession
+	if err := s.db.Where("email = ?", "session@example.com").First(&session).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&SunnyProxy{Address: "http://jp.example:8080", Country: "JP", PurposeTags: sunnyProxyPurposePayment, Status: "enabled", Enabled: true, LastCheckOK: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	previousProbe := sunnyProbePaymentMethods
+	sunnyProbePaymentMethods = func(_ context.Context, _, _, _, _ string) sunnyPaymentProbeResponse {
+		return sunnyPaymentProbeResponse{
+			Methods: []string{"future_wallet_v2"}, HTTP: http.StatusOK,
+			Classification: sunnyPaymentUnknown, Decision: "payment_method_inventory_unverified_egress",
+			Conclusive: false,
+		}
+	}
+	t.Cleanup(func() { sunnyProbePaymentMethods = previousProbe })
+
+	task, err := s.createSunnyPaymentProbeTask(map[string]any{"session_ids": []uint{session.ID}, "countries": []string{"JP"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.executeSunnyPaymentProbeTask(&task, jsonMap(task.PayloadJSON))
+	if task.Status != TaskSucceeded || task.SuccessCount != 0 || task.ProgressCurrent != 1 {
+		t.Fatalf("unknown task status=%q success=%d error=%q", task.Status, task.SuccessCount, task.Error)
+	}
+	result := jsonMap(task.ResultJSON)
+	if intValue(result["detected"], -1) != 0 || intValue(result["unknown"], -1) != 1 || intValue(result["partial"], -1) != 0 || intValue(result["failed"], -1) != 0 {
+		t.Fatalf("unknown task counters=%#v", result)
+	}
+	items, _ := result["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("unknown task items=%#v", items)
+	}
+	item, _ := items[0].(map[string]any)
+	if text(item["status"]) != sunnyPaymentUnknown || text(item["payment_qualification"]) != sunnyPaymentUnknown {
+		t.Fatalf("unknown task item=%#v", item)
+	}
+	var account SunnyAccount
+	if err := s.db.Where("email = ?", session.Email).First(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(account.PaymentProbeResultsJSON, `"classification":"unknown"`) || !strings.Contains(account.PaymentProbeResultsJSON, "future_wallet_v2") || account.PaymentProbeMethodsJSON != "[]" {
+		t.Fatalf("unknown qualification was not persisted: %#v", account)
+	}
+}
+
+func TestSunnyPaymentDeviceScope(t *testing.T) {
+	session := SunnySession{ID: 7, Email: "example@example.com", AccessToken: "before", StorageStateJSON: `{"cookies":[
+        {"name":"oai-did","domain":"chatgpt.com.example","value":"wrong-domain"},
+        {"name":"oai-did","domain":"chatgpt.com","value":"expired","expires":100},
+        {"name":"oai-did","domain":".chatgpt.com","value":"device-7"}],
+        "origins":[{"localStorage":[{"name":"oai-did","value":"local"}]}]}`}
+	if got := sunnyPaymentDeviceID(session); got != "device-7" {
+		t.Fatalf("device=%q", got)
+	}
+	session.StorageStateJSON = ""
+	first := sunnyPaymentDeviceID(session)
+	session.AccessToken = "after"
+	if first == "" || first == "device-7" || sunnyPaymentDeviceID(session) != first {
+		t.Fatal("unexpected device change on token refresh")
+	}
+}
+
 func TestSunnyPaymentProbeFallbackCheckoutCarriesTrialPromotion(t *testing.T) {
 	receivedPromotion := map[string]any{}
 	client := &http.Client{Transport: sunnyPaymentRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path == "/cdn-cgi/trace" {
+			if request.Header.Get("Authorization") != "" || request.Header.Get("Cookie") != "" {
+				t.Fatal("credentials leaked into egress measurement")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("loc=JP\n"))}, nil
+		}
+		if request.Method == http.MethodGet {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewBufferString(`{"payment_method_types":["card"],"custom_payment_methods":[{"id":"momo"},{"type":"disabled_wallet","available":false}],"customer":{"payment_methods":["saved"]}}`)),
+				Request:    request,
+			}, nil
+		}
 		var requestBody map[string]any
 		if err := json.NewDecoder(request.Body).Decode(&requestBody); err != nil {
 			t.Fatalf("decode checkout request: %v", err)
@@ -159,9 +337,10 @@ func TestSunnyPaymentProbeFallbackCheckoutCarriesTrialPromotion(t *testing.T) {
 		}, nil
 	})}
 
-	methods, invalid, err := probeSunnyPaymentMethodsForCountry(context.Background(), client, "token", "JP", "JPY", true)
-	if err != nil || invalid || strings.Join(methods, ",") != "card" {
-		t.Fatalf("unexpected promoted checkout result: methods=%v invalid=%v err=%v", methods, invalid, err)
+	result := probeSunnyPaymentNative(context.Background(), client, "token", "JP", "JPY", true)
+	result.classify("JP")
+	if !result.Conclusive || result.InvalidToken || strings.Join(result.Methods, ",") != "card,momo" {
+		t.Fatalf("unexpected promoted checkout result: %#v", result)
 	}
 	if text(receivedPromotion["promo_campaign_id"]) != "plus-1-month-free" || !boolValue(receivedPromotion["is_coupon_from_query_param"], false) {
 		t.Fatalf("promotion payload=%#v", receivedPromotion)
@@ -193,9 +372,9 @@ func TestSunnyPaymentProbeTaskUnionsCountriesAndPersistsImmediately(t *testing.T
 			return sunnyPaymentProbeResponse{Error: "missing routing data"}
 		}
 		if country == "JP" {
-			return sunnyPaymentProbeResponse{Methods: []string{"paypal", "card", "link"}, HTTP: http.StatusOK}
+			return sunnyConfirmedPaymentProbe(country, "paypal", "card", "link")
 		}
-		return sunnyPaymentProbeResponse{Methods: []string{"card", "gcash"}, HTTP: http.StatusOK}
+		return sunnyConfirmedPaymentProbe(country, "card", "gcash")
 	}
 	t.Cleanup(func() { sunnyProbePaymentMethods = previousProbe })
 
@@ -204,7 +383,7 @@ func TestSunnyPaymentProbeTaskUnionsCountriesAndPersistsImmediately(t *testing.T
 		t.Fatalf("create payment probe task: %v", err)
 	}
 	s.executeSunnyPaymentProbeTask(&task, jsonMap(task.PayloadJSON))
-	if task.Status != TaskSucceeded {
+	if task.Status != TaskSucceeded || task.SuccessCount != 1 || !strings.Contains(task.ResultJSON, `"status":"detected"`) {
 		t.Fatalf("task status=%q error=%q", task.Status, task.Error)
 	}
 	var account SunnyAccount
@@ -253,7 +432,7 @@ func TestSunnyPaymentProbeTriesNextProxyAfterFailure(t *testing.T) {
 		if calls == 1 {
 			return sunnyPaymentProbeResponse{Error: "proxy connection failed"}
 		}
-		return sunnyPaymentProbeResponse{Methods: []string{"momo"}, HTTP: http.StatusOK}
+		return sunnyConfirmedPaymentProbe("VN", "momo")
 	}
 	t.Cleanup(func() { sunnyProbePaymentMethods = previousProbe })
 	s := &Server{}
@@ -316,7 +495,7 @@ func TestSunnyPaymentProbeTaskUsesSelectedCountries(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.db.Model(&SunnyAccount{}).Where("email = ?", session.Email).Updates(map[string]any{
-		"payment_probe_results_json": `{"JP":{"methods":["paypal"]},"PH":{"methods":["old_wallet"]}}`,
+		"payment_probe_results_json": `{"JP":{"methods":["paypal"],"egress_verified":true,"egress_country":"JP","classification":"eligible","conclusive":true},"PH":{"methods":["old_wallet"]}}`,
 		"payment_probe_methods_json": `["paypal","old_wallet"]`,
 	}).Error; err != nil {
 		t.Fatal(err)
@@ -327,7 +506,7 @@ func TestSunnyPaymentProbeTaskUsesSelectedCountries(t *testing.T) {
 	sunnyProbePaymentMethods = func(ctx context.Context, _, country, _, _ string) sunnyPaymentProbeResponse {
 		calledCountries = append(calledCountries, country)
 		calledWithPromotion, _ = ctx.Value(sunnyPaymentPromotionContextKey{}).(bool)
-		return sunnyPaymentProbeResponse{Methods: []string{"gcash"}, HTTP: http.StatusOK}
+		return sunnyConfirmedPaymentProbe(country, "gcash")
 	}
 	t.Cleanup(func() { sunnyProbePaymentMethods = previousProbe })
 
@@ -352,6 +531,9 @@ func TestSunnyPaymentProbeTaskUsesSelectedCountries(t *testing.T) {
 		t.Fatalf("trial promotion was not persisted in task payload: %#v", payload)
 	}
 	s.executeSunnyPaymentProbeTask(&task, payload)
+	if !strings.Contains(task.ResultJSON, `"payment_methods":["gcash"]`) || strings.Contains(task.ResultJSON, "paypal") {
+		t.Fatalf("task includes unselected history: %s", task.ResultJSON)
+	}
 	if got := strings.Join(calledCountries, ","); got != "PH" {
 		t.Fatalf("probed countries=%q", got)
 	}
@@ -389,12 +571,12 @@ func TestSunnyPaymentProbeTaskUsesSelectedCountries(t *testing.T) {
 }
 
 func TestSunnyPaymentProbeMergesCountrySnapshots(t *testing.T) {
-	existing := `{"JP":{"methods":["paypal","card"]},"NL":{"methods":["ideal"]},"PH":{"methods":["gcash"]}}`
+	existing := `{"JP":{"methods":["paypal","card"],"egress_verified":true,"egress_country":"JP","classification":"eligible","conclusive":true},"NL":{"methods":["ideal"]},"PH":{"methods":["gcash"]}}`
 
 	merged, methods := mergeSunnyPaymentProbeResults(existing, map[string]any{
 		"PH": map[string]any{"methods": []string{}, "http": http.StatusOK},
 	})
-	if got := strings.Join(methods, ","); got != "paypal,card,ideal" {
+	if got := strings.Join(methods, ","); got != "paypal,card" {
 		t.Fatalf("methods after successful empty PH snapshot=%q", got)
 	}
 	ph := merged["PH"].(map[string]any)
@@ -405,11 +587,11 @@ func TestSunnyPaymentProbeMergesCountrySnapshots(t *testing.T) {
 	merged, methods = mergeSunnyPaymentProbeResults(existing, map[string]any{
 		"PH": map[string]any{"methods": []string{}, "http": 0, "error": "proxy timeout", "attempts": 2},
 	})
-	if got := strings.Join(methods, ","); got != "paypal,card,gcash,ideal" {
+	if got := strings.Join(methods, ","); got != "paypal,card" {
 		t.Fatalf("methods after failed PH snapshot=%q", got)
 	}
 	ph = merged["PH"].(map[string]any)
-	if got := strings.Join(stringSlice(ph["methods"]), ","); got != "gcash" || text(ph["error"]) != "proxy timeout" {
+	if got := strings.Join(stringSlice(ph["previous_methods"]), ","); got != "gcash" || text(ph["error"]) != "proxy timeout" || len(stringSlice(ph["methods"])) != 0 {
 		t.Fatalf("PH previous methods were not preserved with latest error: %#v", ph)
 	}
 }
@@ -490,5 +672,232 @@ func TestSunnySessionPaymentProbeUnknownFilterUsesDedicatedProbeTimestamp(t *tes
 	}
 	if payload.Total != 1 || len(payload.Items) != 1 || payload.Items[0]["email"] != "unchecked@example.com" {
 		t.Fatalf("unexpected unknown probe filter result: %#v", payload)
+	}
+}
+
+func TestSunnyPaymentProbeDeduplicatesEvidenceAndAliases(t *testing.T) {
+	p := sunnyConfirmedPaymentProbe("PH", "GCash", "gcash_wallet", "GCash", "future.wallet-V3")
+	p.EvidenceSources = []string{"custom_checkout", "checkout_response"}
+	p.MethodResults = map[string]sunnyPaymentMethodResult{
+		"GCash":            {EvidenceSources: []string{"custom_checkout", "custom_checkout"}},
+		"gcash_wallet":     {EvidenceSources: []string{"checkout_response", "custom_checkout"}},
+		"future.wallet-V3": {EvidenceSources: []string{"custom_checkout"}},
+		"withdrawn":        {Classification: "unknown", EvidenceSources: []string{"checkout_response"}},
+	}
+	p.classify("PH")
+	row := p.MethodResults["gcash"]
+	if strings.Join(p.Methods, ",") != "gcash,future_wallet_v3" || strings.Join(row.RawMethods, ",") != "GCash,gcash_wallet" || strings.Join(row.EvidenceSources, ",") != "checkout_response,custom_checkout" || p.MethodResults["withdrawn"].Available != nil {
+		t.Fatalf("unexpected alias evidence: %#v", p)
+	}
+	empty := sunnyConfirmedPaymentProbe("VN")
+	empty.Decision = "payment_method_inventory_available"
+	empty.classify("VN")
+	if empty.Conclusive || empty.Decision != "payment_method_inventory_empty" {
+		t.Fatalf("empty list: %#v", empty)
+	}
+}
+
+func TestSunnyPaymentProbeMixedTaskRetainsOnlyConfirmedMethods(t *testing.T) {
+	s := newSunnySessionTestServer(t)
+	var session SunnySession
+	if err := s.db.Where("email = ?", "session@example.com").First(&session).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, country := range []string{"JP", "PL", "VN"} {
+		if err := s.db.Create(&SunnyProxy{Address: "http://" + country + ".example:8080", Country: country, PurposeTags: sunnyProxyPurposePayment, Status: "enabled", Enabled: true}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.db.Model(&SunnyAccount{}).Where("email = ?", session.Email).Updates(map[string]any{
+		"payment_probed_at": time.Now(), "payment_probe_results_json": `{"VN":{"methods":["momo"]},"GB":{"methods":["paypal"]}}`,
+		"payment_probe_methods_json": `["momo","paypal"]`, "payment_methods_json": `["momo","paypal"]`,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkFilter := func(method string, want int) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		s.sunnySessions(recorder, httptest.NewRequest(http.MethodGet, "/api/sunny/sessions?payment_methods="+method, nil), nil)
+		body := jsonMap(recorder.Body.String())
+		if recorder.Code != 200 || intValue(body["total"], -1) != want || containsString(stringSlice(body["payment_method_options"]), method) != (want > 0) {
+			t.Fatalf("filter %s: %s", method, recorder.Body.String())
+		}
+	}
+	checkFilter("paypal", 0)
+	previousProbe := sunnyProbePaymentMethods
+	sunnyProbePaymentMethods = func(ctx context.Context, _ string, country string, _ string, _ string) sunnyPaymentProbeResponse {
+		if ctx.Value(sunnyPaymentPromotionContextKey{}) != false {
+			t.Error("trial should be off by default")
+		}
+		switch country {
+		case "JP":
+			return sunnyConfirmedPaymentProbe("JP", "card", "future.wallet:v2")
+		case "VN":
+			return sunnyConfirmedPaymentProbe("VN")
+		default:
+			return sunnyPaymentProbeResponse{HTTP: 401, ErrorStage: "stripe_init", Error: "provider error"}
+		}
+	}
+	t.Cleanup(func() { sunnyProbePaymentMethods = previousProbe })
+	task, err := s.createSunnyPaymentProbeTask(map[string]any{"session_ids": []uint{session.ID}, "countries": []string{"JP", "PL", "VN"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.executeSunnyPaymentProbeTask(&task, jsonMap(task.PayloadJSON))
+	result := jsonMap(task.ResultJSON)
+	if task.SuccessCount != 1 || task.ErrorCount != 0 || intValue(result["partial"], 0) != 1 || intValue(result["detected"], -1) != 0 {
+		t.Fatalf("task: %s", task.ResultJSON)
+	}
+	item := result["items"].([]any)[0].(map[string]any)
+	for _, k := range []string{"eligible_countries", "unknown_countries", "failed_countries"} {
+		if intValue(item[k], 0) != 1 {
+			t.Fatalf("%s: %s", k, task.ResultJSON)
+		}
+	}
+	var account SunnyAccount
+	if err := s.db.Where("email = ?", session.Email).First(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+	countries := jsonMap(account.PaymentProbeResultsJSON)
+	if account.PaymentProbeMethodsJSON != `["card","future_wallet_v2"]` || strings.Join(stringSlice(countries["VN"].(map[string]any)["previous_methods"]), ",") != "momo" || countries["GB"] == nil {
+		t.Fatalf("stored countries: %#v", countries)
+	}
+	checkFilter("paypal", 0)
+	checkFilter("momo", 0)
+	checkFilter("future_wallet_v2", 1)
+	if err := s.db.First(&session, session.ID).Error; err != nil || session.AccessTokenStatus == "invalid" {
+		t.Fatalf("provider error marked token invalid: %v", err)
+	}
+}
+
+func TestSunnyNativePaymentSnapshotSkipsSavedAndUnavailable(t *testing.T) {
+	data := jsonMap(`{"checkoutSession":{
+        "orderedPaymentMethodTypes":["card","direct_card","direct.card","disabled_card","future.wallet-V3"],
+        "paymentMethodSpecs":[{"type":"card","enabled":false},{"type":"link","id":"pm_saved"}],
+        "customPaymentMethods":[{"type":"wallet", "provider":{"name":"MoMo"}}],
+        "customer":{"payment_methods":["personal"]},"history":{"payment_methods":["paypal"]}
+    }}`)
+	methods, explicit := sunnyNativePaymentSnapshot(data)
+	if !explicit || strings.Join(normalizeSunnyPaymentMethods(methods), ",") != "momo,future_wallet_v3" {
+		t.Fatalf("methods %#v", methods)
+	}
+	methods, explicit = sunnyNativePaymentSnapshot(jsonMap(`{"payment_methods":[],"checkout":{"payment_method_types":["card"]}}`))
+	if !explicit || len(methods) > 0 {
+		t.Fatalf("empty inventory ignored: %#v", methods)
+	}
+}
+
+func TestSunnyPaymentNativeRequiresStableExit(t *testing.T) {
+	for _, tc := range []struct{ after, want string }{{"JP", sunnyPaymentEligible}, {"US", sunnyPaymentEgressDeny}, {"", sunnyPaymentUnknown}} {
+		t.Run(tc.want, func(t *testing.T) {
+			created, measured := 0, 0
+			client := &http.Client{Transport: sunnyPaymentRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body := ""
+				switch {
+				case req.URL.Path == "/cdn-cgi/trace" || req.URL.Path == "/country":
+					if req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" {
+						t.Fatal("credential on exit check")
+					}
+					measured++
+					body = "loc=" + tc.after
+					if measured == 1 {
+						body = "loc=JP"
+					}
+				case req.Method == http.MethodPost:
+					created++
+					var input map[string]any
+					if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input["promo_campaign"] != nil {
+						t.Fatalf("non-promo Checkout: %v %v", input, err)
+					}
+					body = `{"checkout_session_id":"oaics_1234567890abcdef"}`
+				default:
+					body = `{"ordered_payment_method_types":["card","future.wallet-V3"],"total_summary":{"due":2800},"currency":"jpy"}`
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})}
+			p := probeSunnyPaymentNative(context.Background(), client, "example", "JP", "JPY", false)
+			p.classify("JP")
+			if p.Classification != tc.want || created != 1 || measured < 2 || (len(p.Methods) > 0) != (tc.want == sunnyPaymentEligible) || p.AmountMinor == nil || *p.AmountMinor != 2800 {
+				t.Fatalf("probe=%#v", p)
+			}
+		})
+	}
+}
+
+func TestSunnyPaymentProbeRejectsUnknownCurrencyWithoutCreatingCheckout(t *testing.T) {
+	previousProbe := sunnyProbePaymentMethods
+	sunnyProbePaymentMethods = func(context.Context, string, string, string, string) sunnyPaymentProbeResponse {
+		t.Fatal("created checkout for an unmapped currency")
+		return sunnyPaymentProbeResponse{}
+	}
+	t.Cleanup(func() { sunnyProbePaymentMethods = previousProbe })
+	p := (&Server{}).probeSunnyPaymentCountry(sunnyPaymentProbeCandidate{}, "AQ", []SunnyProxy{{Address: "http://unused.example"}})
+	if p.Classification != sunnyPaymentUnknown || p.Decision != "currency_unknown" || p.Attempts != 0 {
+		t.Fatalf("probe=%#v", p)
+	}
+}
+
+func TestSunnyPaymentProbeDoesNotRecreateCheckoutOnInterruptedWorkerResponse(t *testing.T) {
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	}))
+	defer worker.Close()
+	t.Setenv("PYTHON_WORKER_URL", worker.URL)
+	p, handled := probeSunnyPaymentMethodsViaWorker(context.Background(), "test-token", "VN", "VND", "http://vn.example", false)
+	if !handled || p.ErrorStage != "worker" || p.Retryable || p.Decision != "worker_response_invalid" {
+		t.Fatalf("ambiguous delivery must not be retried: %#v", p)
+	}
+}
+
+func TestSunnyPaymentProbeDoesNotInvalidateAcceptedSession(t *testing.T) {
+	s := newSunnySessionTestServer(t)
+	previousProbe := sunnyProbePaymentMethods
+	sunnyProbePaymentMethods = func(_ context.Context, _ string, country string, _ string, _ string) sunnyPaymentProbeResponse {
+		if country == "JP" {
+			return sunnyConfirmedPaymentProbe(country)
+		}
+		return sunnyPaymentProbeResponse{HTTP: 401, ErrorStage: "checkout", Classification: sunnyPaymentAuthInvalid}
+	}
+	t.Cleanup(func() { sunnyProbePaymentMethods = previousProbe })
+	groups := map[string][]SunnyProxy{"JP": {{Address: "http://jp.example"}}, "VN": {{Address: "http://vn.example"}}}
+	if p := s.probeSunnyPaymentAccount(sunnyPaymentProbeCandidate{}, groups); p.InvalidToken || len(p.Methods) > 0 {
+		t.Fatalf("mixed auth: %#v", p)
+	}
+	delete(groups, "JP")
+	if p := s.probeSunnyPaymentAccount(sunnyPaymentProbeCandidate{}, groups); !p.InvalidToken {
+		t.Fatalf("missing checkout authentication failure: %#v", p)
+	}
+}
+
+func TestSunnyPaymentNativeRejectsConflictingSession(t *testing.T) {
+	for _, tc := range []struct{ detail, decision string }{
+		{`{"checkout_session_id":"oaics_elsewhere"}`, "checkout_session_mismatch"},
+		{`{"livemode":false}`, "non_live_checkout"},
+		{`{"status":"expired"}`, "checkout_inactive"},
+		{`{"billingDetails":{"country":"PH"}}`, "billing_country_mismatch"},
+		{`{"billingDetails":{"currency":"VND"},"currency":"USD"}`, "billing_currency_mismatch"},
+	} {
+		t.Run(tc.decision, func(t *testing.T) {
+			client := &http.Client{Transport: sunnyPaymentRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body := tc.detail
+				if req.URL.Path == "/cdn-cgi/trace" {
+					body = "loc=VN"
+				} else if req.Method == http.MethodPost {
+					body = `{"checkout_session_id":"oaics_1234567890abcdef", "payment_method_types":["card"]}`
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})}
+			p := probeSunnyPaymentNative(context.Background(), client, "example", "VN", "VND", false)
+			p.classify("VN")
+			if p.Conclusive || len(p.Methods) > 0 || p.Decision != tc.decision || p.Classification != sunnyPaymentUnknown {
+				t.Fatalf("unexpected probe: %#v", p)
+			}
+		})
 	}
 }

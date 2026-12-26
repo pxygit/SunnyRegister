@@ -7,6 +7,7 @@ import { CountryValues, PageCheckbox, ResizableDataTable, RowActions } from "@/c
 import { FloatingPanel } from "@/components/ui/floating-panel";
 import { selectionColumn, type TableColumn } from "@/lib/table-layout";
 import { mailboxBatchPatch, mailboxEditPatch, mailboxEditValues, mailboxFiltersAfterBatch, mailboxFiltersAfterSave, type MailboxFilters } from "@/lib/mailbox-edit";
+import { paymentMethodLabel, paymentProbeRows } from "@/lib/payment-probe";
 import { useLogSize } from "@/lib/use-log-size";
 import { useDebouncedValue, useLatestList, useListView, useMailboxGroups, useSelectionRequest } from "@/lib/use-list-query";
 import { Button } from "@/components/ui/button";
@@ -191,6 +192,7 @@ function appendAccountTaskResult(kind: PersistentSessionTaskKind, task: AnyObj) 
   const items = Array.isArray(result.items) ? result.items : [];
   const summary = [
     kind === "trial-check" ? `有资格 ${Number(result.eligible || 0)}，无资格 ${Number(result.ineligible || 0)}，部分完成 ${Number(result.partial || 0)}，未确认 ${Number(result.unconfirmed || 0)} 项` :
+    kind === "payment-probe" ? `已确认 ${Number(result.detected || 0)}，部分完成 ${Number(result.partial || 0)}，未确认 ${Number(result.unknown || 0)}` :
     result.success != null ? `成功 ${Number(result.success || 0)}` : "",
     result.failed != null ? `失败 ${Number(result.failed || 0)}` : "",
     result.skipped != null ? `跳过 ${Number(result.skipped || 0)}` : "",
@@ -753,9 +755,12 @@ Object.assign(zh, {
   paymentProbe: "支付探测", paymentProbing: "探测中...", paymentProbeNoSelection: "请选择需要探测支付方式的账户",
   paymentProbeCountryTitle: "选择探测国家", paymentProbeCountryHint: "请选择本次支付方式探测使用的国家代理", paymentProbeCountryAll: "全选", paymentProbeCountryClear: "清除",
   paymentProbeCountryEmpty: "暂无可用的支付探测国家代理", paymentProbeCountryRequired: "请至少选择一个探测国家", paymentProbeStart: "开始探测",
-  paymentProbeUseTrialPromotion: "使用0元优惠", paymentProbeUseTrialPromotionTip: "启用后，Checkout 请求将携带 0 元试用优惠条件",
-  paymentProbeUnavailable: "该账户没有可用 Access Token", paymentProbeDone: "账户 {email}：探测到 {count} 种支付方式",
-  paymentProbeSummary: "支付探测完成：检测成功 {detected} 个，部分完成 {partial} 个，跳过 {skipped} 个，失败 {failed} 个",
+  paymentProbeUseTrialPromotion: "使用0元优惠", paymentProbeUseTrialPromotionTip: "仅在结账请求中附带试用优惠。应付金额不影响支付方式判定。",
+  paymentProbeUnavailable: "该账户没有可用 Access Token", paymentProbeDone: "账户 {email}：探测到 {count} 种支付方式", paymentProbeUnknown: "账户 {email} 的支付方式尚未确认，请查看国家明细",
+  paymentProbePartial: "账户 {email} 已确认 {count} 种支付方式，部分国家未确认",
+  paymentProbeExit: "出口", paymentProbePrevious: "历史记录", paymentProbeConfirmed: "已确认", paymentProbeFailed: "探测失败",
+  paymentProbeReasons: { proxy_country_mismatch: "出口国家不符", egress_unverified: "未能核实出口国家", currency_unknown: "缺少国家币种映射", billing_country_mismatch: "账单国家不符", billing_currency_mismatch: "账单币种不符", payment_method_inventory_empty: "未返回可用方式", payment_method_inventory_missing: "未返回支付方式清单", payment_method_inventory_unconfirmed: "支付方式证据不足", invalid_proxy: "代理地址无效", worker_timeout: "支付探测超时", worker_response_invalid: "探测服务响应异常", stripe_inventory_unavailable: "未取得 Stripe 支付方式清单", non_live_checkout: "缺少正式结账会话", checkout_session_mismatch: "结账会话不符", checkout_inactive: "结账会话已失效", access_token_invalid: "访问令牌无效" },
+  paymentProbeSummary: "支付探测完成：已确认 {detected} 个，未确认 {unknown} 个，部分完成 {partial} 个，跳过 {skipped} 个，失败 {failed} 个",
   allPaymentMethods: "全部支付方式", paymentMethodFilter: "支付方式筛选（同时满足）", clearPaymentMethods: "清除支付方式筛选",
   paymentMethodFilterTitle: "筛选支付方式", paymentMethodFilterAll: "全部", paymentMethodFilterClear: "清除", paymentMethodFilterEmpty: "暂无已探测支付方式", paymentMethodFilterUnknown: "未检测", paymentMethodFilterAndHint: "多选时需同时具有所选支付方式",
   loginSecretFilterTitle: "筛选登录密钥", loginSecretFilterAll: "全部", loginSecretFilterPresent: "有 LS", loginSecretFilterMissing: "无 LS",
@@ -807,9 +812,12 @@ Object.assign(en, {
   paymentProbe: "Payment Probe", paymentProbing: "Probing...", paymentProbeNoSelection: "Select accounts to probe payment methods",
   paymentProbeCountryTitle: "Select Probe Countries", paymentProbeCountryHint: "Choose the country proxies to use for this payment-method probe", paymentProbeCountryAll: "Select All", paymentProbeCountryClear: "Clear",
   paymentProbeCountryEmpty: "No enabled payment-probe country proxies are available", paymentProbeCountryRequired: "Select at least one probe country", paymentProbeStart: "Start Probe",
-  paymentProbeUseTrialPromotion: "Use Free Trial", paymentProbeUseTrialPromotionTip: "Include the free-trial promotion condition in Checkout requests",
-  paymentProbeUnavailable: "This account has no usable Access Token", paymentProbeDone: "Account {email}: detected {count} payment methods",
-  paymentProbeSummary: "Payment probe complete: {detected} succeeded, {partial} partial, {skipped} skipped, {failed} failed",
+  paymentProbeUseTrialPromotion: "Use Free Trial", paymentProbeUseTrialPromotionTip: "Include a free trial in Checkout. The amount due does not affect payment method detection.",
+  paymentProbeUnavailable: "This account has no usable Access Token", paymentProbeDone: "Account {email}: detected {count} payment methods", paymentProbeUnknown: "Payment methods for {email} are unconfirmed. Check country details.",
+  paymentProbePartial: "Confirmed {count} payment methods for {email}. Some countries are unconfirmed.",
+  paymentProbeExit: "Exit", paymentProbePrevious: "History", paymentProbeConfirmed: "Confirmed", paymentProbeFailed: "Probe failed",
+  paymentProbeReasons: { proxy_country_mismatch: "Exit country mismatch", egress_unverified: "Exit country unverified", currency_unknown: "No currency mapping", billing_country_mismatch: "Billing country mismatch", billing_currency_mismatch: "Billing currency mismatch", payment_method_inventory_empty: "No available methods returned", payment_method_inventory_missing: "No payment method list returned", payment_method_inventory_unconfirmed: "Payment methods unverified", invalid_proxy: "Invalid proxy address", worker_timeout: "Payment probe timed out", worker_response_invalid: "Invalid probe service response", stripe_inventory_unavailable: "Stripe payment method list unavailable", non_live_checkout: "No live checkout session", checkout_session_mismatch: "Checkout session mismatch", checkout_inactive: "Checkout session no longer active", access_token_invalid: "Invalid access token" },
+  paymentProbeSummary: "Payment probe complete: {detected} confirmed, {unknown} unconfirmed, {partial} partial, {skipped} skipped, {failed} failed",
   allPaymentMethods: "All Payment Methods", paymentMethodFilter: "Payment methods (match all)", clearPaymentMethods: "Clear payment method filters",
 });
 
@@ -3696,19 +3704,47 @@ function TrialEligibilityBadge({ t, row }: { t: AnyObj; row: AnyObj }) {
     : row.trial_eligibility === "ineligible" ? <span className="font-semibold text-red-500">{t.trialIneligible}</span> : <span className="text-slate-400">-</span>;
   return <CountryValues results={row.trial_country_results} positive={t.trialEligibleCountries} negative={t.trialIneligibleCountries} fallback={fallback}/>;
 }
-const PAYMENT_METHOD_LABELS: Record<string,string> = {paypal:"PayPal",card:"Card",link:"Link",gcash:"GCash",gopay:"GoPay",kakao_pay:"Kakao Pay",nicepay:"Nicepay",ideal:"iDEAL",momo:"MoMo",twint:"TWINT",pix:"PIX",upi:"UPI",paynow:"PayNow",grabpay:"GrabPay",fpx:"FPX",promptpay:"PromptPay",paypay:"PayPay",konbini:"Konbini",boleto:"Boleto",blik:"BLIK",p24:"P24",mb_way:"MB WAY"};
-function paymentMethodLabel(value: any) {
-  const key=String(value||"").trim().toLowerCase();
-  return PAYMENT_METHOD_LABELS[key] || key.replace(/_/g," ").replace(/\b\w/g,(char)=>char.toUpperCase());
-}
-function paymentProbeTitle(row: AnyObj) {
-  const summary=String(row.payment_probe_error || "").trim();
-  const countryDetails=Object.entries(row.payment_probe_results||{}).map(([country,detail]:[string,any])=>`${country}: ${(detail?.methods||[]).map(paymentMethodLabel).join(", ") || detail?.error || "-"}`);
-  return Array.from(new Set([summary,...countryDetails].filter(Boolean))).join("\n");
-}
-function PaymentMethodsBadge({ row }: { row: AnyObj }) {
-  if (!Array.isArray(row.payment_methods) || !row.payment_methods.length) return <span className="text-slate-400">-</span>;
-  return <BadgeSummary labels={row.payment_methods.map(paymentMethodLabel)} summary={paymentProbeTitle(row)}/>;
+function PaymentMethodsBadge({ t, row }: { t: AnyObj; row: AnyObj }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const countries = paymentProbeRows(row.payment_probe_results);
+  const stored = Array.isArray(row.payment_methods) ? row.payment_methods.map(paymentMethodLabel) : [];
+  if (!countries.length) {
+    if (stored.length) return <BadgeSummary labels={stored} summary={row.payment_probe_error}/>;
+    return <span className="text-slate-400" title={row.payment_probe_error}>{row.payment_probed_at ? t.trialUnconfirmed : "-"}</span>;
+  }
+  const confirmed = new Set(countries.flatMap(entry => entry.methods));
+  const methods = [...new Set<string>([...stored.filter((name: string) => confirmed.has(name)), ...confirmed])];
+  const statusText: Record<string, string> = { eligible: t.paymentProbeConfirmed, unknown: t.trialUnconfirmed, failed: t.paymentProbeFailed, legacy: t.paymentProbePrevious };
+  const partial = methods.length > 0 && countries.some(item => item.state !== "eligible");
+  const historyOnly = countries.every(item => item.state === "legacy");
+  const fallback = historyOnly ? t.paymentProbePrevious
+    : countries.every(item => item.state === "failed") ? t.paymentProbeFailed : t.trialUnconfirmed;
+  const summary = methods.length ? methods[0] + (methods.length > 1 ? ` +${methods.length - 1}` : "") : fallback;
+  const title = countries.map(entry => `${entry.country} · ${entry.methods.join(", ") || statusText[entry.state]}`).join("\n");
+  return <>
+    <button type="button" ref={anchor} className={cn("sr-trial-summary", partial ? "is-partial" : methods.length ? "is-eligible" : "is-unknown")}
+      title={title} aria-label={`${t.paymentMethods} · ${summary}`} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      <span className="truncate">{summary}</span>
+    </button>
+    {open && <FloatingPanel anchor={anchor} width={340} align="center" label={t.paymentMethods} className="sr-trial-detail-popover" onClose={() => setOpen(false)}>
+      <div className="sr-trial-detail-head"><strong>{t.paymentMethods}</strong><span>{partial ? t.trialPartial : methods.length ? t.paymentProbeConfirmed : fallback}</span></div>
+      <div className="sr-trial-detail-list">{countries.map(entry => {
+        const reason = t.paymentProbeReasons?.[entry.decision || ""] || entry.error;
+        const route = [entry.country, entry.exit && `${t.paymentProbeExit} ${entry.exit}`, entry.currency, entry.kind !== "unknown" && entry.kind].filter(Boolean).join(" · ");
+        return <div key={entry.country} className="sr-trial-detail-offer">
+          <strong>{route}</strong>
+          {entry.state !== "legacy" && <div className="sr-trial-detail-countries">
+            {entry.methods.length ? entry.methods.map(method => {
+              const info = entry.evidence.find(item => item.label === method);
+              return <span key={method} className="sr-trial-detail-country is-eligible [overflow-wrap:anywhere]" title={[info?.raw, info?.sources].filter(Boolean).join(" · ")}>{method}</span>;
+            }) : <span className="sr-trial-detail-country is-unknown [overflow-wrap:anywhere]" title={entry.error}>{reason || statusText[entry.state]}</span>}
+          </div>}
+          {entry.previous.length > 0 && <p className="sr-trial-detail-note [overflow-wrap:anywhere]">{!historyOnly && `${t.paymentProbePrevious} · `}{entry.previous.join(", ")}</p>}
+        </div>;
+      })}</div>
+    </FloatingPanel>}
+  </>;
 }
 function BadgeSummary({ labels, summary }: { labels: string[]; summary?: string }) {
   const [open, setOpen] = useState(false);
@@ -4157,10 +4193,11 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
       const result=task.result||{};
       if (row) {
         const item=(result.items||[]).find((entry:AnyObj)=>Number(entry.session_id)===Number(row.id));
-        if (item?.status==="detected" || item?.status==="partial") notify(item?.status==="partial"?"fail":"ok",template(t.paymentProbeDone,{email:row.email,count:Array.isArray(item.payment_methods)?item.payment_methods.length:0}));
+        if (item?.status==="unknown") notify("fail",template(t.paymentProbeUnknown,{email:row.email}));
+        else if (item?.status==="detected" || item?.status==="partial") notify(item?.status==="partial"?"fail":"ok",template(item.status==="partial"?t.paymentProbePartial:t.paymentProbeDone,{email:row.email,count:Array.isArray(item.payment_methods)?item.payment_methods.length:0}));
         else notify("fail",item?.error||item?.message||task.error||t.failed);
       } else {
-        notify(Number(result.failed||0)===Number(result.requested||0)?"fail":"ok",template(t.paymentProbeSummary,{detected:Number(result.detected||0),partial:Number(result.partial||0),skipped:Number(result.skipped||0),failed:Number(result.failed||0)}));
+        notify(Number(result.detected||0)+Number(result.partial||0)>0?"ok":"fail",template(t.paymentProbeSummary,{detected:Number(result.detected||0),unknown:Number(result.unknown||0),partial:Number(result.partial||0),skipped:Number(result.skipped||0),failed:Number(result.failed||0)}));
       }
       await load();
     } catch(e:any) { notify("fail",e.message||String(e)); }
@@ -4400,7 +4437,7 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
           const sub2ImportView=sub2ImportViewForSession(persistentTasks,s);
           const renewalView=renewalViewForSession(persistentTasks,s);
           return <Fragment key={s.id}>
-            <tr><td><input type="checkbox" aria-label={s.email} checked={selectedIds.has(s.id)} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,s.id])) : selected.filter((id)=>id!==s.id))}/></td><td title={s.email}>{s.email}</td><td title={s.rebind_email || "-"}>{s.rebind_email || "-"}</td><td title={s.group_name || "-"}>{s.group_name || "-"}</td><td><StatusBadge t={t} status={s.status || "已注册"} /></td><td><PlanTypeBadge value={s.plan_type} /></td><td>{s.has_login_secret ? <button className="sr-session-field-button" disabled={lsLoading} onClick={()=>void copySessionField(s,"login_secret")}>{lsLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "LS"}</button> : "-"}</td><td>{s.has_secret_key ? <button className="sr-session-field-button" disabled={skLoading} onClick={()=>void copySessionField(s,"secret_key")}>{skLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "SK"}</button> : "-"}</td><td>{s.has_access_token ? <button className="sr-session-field-button" disabled={atLoading} onClick={()=>void copySessionField(s,"access_token")}>{atLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "AT"}</button> : "-"}</td><td>{s.has_refresh_token ? <button className="sr-session-field-button" disabled={rtLoading} onClick={()=>void copySessionField(s,"refresh_token")}>{rtLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "RT"}</button> : <button className="sr-session-field-button text-slate-400" disabled={acquiringRT} title={t.acquiringRT} onClick={()=>void acquireRefreshToken(s)}>{acquiringRT ? <Loader2 className="h-4 w-4 animate-spin"/> : t.acquireRT}</button>}</td><td><TrialOfferBadges t={t} row={s}/></td><td><PaymentMethodsBadge row={s}/></td><td><AccessTokenState t={t} row={s} onOpen={setFailureDetail}/></td><td><HealthCheckState t={t} row={s} onOpen={setFailureDetail}/></td><td><RowActions label={s.email} busy={refreshing || checkingAT || checkingHealth || checkingSubscription || checkingTrial || probingPayment || importingSub2 || rebinding || addingLoginSecretSessionIds.includes(Number(s.id))}>
+            <tr><td><input type="checkbox" aria-label={s.email} checked={selectedIds.has(s.id)} onChange={(e)=>setSelected(e.target.checked ? Array.from(new Set([...selected,s.id])) : selected.filter((id)=>id!==s.id))}/></td><td title={s.email}>{s.email}</td><td title={s.rebind_email || "-"}>{s.rebind_email || "-"}</td><td title={s.group_name || "-"}>{s.group_name || "-"}</td><td><StatusBadge t={t} status={s.status || "已注册"} /></td><td><PlanTypeBadge value={s.plan_type} /></td><td>{s.has_login_secret ? <button className="sr-session-field-button" disabled={lsLoading} onClick={()=>void copySessionField(s,"login_secret")}>{lsLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "LS"}</button> : "-"}</td><td>{s.has_secret_key ? <button className="sr-session-field-button" disabled={skLoading} onClick={()=>void copySessionField(s,"secret_key")}>{skLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "SK"}</button> : "-"}</td><td>{s.has_access_token ? <button className="sr-session-field-button" disabled={atLoading} onClick={()=>void copySessionField(s,"access_token")}>{atLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "AT"}</button> : "-"}</td><td>{s.has_refresh_token ? <button className="sr-session-field-button" disabled={rtLoading} onClick={()=>void copySessionField(s,"refresh_token")}>{rtLoading ? <Loader2 className="h-4 w-4 animate-spin"/> : "RT"}</button> : <button className="sr-session-field-button text-slate-400" disabled={acquiringRT} title={t.acquiringRT} onClick={()=>void acquireRefreshToken(s)}>{acquiringRT ? <Loader2 className="h-4 w-4 animate-spin"/> : t.acquireRT}</button>}</td><td><TrialOfferBadges t={t} row={s}/></td><td><PaymentMethodsBadge t={t} row={s}/></td><td><AccessTokenState t={t} row={s} onOpen={setFailureDetail}/></td><td><HealthCheckState t={t} row={s} onOpen={setFailureDetail}/></td><td><RowActions label={s.email} busy={refreshing || checkingAT || checkingHealth || checkingSubscription || checkingTrial || probingPayment || importingSub2 || rebinding || addingLoginSecretSessionIds.includes(Number(s.id))}>
                 <button className="sr-link" onClick={()=>exp([s.id],"sub")}><Download size={16} aria-hidden="true"/>{t.export}</button>
                 <button className="sr-link inline-flex items-center gap-1" disabled={checkingHealth} onClick={()=>runHealthCheck([s.id],s)}>{checkingHealth ? <Loader2 className="inline h-4 w-4 animate-spin"/> : <Activity className="inline h-4 w-4"/>}{checkingHealth ? t.healthChecking : t.healthCheck}</button>
                 <button className="sr-link inline-flex items-center gap-1" disabled={refreshing || checkingAT} onClick={()=>refreshAccessTokens([s.id],s)}>{refreshing || checkingAT ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}{t.updateAT}</button>

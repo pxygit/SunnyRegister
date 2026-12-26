@@ -30,6 +30,14 @@ func sunnySessionPaymentMethods(raw string) []string {
 	return methods
 }
 
+// The old probe also persisted a flat list, but it had no exit evidence.
+// Keep that data in the country details. Use the materialized union only
+// after a measured probe has recomputed it, for both options and matches.
+const sunnyPaymentMethodsColumn = `CASE
+    WHEN payment_probed_at IS NULL THEN payment_methods_json
+    WHEN payment_probe_methods_json <> '[]' AND payment_probe_results_json LIKE '%"egress_verified"%' THEN payment_probe_methods_json
+    ELSE '[]' END`
+
 func (f sunnySessionFilters) active() bool {
 	return f.status != "" || f.plan != "" || f.trial != "" || f.offer != "" || len(f.countries) != 0 || len(f.methods) != 0
 }
@@ -43,7 +51,7 @@ func (f sunnySessionFilters) matchingIDs(query *gorm.DB, order string) ([]uint, 
 		fields += ", trial_country_results_json"
 	}
 	if len(f.methods) > 0 {
-		fields += ", CASE WHEN payment_probed_at IS NULL THEN payment_methods_json ELSE payment_probe_methods_json END AS methods"
+		fields += ", " + sunnyPaymentMethodsColumn + " AS methods"
 	}
 	var candidates []struct {
 		SessionID, MailboxID                                              uint

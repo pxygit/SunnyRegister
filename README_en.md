@@ -44,6 +44,14 @@ SunnyRegister provides a unified web console for managing mailboxes, phone numbe
 - Payment Management includes GoPay, MoMo, PayPal, direct card payments and [Protocol Pay](./docs/paycore.md). Protocol Pay uses a separate PayCore v1 service for quotes, order submission, status updates and cancellation.
 - Simplified Chinese / English and Light / Dark modes
 
+### Payment methods by country
+
+Enable proxies tagged for payment probes and check their country assignments. In Account Management, select one or more accounts, choose Payment Probe, then select the countries to check. Use Free Trial starts off each time. Enabling it includes a promotion in the request. A zero, positive or missing amount does not change the method verdict.
+
+Open the Payment Methods cell to inspect the measured exit, currency, checkout type and methods for each country. The probe creates a Plus checkout session and reads its published methods without submitting a payment. A listed method does not guarantee transaction approval. New provider identifiers remain searchable. Hover over a method to inspect its original identifier and source.
+
+If the exit cannot be verified, the country differs or the inventory is inconclusive, previously reported methods for that country appear only as history. Unselected countries retain their results. Task counts cover only the current selection. Update both the Go service and Python worker together and probe legacy country records again to verify their exits.
+
 ## Supported Platforms
 
 - Windows 10/11
