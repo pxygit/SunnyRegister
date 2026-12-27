@@ -829,11 +829,14 @@ zh.restartRequired = "配置已保存，后续新任务立即生效";
 Object.assign(zh as AnyObj, {
   concurrencySettings: "批量功能并发",
   concurrency: "并发量",
+  batchHealthConcurrency: "测活",
+  renewalConcurrency: "续期",
+  batchConcurrencyHint: "测活并发用于批量测活和续期前验活；续期并发仅用于实际 AT 续期。定时任务使用各自的执行并发量。",
   rebindConcurrency: "换绑",
   sub2ImportConcurrency: "反代",
   trialConcurrency: "试用",
-  paymentProbeConcurrency: "支付探测（账户）",
-  paymentCountryConcurrency: "支付探测（国家）",
+  paymentProbeConcurrency: "支付探测",
+  paymentCountryConcurrency: "每个账户的国家并发",
   addLSConcurrency: "添加LS",
   atConcurrency: "执行并发量",
   healthConcurrency: "执行并发量",
@@ -844,11 +847,14 @@ en.restartRequired = "Configuration saved and will apply to newly created tasks"
 Object.assign(en as AnyObj, {
   concurrencySettings: "Batch Concurrency",
   concurrency: "Concurrency",
+  batchHealthConcurrency: "Health Check",
+  renewalConcurrency: "Renewal",
+  batchConcurrencyHint: "Health check concurrency applies to batch checks and pre-renewal checks. Renewal concurrency applies to AT recovery. Scheduled tasks use their own concurrency settings.",
   rebindConcurrency: "Rebind",
   sub2ImportConcurrency: "Reverse Proxy",
   trialConcurrency: "Trial",
-  paymentProbeConcurrency: "Payment Probe (Accounts)",
-  paymentCountryConcurrency: "Payment Probe (Countries)",
+  paymentProbeConcurrency: "Payment Probe",
+  paymentCountryConcurrency: "Countries per Account",
   addLSConcurrency: "Add LS",
   atConcurrency: "Task Concurrency",
   healthConcurrency: "Task Concurrency",
@@ -4614,15 +4620,16 @@ function MaintenanceSettingsModal({t,notify,onClose}:{t:typeof zh;notify:(type:"
   const setNumber=(key:string,value:string)=>setForm({...form,[key]:Number(value)});
   const scheduleSection=(prefix:"health"|"at",title:string,concurrencyKey:string)=><div className="sr-maintenance-section"><div className="flex items-center justify-between gap-3"><strong>{title}</strong><button type="button" className={cn("sr-switch-only",form[`${prefix}_enabled`]&&"on")} onClick={()=>setForm({...form,[`${prefix}_enabled`]:!form[`${prefix}_enabled`]})}><span/></button></div><div className="mt-4 grid gap-4 md:grid-cols-3"><div><Label>{t.scheduleTime}</Label><Input type="time" value={form[`${prefix}_time`]||""} onChange={(e)=>setForm({...form,[`${prefix}_time`]:e.target.value})}/></div><div><Label>{t.scheduleFrequency}</Label><Input type="number" min={1} max={720} value={form[`${prefix}_frequency_hours`]||24} onChange={(e)=>setNumber(`${prefix}_frequency_hours`,e.target.value)}/></div><div><Label>{labels[`${prefix}Concurrency`]}</Label><Input type="number" min={1} value={form[concurrencyKey]||1} onChange={(e)=>setNumber(concurrencyKey,e.target.value)}/></div></div></div>;
   const concurrencyFields=[
-    ["rebind_concurrency",labels.rebindConcurrency],
-    ["sub2_import_concurrency",labels.sub2ImportConcurrency],
+    ["batch_health_concurrency",labels.batchHealthConcurrency],
+    ["renewal_concurrency",labels.renewalConcurrency],
     ["trial_concurrency",labels.trialConcurrency],
     ["payment_probe_concurrency",labels.paymentProbeConcurrency],
-    ["payment_country_concurrency",labels.paymentCountryConcurrency],
-    ["add_ls_concurrency",labels.addLSConcurrency],
     ["subscription_concurrency",labels.subscriptionConcurrency],
+    ["add_ls_concurrency",labels.addLSConcurrency],
+    ["rebind_concurrency",labels.rebindConcurrency],
+    ["sub2_import_concurrency",labels.sub2ImportConcurrency],
   ] as const;
-  return <PagePortal><div className="sr-modal-mask"><div className="sr-modal sr-feature-config-modal relative"><ListLoadingOverlay loading={loading} label={t.loadingData}/><div className="sr-modal-head"><h3>{t.maintenanceSettings}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div><div className="sr-modal-body space-y-4">{scheduleSection("health",t.healthSchedule,"health_concurrency")}{scheduleSection("at",t.atSchedule,"at_concurrency")}<section className="sr-maintenance-section"><strong>{labels.concurrencySettings}</strong><div className="sr-feature-concurrency-grid mt-4">{concurrencyFields.map(([key,label])=><div key={key}><Label>{label}</Label><Input type="number" min={1} value={form[key]||1} onChange={(e)=>setNumber(key,e.target.value)}/></div>)}</div></section></div><div className="sr-modal-foot"><button onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={loading} onClick={save}><Save className="mr-2 h-4 w-4"/>{t.saveSettings}</Button></div></div></div></PagePortal>;
+  return <PagePortal><div className="sr-modal-mask"><div className="sr-modal sr-feature-config-modal relative"><ListLoadingOverlay loading={loading} label={t.loadingData}/><div className="sr-modal-head"><h3>{t.maintenanceSettings}</h3><button type="button" aria-label={t.close} onClick={onClose}><X className="h-5 w-5"/></button></div><div className="sr-modal-body space-y-4">{scheduleSection("health",t.healthSchedule,"health_concurrency")}{scheduleSection("at",t.atSchedule,"at_concurrency")}<section className="sr-maintenance-section"><strong>{labels.concurrencySettings}</strong><p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">{labels.batchConcurrencyHint}</p><div className="sr-feature-concurrency-grid mt-4">{concurrencyFields.map(([key,label])=><div key={key}><Label>{label}</Label><Input aria-label={label} type="number" min={1} value={form[key]||1} onChange={(e)=>setNumber(key,e.target.value)}/>{key==="payment_probe_concurrency" && <div className="mt-3"><Label>{labels.paymentCountryConcurrency}</Label><Input aria-label={labels.paymentCountryConcurrency} type="number" min={1} value={form.payment_country_concurrency||1} onChange={(e)=>setNumber("payment_country_concurrency",e.target.value)}/></div>}</div>)}</div></section></div><div className="sr-modal-foot"><button onClick={onClose}>{t.cancel}</button><Button className="ml-3 rounded-xl bg-emerald-600 px-6 !text-white hover:bg-emerald-700" disabled={loading} onClick={save}><Save className="mr-2 h-4 w-4"/>{t.saveSettings}</Button></div></div></div></PagePortal>;
 }
 
 function logModuleLabel(t: typeof zh, module: string) {

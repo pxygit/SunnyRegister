@@ -1742,6 +1742,7 @@ func TestSunnyMaintenanceCPUDefaultsUseResourceTiers(t *testing.T) {
 		"payment_probe_concurrency":   2,
 		"payment_country_concurrency": 2, "add_ls_concurrency": 3,
 		"at_concurrency": 2, "health_concurrency": 4, "subscription_concurrency": 3,
+		"batch_health_concurrency": 4, "renewal_concurrency": 2,
 	}
 	for key, expected := range want {
 		if got := intValue(config[key], 0); got != expected {

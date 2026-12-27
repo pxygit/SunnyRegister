@@ -377,6 +377,65 @@ class RefreshSessionTests(unittest.TestCase):
         self.assertEqual(peak, 3)
         self.assertEqual(db.updates[-1]["progress_current"], 4)
 
+    def test_probe_and_recovery_pools_have_independent_concurrency(self):
+        class ParallelDB:
+            task_id = "independent-phase-limits"
+
+            def fetch_accounts(self, _ids=None):
+                return [{"id": i, "email": f"user{i}@example.com"} for i in range(1, 5)]
+
+            def event(self, *_args, **_kwargs):
+                pass
+
+            def cancel_requested(self):
+                return False
+
+            def update_task(self, **_kwargs):
+                pass
+
+        for probe_limit, recovery_limit in [(3, 1), (1, 3)]:
+            with self.subTest(probe=probe_limit, recovery=recovery_limit):
+                lock = threading.Lock()
+                active = {"probe": 0, "recovery": 0}
+                peak = {"probe": 0, "recovery": 0}
+                limits = {"probe": probe_limit, "recovery": recovery_limit}
+                ready = {name: threading.Event() for name in limits}
+
+                def run_phase(name):
+                    with lock:
+                        active[name] += 1
+                        peak[name] = max(peak[name], active[name])
+                        if active[name] == limits[name]:
+                            ready[name].set()
+                    try:
+                        self.assertTrue(ready[name].wait(2), f"{name} did not reach configured concurrency")
+                        time.sleep(0.01)
+                    finally:
+                        with lock:
+                            active[name] -= 1
+
+                def probe(*_args, **_kwargs):
+                    run_phase("probe")
+                    return {"status": "invalid"}
+
+                def recover(_task, _payload, account_id, index, _total):
+                    # Recovery cannot start until every precheck has finished.
+                    self.assertEqual(active["probe"], 0)
+                    run_phase("recovery")
+                    return index, 1, [], [{"email": f"user{account_id}@example.com"}]
+
+                with (
+                    patch.object(worker, "probe_access_token", side_effect=probe),
+                    patch.object(worker, "_refresh_sessions_isolated", side_effect=recover),
+                ):
+                    ok, errors, items = worker._refresh_sessions(
+                        ParallelDB(),
+                        {"account_ids": [1, 2, 3, 4], "probe_concurrency": probe_limit,
+                         "concurrency": recovery_limit, "proxy_enabled": False},
+                    )
+                self.assertEqual((ok, errors, len(items)), (4, [], 4))
+                self.assertEqual(peak, limits)
+
     def test_renewal_worker_pool_refills_a_freed_slot_immediately(self):
         class ParallelDB:
             task_id = "renewal-refill-task"

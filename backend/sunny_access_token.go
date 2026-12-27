@@ -54,7 +54,7 @@ func (s *Server) createSunnyAccessTokenRenewalTask(sourceTask *Task, source stri
 	concurrency := s.sunnyATConcurrency()
 	refreshPayload := s.sunnyTaskProxySnapshot(map[string]any{
 		"account_ids": accountIDs, "automatic": true, "source": source, "source_task_id": sourceTask.ID,
-		"execution_mode": "protocol", "protocol_challenge_strategy": "sentinel_protocol", "registration_stage": "register_only", "concurrency": concurrency,
+		"execution_mode": "protocol", "protocol_challenge_strategy": "sentinel_protocol", "registration_stage": "register_only", "concurrency": concurrency, "probe_concurrency": s.sunnyBatchHealthCheckConcurrency(),
 	})
 	probeProxies := map[string]string{}
 	probeProxyCandidates := map[string][]string{}
@@ -112,13 +112,15 @@ type sunnyConcurrencyConfigSpec struct {
 }
 
 var sunnyConcurrencyConfigSpecs = []sunnyConcurrencyConfigSpec{
+	{Key: "batch_health_concurrency", EnvKey: "SUNNY_BATCH_HEALTHCHECK_CONCURRENCY"},
+	{Key: "renewal_concurrency", EnvKey: "SUNNY_AT_RENEWAL_CONCURRENCY"},
 	{Key: "rebind_concurrency"},
 	{Key: "sub2_import_concurrency"},
 	{Key: "trial_concurrency", EnvKey: "SUNNY_TRIAL_CONCURRENCY"},
 	{Key: "payment_probe_concurrency", EnvKey: "SUNNY_PAYMENT_PROBE_CONCURRENCY"},
 	{Key: "payment_country_concurrency", EnvKey: "SUNNY_PAYMENT_PROBE_COUNTRY_CONCURRENCY"},
 	{Key: "add_ls_concurrency"},
-	{Key: "at_concurrency", EnvKey: "SUNNY_AT_RENEWAL_CONCURRENCY"},
+	{Key: "at_concurrency", EnvKey: "SUNNY_ATCHECK_CONCURRENCY"},
 	{Key: "health_concurrency", EnvKey: "SUNNY_HEALTHCHECK_CONCURRENCY"},
 	{Key: "subscription_concurrency", EnvKey: "SUNNY_SUBSCRIPTION_CONCURRENCY"},
 }
@@ -142,6 +144,8 @@ func defaultSunnyMaintenanceConfigForCPU(cpu int) map[string]any {
 		"at_enabled":                  true,
 		"at_time":                     "06:30",
 		"at_frequency_hours":          24,
+		"batch_health_concurrency":    sunnyScaledConcurrency(cpu, 1, 1),
+		"renewal_concurrency":         sunnyScaledConcurrency(cpu, 1, 2),
 		"rebind_concurrency":          sunnyScaledConcurrency(cpu, 3, 4),
 		"sub2_import_concurrency":     sunnyScaledConcurrency(cpu, 1, 1),
 		"trial_concurrency":           sunnyScaledConcurrency(cpu, 1, 1),
@@ -160,6 +164,14 @@ func defaultSunnyMaintenanceConfig() map[string]any {
 
 func normalizeSunnyMaintenanceConfig(value map[string]any) (map[string]any, error) {
 	config := mergeConfig(defaultSunnyMaintenanceConfig(), value)
+	// Preserve the existing limits when splitting old shared settings. Once
+	// saved, batch and scheduled limits can be changed independently.
+	if _, exists := value["batch_health_concurrency"]; !exists {
+		config["batch_health_concurrency"] = config["health_concurrency"]
+	}
+	if _, exists := value["renewal_concurrency"]; !exists {
+		config["renewal_concurrency"] = config["at_concurrency"]
+	}
 	delete(config, "checkout_probe_concurrency")
 	for _, key := range []string{"health_time", "at_time"} {
 		textValue := strings.TrimSpace(text(config[key]))
@@ -188,7 +200,7 @@ func normalizeSunnyMaintenanceConfig(value map[string]any) (map[string]any, erro
 }
 
 func (s *Server) loadSunnyMaintenanceConfig() map[string]any {
-	config, err := normalizeSunnyMaintenanceConfig(s.sunnyGetConfig(sunnyCfgMaintenance, defaultSunnyMaintenanceConfig()))
+	config, err := normalizeSunnyMaintenanceConfig(s.sunnyGetConfig(sunnyCfgMaintenance, map[string]any{}))
 	if err != nil {
 		log.Printf("invalid account maintenance config, using defaults: %v", err)
 		return defaultSunnyMaintenanceConfig()
@@ -218,7 +230,7 @@ func (s *Server) sunnyConfiguredConcurrency(key, envKey string) int {
 }
 
 func (s *Server) sunnyATConcurrency() int {
-	return s.sunnyConfiguredConcurrency("at_concurrency", "SUNNY_AT_RENEWAL_CONCURRENCY")
+	return s.sunnyConfiguredConcurrency("renewal_concurrency", "SUNNY_AT_RENEWAL_CONCURRENCY")
 }
 
 func (s *Server) sunnyAddLSConcurrency() int {
@@ -236,7 +248,7 @@ func (s *Server) sunnySub2ImportConcurrency() int {
 func (s *Server) sunnyMaintenanceConfigHandler(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		config, err := normalizeSunnyMaintenanceConfig(s.sunnyGetConfig(sunnyCfgMaintenance, defaultSunnyMaintenanceConfig()))
+		config, err := normalizeSunnyMaintenanceConfig(s.sunnyGetConfig(sunnyCfgMaintenance, map[string]any{}))
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -494,8 +506,11 @@ func compactATProbeDetail(status int, payload map[string]any, body []byte) strin
 	return fmt.Sprintf("HTTP %d, %s", status, preview)
 }
 
-func (s *Server) sunnyAccessTokenCheckConcurrency() int {
-	return s.sunnyConfiguredConcurrency("at_concurrency", "SUNNY_ATCHECK_CONCURRENCY")
+func (s *Server) sunnyAccessTokenCheckConcurrency(scheduled bool) int {
+	if scheduled {
+		return s.sunnyConfiguredConcurrency("at_concurrency", "SUNNY_ATCHECK_CONCURRENCY")
+	}
+	return s.sunnyBatchHealthCheckConcurrency()
 }
 
 func (s *Server) sunnyAccessTokenCandidates(ids []uint, scheduled bool) ([]sunnyAccessTokenCandidate, int, error) {
@@ -597,7 +612,7 @@ func (s *Server) executeSunnyAccessTokenCheckTask(task *Task, payload map[string
 		ownerBySession[candidate.SessionID] = sunnyHealthCandidate{SessionID: candidate.SessionID, AccountID: candidate.AccountID, MailboxID: candidate.MailboxID, Email: candidate.Email, AccessToken: candidate.AccessToken, SessionJSON: candidate.SessionJSON}
 	}
 	items := make([]any, 0, len(candidates))
-	concurrency := s.sunnyAccessTokenCheckConcurrency()
+	concurrency := s.sunnyAccessTokenCheckConcurrency(boolValue(payload["scheduled"], false))
 	results := streamSunnyWorkerPoolContext(ctx, candidates, concurrency, func(candidate sunnyAccessTokenCandidate) sunnyAccessTokenResult {
 		meter := &sunnyTrafficMeter{}
 		status, probeErr := s.sunnyProbeAccountLivenessForAccountContext(ctx, candidate.AccessToken, sunnyChatGPTAccountID(candidate.AccessToken, candidate.SessionJSON), candidate.Email, s.sunnyPurposeProxyURL(sunnyProxyPurposeCommerce, candidate.Email, ""), meter)

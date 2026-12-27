@@ -45,6 +45,10 @@ type sunnyHealthCandidate struct {
 	HealthCheckStatus string
 }
 
+func (s *Server) sunnyBatchHealthCheckConcurrency() int {
+	return s.sunnyConfiguredConcurrency("batch_health_concurrency", "SUNNY_BATCH_HEALTHCHECK_CONCURRENCY")
+}
+
 func (s *Server) sunnyHealthCheckConcurrency() int {
 	return s.sunnyConfiguredConcurrency("health_concurrency", "SUNNY_HEALTHCHECK_CONCURRENCY")
 }
@@ -142,7 +146,11 @@ func (s *Server) executeSunnyAccountHealthCheckTask(task *Task, payload map[stri
 		Detail    string
 		CheckedAt time.Time
 	}
-	results := streamSunnyWorkerPoolContext(ctx, candidates, s.sunnyHealthCheckConcurrency(), func(candidate sunnyHealthCandidate) healthOutcome {
+	concurrency := s.sunnyBatchHealthCheckConcurrency()
+	if boolValue(payload["scheduled"], false) {
+		concurrency = s.sunnyHealthCheckConcurrency()
+	}
+	results := streamSunnyWorkerPoolContext(ctx, candidates, concurrency, func(candidate sunnyHealthCandidate) healthOutcome {
 		now := time.Now()
 		token := firstText(candidate.AccessToken, sunnyAccessTokenFromSessionJSON(candidate.SessionJSON))
 		outcome := healthOutcome{Candidate: candidate, CheckedAt: now}

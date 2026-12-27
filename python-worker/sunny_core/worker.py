@@ -2912,6 +2912,8 @@ def _refresh_sessions(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[s
     accounts = db.fetch_accounts(_ids(payload.get("account_ids")) or None)
     requested = int(payload.get("concurrency") or os.getenv("SUNNY_AT_RENEWAL_CONCURRENCY") or 3)
     concurrency = max(1, min(requested, len(accounts)))
+    requested_probe = int(payload.get("probe_concurrency") or os.getenv("SUNNY_BATCH_HEALTHCHECK_CONCURRENCY") or requested)
+    probe_concurrency = max(1, min(requested_probe, len(accounts)))
     if not accounts:
         return 0, [], []
     candidates = _proxy_pool_candidates(payload) if payload.get("proxy_enabled") is not False else []
@@ -2929,8 +2931,8 @@ def _refresh_sessions(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[s
             current["_proxy_unavailable"] = True
         probe_payloads[account_id] = current
     db.event(
-        f"[系统] AT续期采用两阶段并发：先验活 {len(accounts)} 个账户，再仅恢复确认失效账户；并发数 {concurrency}",
-        detail={"scope": "global", "concurrency": concurrency, "total": len(accounts), "operation": "access_token_renewal", "strategy": "probe_then_recover_then_verify"},
+        f"[系统] AT续期采用两阶段并发：先验活 {len(accounts)} 个账户，再仅恢复确认失效账户；验活并发 {probe_concurrency}，续期并发 {concurrency}",
+        detail={"scope": "global", "concurrency": concurrency, "probe_concurrency": probe_concurrency, "total": len(accounts), "operation": "access_token_renewal", "strategy": "probe_then_recover_then_verify"},
     )
     success = 0
     completed = 0
@@ -2965,7 +2967,7 @@ def _refresh_sessions(db: SunnyDB, payload: dict[str, Any]) -> tuple[int, list[s
         return {**spec, "probe": result}
 
     probe_results: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="sunny-at-probe") as pool:
+    with ThreadPoolExecutor(max_workers=probe_concurrency, thread_name_prefix="sunny-at-probe") as pool:
         futures = {pool.submit(probe_existing, spec): spec for spec in probe_specs}
         for future in futures:
             ensure_active = getattr(db, "ensure_not_cancelled", None)
