@@ -108,6 +108,14 @@ func (s *Server) sunnySessionList(q url.Values) (map[string]any, error) {
 	order := sunnySessionListSortClause(q.Get("sort_by"), q.Get("sort_order"))
 	query := sunnyIdentitySearch(s.sunnySessionListSource(), q.Get("q"))
 	query = sunnyPresenceFilter(query, "rebind_email", normalizeSunnyRebindEmailFilter(q.Get("rebind_email")))
+	// Keep unusable AT states separate from inconclusive network probes.
+	// A blocked or failed probe does not establish that the AT is invalid.
+	switch strings.ToLower(strings.TrimSpace(q.Get("access_token_status"))) {
+	case "valid":
+		query = query.Where("access_token_status = ?", "valid")
+	case "invalid":
+		query = query.Where("access_token_status IN ?", []string{"invalid", "deactivated", "renewal_failed", "verification_required"})
+	}
 	if group := intValue(q.Get("group_id"), 0); group > 0 {
 		query = query.Where("group_id = ?", group)
 	}
