@@ -98,6 +98,15 @@
 .sr-search-refresh { display: contents; }
 .sr-search-refresh > .sr-action-refresh { grid-area: 1 / -2; }
 .sunny-page .sr-session-filters .sr-search-control { max-width: none; }
+/* Account filters have five dropdowns; keep their row compact and independent
+   of the workbench's four-filter layout. */
+.sr-session-toolbar > .sr-session-filters {
+  column-gap: 6px;
+  grid-template-columns: minmax(180px, 1fr) repeat(4, minmax(96px, 112px)) minmax(124px, 140px) auto;
+}
+.sr-session-filter-selects { display: contents; }
+.sunny-page .sr-session-filter-selects .sr-custom-select-trigger { padding-inline: 8px; gap: 4px; font-size: 13px; }
+
 .sr-session-commands, .sr-batch-actions, .sr-selection-summary, .sr-batch-progress-slot { display: flex; min-width: 0; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sr-session-commands { margin-top: 10px; }
 .sr-batch-progress-slot:empty { display: none; }
@@ -149,6 +158,18 @@
 @media (max-width: 1000px) {
   .sr-session-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .sr-search-refresh { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .sr-session-toolbar > .sr-session-filters { grid-template-columns: minmax(0, 1fr); }
+  .sr-session-filter-selects {
+    display: flex;
+    min-width: 0;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 3px;
+    margin: -3px;
+    scrollbar-width: thin;
+  }
+  .sunny-page .sr-session-toolbar .sr-session-filter-selects > .sr-select-like { flex: 1 0 96px; }
+  .sunny-page .sr-session-toolbar .sr-session-filter-selects > .sr-select-like:last-child { flex-basis: 124px; }
 }
 @media (max-width: 767px) {
   :root { --sr-control-height: 42px; }

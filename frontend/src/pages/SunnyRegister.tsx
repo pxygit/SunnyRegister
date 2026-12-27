@@ -4394,11 +4394,13 @@ function SessionManager({ t, notify }: { t: typeof zh; notify: (type: "ok" | "fa
           <div className="sr-search-control relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/><ListSearchInput className="sr-search" value={query} onCommit={value=>{setQuery(value);setPage(1)}} placeholder={t.searchAccount} /></div>
           <button className="sr-text-btn sr-action-refresh" disabled={healthBusy} onClick={refreshSessionList}><RefreshCw className="h-4 w-4"/>{t.refresh}</button>
         </div>
-        <SelectBox searchable searchPlaceholder={t.groupSearch} noResultsLabel={t.groupNoResults} className="sr-select-like" value={group} onChange={(v)=>setGroup(String(v))} options={[{value:"",label:t.allGroups,searchText:t.allGroups}, ...mailboxGroupOptions(t,groups).map((item)=>({...item,value:String(item.value)}))]} />
-        <SelectBox className="sr-select-like" value={status} onChange={(v)=>setStatus(String(v))} options={[{value:"",label:t.allStatus}, ...SESSION_STATUS_OPTIONS.map((s)=>({value:s,label:t.statusLabels[s as keyof typeof t.statusLabels] || s}))]} />
-        <SelectBox className="sr-select-like" value={plan} onChange={(v)=>setPlan(String(v))} options={[{value:"",label:t.planType}, ...SESSION_PLAN_OPTIONS.map((p)=>({value:p,label:formatPlanType(p)}))]} />
-        <SelectBox className="sr-select-like" value={accessTokenStatus} onChange={(v)=>setAccessTokenStatus(String(v))} options={[{value:"",label:t.atStatus},{value:"valid",label:t.atStatusValid},{value:"invalid",label:t.atStatusInvalid}]} />
-        <SelectBox className="sr-select-like" value={trialEligibility} onChange={(v)=>setTrialEligibility(String(v))} options={[{value:"",label:t.allTrialEligibility},...trialOfferOptions(t),{value:"none",label:t.trialNone},{value:"unknown",label:t.trialUnknown}]} />
+        <div className="sr-session-filter-selects">
+          <SelectBox searchable searchPlaceholder={t.groupSearch} noResultsLabel={t.groupNoResults} className="sr-select-like" value={group} onChange={(v)=>setGroup(String(v))} options={[{value:"",label:t.allGroups,searchText:t.allGroups}, ...mailboxGroupOptions(t,groups).map((item)=>({...item,value:String(item.value)}))]} />
+          <SelectBox className="sr-select-like" value={status} onChange={(v)=>setStatus(String(v))} options={[{value:"",label:t.allStatus}, ...SESSION_STATUS_OPTIONS.map((s)=>({value:s,label:t.statusLabels[s as keyof typeof t.statusLabels] || s}))]} />
+          <SelectBox className="sr-select-like" value={plan} onChange={(v)=>setPlan(String(v))} options={[{value:"",label:t.planType}, ...SESSION_PLAN_OPTIONS.map((p)=>({value:p,label:formatPlanType(p)}))]} />
+          <SelectBox className="sr-select-like" value={accessTokenStatus} onChange={(v)=>setAccessTokenStatus(String(v))} options={[{value:"",label:t.atStatus},{value:"valid",label:t.atStatusValid},{value:"invalid",label:t.atStatusInvalid}]} />
+          <SelectBox className="sr-select-like" value={trialEligibility} onChange={(v)=>setTrialEligibility(String(v))} options={[{value:"",label:t.allTrialEligibility},...trialOfferOptions(t),{value:"none",label:t.trialNone},{value:"unknown",label:t.trialUnknown}]} />
+        </div>
       </div>
       <div className="sr-session-commands">
         <SelectionSummary t={t} count={selected.length} total={total} selectingAll={selectingAll} onSelectAll={selectAllFiltered} onClear={()=>setSelected([])}/>
