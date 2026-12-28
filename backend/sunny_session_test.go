@@ -254,7 +254,7 @@ func TestSunnySessionListSearchesRebindEmail(t *testing.T) {
 func TestSunnySessionListIncludesAccountWithoutSessionAndAddLSResolvesIt(t *testing.T) {
 	s := newSunnySessionTestServer(t)
 	now := time.Now()
-	mailbox := SunnyMailbox{Email: "missing-session@example.com", ChatGPTPassword: "chatgpt-password", Status: "失败", AccountType: "free", Enabled: true, CreatedAt: now, UpdatedAt: now}
+	mailbox := SunnyMailbox{Email: "missing-session@example.com", Password: "mailbox-password", ClientID: "client-id", RefreshToken: "mailbox-refresh-token", ChatGPTPassword: "chatgpt-password", Status: "失败", AccountType: "free", Enabled: true, CreatedAt: now, UpdatedAt: now}
 	if err := s.db.Create(&mailbox).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -296,6 +296,21 @@ func TestSunnySessionListIncludesAccountWithoutSessionAndAddLSResolvesIt(t *test
 	}
 	if len(selection.IDs) != 1 || int(selection.IDs[0]) != intValue(row["id"], 0) {
 		t.Fatalf("synthetic ID was not selectable: %#v", selection)
+	}
+
+	fieldRec := httptest.NewRecorder()
+	fieldPath := fmt.Sprintf("/api/sunny/sessions/%d/field?name=secret_key", intValue(row["id"], 0))
+	s.sunnySessions(fieldRec, httptest.NewRequest(http.MethodGet, fieldPath, nil), []string{strconv.Itoa(intValue(row["id"], 0)), "field"})
+	if fieldRec.Code != http.StatusOK {
+		t.Fatalf("missing-session SK status=%d body=%s", fieldRec.Code, fieldRec.Body.String())
+	}
+	var fieldPayload map[string]string
+	if err := json.Unmarshal(fieldRec.Body.Bytes(), &fieldPayload); err != nil {
+		t.Fatal(err)
+	}
+	wantSK := "missing-session@example.com----mailbox-password----client-id----mailbox-refresh-token"
+	if fieldPayload["value"] != wantSK {
+		t.Fatalf("missing-session SK=%q want=%q", fieldPayload["value"], wantSK)
 	}
 
 	body := fmt.Sprintf(`{"session_ids":[%d]}`, intValue(row["id"], 0))

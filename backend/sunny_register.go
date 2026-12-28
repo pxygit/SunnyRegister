@@ -3606,6 +3606,17 @@ func (s *Server) sunnySessionFieldValue(id uint, field string) (string, error) {
 		}
 		return value, nil
 	case "secret_key":
+		if accountID, synthetic := sunnySyntheticSessionAccountID(id); synthetic {
+			var account SunnyAccount
+			if err := s.db.Select("id", "mailbox_id", "email").First(&account, accountID).Error; err != nil {
+				return "", fmt.Errorf("session not found")
+			}
+			mailbox, err := s.sunnyMailboxForAccount(account)
+			if err != nil {
+				return "", fmt.Errorf("mailbox not found")
+			}
+			return sunnyMailboxCredentialLine(mailbox), nil
+		}
 		if err := query.Select("id", "account_id", "email", "raw_mailbox_line").First(&sess).Error; err != nil {
 			return "", fmt.Errorf("session not found")
 		}
@@ -3634,6 +3645,22 @@ func (s *Server) sunnySessionFieldValue(id uint, field string) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported session field")
 	}
+}
+
+func (s *Server) sunnyMailboxForAccount(account SunnyAccount) (SunnyMailbox, error) {
+	if account.MailboxID != 0 {
+		var mailbox SunnyMailbox
+		if err := s.db.First(&mailbox, account.MailboxID).Error; err == nil {
+			return mailbox, nil
+		}
+	}
+	key := sunnyEmailKey(account.Email)
+	if key == "" {
+		return SunnyMailbox{}, gorm.ErrRecordNotFound
+	}
+	var mailbox SunnyMailbox
+	err := s.db.Where("LOWER(email) = ? OR LOWER(rebind_email) = ?", key, key).First(&mailbox).Error
+	return mailbox, err
 }
 
 func (s *Server) sunnyMailboxForSession(sess SunnySession) (SunnyMailbox, error) {
