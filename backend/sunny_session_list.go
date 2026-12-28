@@ -43,7 +43,8 @@ func (f sunnySessionFilters) active() bool {
 }
 
 func (f sunnySessionFilters) matchingIDs(query *gorm.DB, order string) ([]uint, error) {
-	fields := "session_id, mailbox_id, status, account_status"
+	publicID := sunnySessionPublicIDExpression(unifiedSunnyIdentities(query))
+	fields := publicID + " AS session_id, mailbox_id, status, account_status"
 	if f.trial != "" || f.plan != "" || f.offer != "" {
 		fields += ", account_type, trial_eligibility, " + sunnyFallbackPlanColumn
 	}
@@ -93,6 +94,35 @@ func (f sunnySessionFilters) matchingIDs(query *gorm.DB, order string) ([]uint, 
 	return ids, nil
 }
 
+func sunnySessionPublicIDExpression(unified bool) string {
+	if unified {
+		return "CASE WHEN session_id IS NULL THEN 8000000000000000 + account_id ELSE session_id END"
+	}
+	return "session_id"
+}
+
+func sunnySessionSelectionScope(query *gorm.DB, q url.Values, unified bool) *gorm.DB {
+	if !q.Has("selection_ids") {
+		return query
+	}
+	values := strings.Split(q.Get("selection_ids"), ",")
+	if len(values) > 200 {
+		return query.Where("1=0")
+	}
+	ids := make([]int, 0, len(values))
+	for _, value := range values {
+		id := intValue(value, 0)
+		if id <= 0 {
+			return query.Where("1=0")
+		}
+		ids = append(ids, id)
+	}
+	if unified {
+		return query.Where("session_id IN ? OR (session_id IS NULL AND (8000000000000000 + account_id) IN ?)", ids, ids)
+	}
+	return query.Where("session_id IN ?", ids)
+}
+
 func (s *Server) sunnySessionList(q url.Values) (map[string]any, error) {
 	page, size := sunnyListPagination(q)
 	filters := sunnySessionFilters{
@@ -126,8 +156,9 @@ func (s *Server) sunnySessionList(q url.Values) (map[string]any, error) {
 		query = query.Where("payment_probed_at IS NULL")
 	}
 	selection := strings.EqualFold(strings.TrimSpace(q.Get("selection")), "all")
+	publicID := sunnySessionPublicIDExpression(unifiedSunnyIdentities(s.db))
 	if selection {
-		query = sunnySelectionScope(query, q, "session_id")
+		query = sunnySessionSelectionScope(query, q, unifiedSunnyIdentities(s.db))
 	}
 	var ids []uint
 	var total int64
@@ -139,7 +170,7 @@ func (s *Server) sunnySessionList(q url.Values) (map[string]any, error) {
 		}
 		total = int64(len(ids))
 	} else if selection {
-		if err := query.Order(order).Pluck("session_id", &ids).Error; err != nil {
+		if err := query.Order(order).Pluck(publicID, &ids).Error; err != nil {
 			return nil, err
 		}
 		total = int64(len(ids))
@@ -158,7 +189,7 @@ func (s *Server) sunnySessionList(q url.Values) (map[string]any, error) {
 	page = min(page, max(1, (int(total)+size-1)/size))
 	start := (page - 1) * size
 	if filters.active() {
-		query = query.Where("session_id IN ?", ids[start:min(start+size, len(ids))])
+		query = query.Where(publicID+" IN ?", ids[start:min(start+size, len(ids))])
 	} else {
 		query = query.Offset(start).Limit(size)
 	}

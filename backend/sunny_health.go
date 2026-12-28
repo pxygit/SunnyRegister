@@ -77,7 +77,13 @@ func (s *Server) sunnyHealthCandidates(ids []uint, scheduled bool) ([]sunnyHealt
 	if len(ids) == 0 && !scheduled {
 		return nil, 0, fmt.Errorf("请选择需要测活的账户")
 	}
-	query := s.sunnySessionListSource().Select("session_id, account_id, mailbox_id, email, access_token, session_json, status, account_status, health_check_status")
+	query := s.sunnySessionListSource()
+	if unifiedSunnyIdentities(s.db) {
+		query = query.Where("session_id IS NOT NULL")
+	} else {
+		query = query.Where("session_missing = 0")
+	}
+	query = query.Select("session_id, account_id, mailbox_id, email, access_token, session_json, status, account_status, health_check_status")
 	if len(ids) > 0 {
 		query = query.Where("session_id IN ?", ids)
 	}

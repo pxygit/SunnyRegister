@@ -251,6 +251,70 @@ func TestSunnySessionListSearchesRebindEmail(t *testing.T) {
 	}
 }
 
+func TestSunnySessionListIncludesAccountWithoutSessionAndAddLSResolvesIt(t *testing.T) {
+	s := newSunnySessionTestServer(t)
+	now := time.Now()
+	mailbox := SunnyMailbox{Email: "missing-session@example.com", ChatGPTPassword: "chatgpt-password", Status: "失败", AccountType: "free", Enabled: true, CreatedAt: now, UpdatedAt: now}
+	if err := s.db.Create(&mailbox).Error; err != nil {
+		t.Fatal(err)
+	}
+	account := SunnyAccount{MailboxID: mailbox.ID, Email: mailbox.Email, Status: "failed", AccountType: "free", CreatedAt: now, UpdatedAt: now}
+	if err := s.db.Create(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	listRec := httptest.NewRecorder()
+	s.sunnySessions(listRec, httptest.NewRequest(http.MethodGet, "/api/sunny/sessions?page=1&page_size=20&q=missing-session", nil), nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+	var list struct {
+		Items []map[string]any `json:"items"`
+		Total int              `json:"total"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if list.Total != 1 || len(list.Items) != 1 {
+		t.Fatalf("missing-session account not listed: %#v", list)
+	}
+	row := list.Items[0]
+	if !boolValue(row["session_missing"], false) || intValue(row["account_id"], 0) != int(account.ID) || uint(intValue(row["id"], 0)) != sunnySyntheticSessionID(account.ID) {
+		t.Fatalf("unexpected synthetic row: %#v", row)
+	}
+
+	selectionRec := httptest.NewRecorder()
+	s.sunnySessions(selectionRec, httptest.NewRequest(http.MethodGet, "/api/sunny/sessions?selection=all&selection_ids="+strconv.Itoa(intValue(row["id"], 0))+"&q=missing-session", nil), nil)
+	if selectionRec.Code != http.StatusOK {
+		t.Fatalf("selection status=%d body=%s", selectionRec.Code, selectionRec.Body.String())
+	}
+	var selection struct {
+		IDs []uint `json:"ids"`
+	}
+	if err := json.Unmarshal(selectionRec.Body.Bytes(), &selection); err != nil {
+		t.Fatal(err)
+	}
+	if len(selection.IDs) != 1 || int(selection.IDs[0]) != intValue(row["id"], 0) {
+		t.Fatalf("synthetic ID was not selectable: %#v", selection)
+	}
+
+	body := fmt.Sprintf(`{"session_ids":[%d]}`, intValue(row["id"], 0))
+	taskRec := httptest.NewRecorder()
+	s.sunnyTasks(taskRec, httptest.NewRequest(http.MethodPost, "/api/sunny/tasks/add-ls", strings.NewReader(body)), []string{"add-ls"})
+	if taskRec.Code != http.StatusOK {
+		t.Fatalf("add-ls status=%d body=%s", taskRec.Code, taskRec.Body.String())
+	}
+	var task Task
+	if err := s.db.Order("created_at desc").First(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload := jsonMap(task.PayloadJSON)
+	ids := uintSlice(payload["account_ids"])
+	if len(ids) != 1 || ids[0] != account.ID {
+		t.Fatalf("synthetic session was not resolved to account: %#v", payload)
+	}
+}
+
 func TestSunnySessionListFiltersLoginSecretPresence(t *testing.T) {
 	s := newSunnySessionTestServer(t)
 	mailbox := SunnyMailbox{

@@ -4291,21 +4291,34 @@ func (s *Server) sunnyTasks(w http.ResponseWriter, r *http.Request, parts []stri
 		if len(accountIDs) == 0 {
 			sessionIDs := uintSlice(body["session_ids"])
 			if len(sessionIDs) > 0 {
-				var sessions []SunnySession
-				s.db.Select("id", "account_id", "email").Where("id IN ?", sessionIDs).Find(&sessions)
-				accountIDs = make([]uint, 0, len(sessions))
+				accountIDs = make([]uint, 0, len(sessionIDs))
 				seen := map[uint]bool{}
-				for _, session := range sessions {
-					accountID := session.AccountID
-					if accountID == 0 {
-						var account SunnyAccount
-						if s.db.Select("id").Where("email = ?", session.Email).First(&account).Error == nil {
-							accountID = account.ID
+				realSessionIDs := make([]uint, 0, len(sessionIDs))
+				for _, sessionID := range sessionIDs {
+					if accountID, synthetic := sunnySyntheticSessionAccountID(sessionID); synthetic {
+						if !seen[accountID] {
+							seen[accountID] = true
+							accountIDs = append(accountIDs, accountID)
 						}
+						continue
 					}
-					if accountID != 0 && !seen[accountID] {
-						seen[accountID] = true
-						accountIDs = append(accountIDs, accountID)
+					realSessionIDs = append(realSessionIDs, sessionID)
+				}
+				if len(realSessionIDs) > 0 {
+					var sessions []SunnySession
+					s.db.Select("id", "account_id", "email").Where("id IN ?", realSessionIDs).Find(&sessions)
+					for _, session := range sessions {
+						accountID := session.AccountID
+						if accountID == 0 {
+							var account SunnyAccount
+							if s.db.Select("id").Where("email = ?", session.Email).First(&account).Error == nil {
+								accountID = account.ID
+							}
+						}
+						if accountID != 0 && !seen[accountID] {
+							seen[accountID] = true
+							accountIDs = append(accountIDs, accountID)
+						}
 					}
 				}
 				body["account_ids"] = accountIDs

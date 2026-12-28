@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	_ "embed"
 	"fmt"
 	"log"
@@ -267,15 +268,37 @@ func (s *Server) legacyMailboxAccounts(mailboxes []SunnyMailbox) (map[uint]sunny
 
 // sunnySessionListSource exposes only one owner per session to all list,
 // selection, count and filter paths. Runtime reads never join by email.
+const sunnySyntheticSessionIDBase uint64 = 8000000000000000
+
+func sunnySyntheticSessionID(accountID uint) uint {
+	return uint(sunnySyntheticSessionIDBase + uint64(accountID))
+}
+
+func sunnySyntheticSessionAccountID(sessionID uint) (uint, bool) {
+	value := uint64(sessionID)
+	if value <= sunnySyntheticSessionIDBase {
+		return 0, false
+	}
+	accountID := value - sunnySyntheticSessionIDBase
+	if accountID == 0 {
+		return 0, false
+	}
+	return uint(accountID), true
+}
+
+// sunnySessionListSource returns registered account identities, including an
+// account that has no Session yet. Such rows receive a synthetic public ID so
+// the account list can select them without colliding with real session IDs.
 func (s *Server) sunnySessionListSource() *gorm.DB {
 	if unifiedSunnyIdentities(s.db) {
-		return s.db.Table("sunny_identities").Where("session_id IS NOT NULL")
+		return s.db.Table("sunny_identities").Where("account_id IS NOT NULL")
 	}
-	// SQLite only exists as a pre-upgrade fixture. Give the list the same
-	// columns without relying on PostgreSQL sequences or updatable views.
+	// SQLite fixtures predate the identity table. Build the list from account
+	// ownership so an account without a Session still has a visible row.
 	return s.db.Table(`(
         SELECT * FROM (
-            SELECT s.id AS session_id, coalesce(nullif(s.account_id,0),a.id) AS account_id, m.id AS mailbox_id,
+            SELECT CASE WHEN s.id IS NULL THEN 8000000000000000 + a.id ELSE s.id END AS session_id,
+                a.id AS account_id, m.id AS mailbox_id,
                 coalesce(m.email,a.email,s.email) AS email, coalesce(nullif(m.rebind_email,''),a.rebind_email) AS rebind_email,
                 m.group_id, m.status, a.status AS account_status, a.phone_number,
                 coalesce(nullif(m.account_type,'free'),a.account_type,m.account_type) AS account_type,
@@ -290,14 +313,75 @@ func (s *Server) sunnySessionListSource() *gorm.DB {
                 m.raw,m.rebind_mailbox_api,m.mailbox_type,m.mailbox_channel,m.access_key,m.password,m.client_id,
                 m.refresh_token,m.chat_gpt_password,m.totp_secret,s.raw_mailbox_line,s.session_json,
                 s.access_token_status,s.access_token_error,s.access_token_checked_at,s.health_check_status,s.health_check_error,
-                s.expires_at,s.updated_at AS session_updated_at,s.created_at AS session_created_at,s.last_refresh_at,
+                s.expires_at,s.updated_at AS session_updated_at,
+                s.created_at AS session_created_at,s.last_refresh_at,
+                CASE WHEN s.id IS NULL THEN 1 ELSE 0 END AS session_missing,
                 row_number() OVER (PARTITION BY lower(trim(coalesce(m.email,a.email,s.email)))
-                    ORDER BY (s.access_token_status='valid' AND coalesce(s.access_token,'')<>'') DESC,s.updated_at DESC,s.id DESC) AS rank
+                    ORDER BY (s.access_token_status='valid' AND coalesce(s.access_token,'')<>'') DESC,
+                             CASE WHEN s.id IS NULL THEN 1 ELSE 0 END ASC,
+                             s.updated_at DESC,s.id DESC) AS rank
+            FROM sunny_accounts a
+            LEFT JOIN sunny_sessions s ON s.account_id=a.id OR (coalesce(s.account_id,0)=0 AND lower(trim(s.email))=lower(trim(a.email)))
+            LEFT JOIN sunny_mailboxes m ON m.id=a.mailbox_id OR (coalesce(a.mailbox_id,0)=0 AND lower(trim(m.email))=lower(trim(a.email)))
+            UNION ALL
+            SELECT s.id AS session_id, 0 AS account_id, m.id AS mailbox_id,
+                coalesce(m.email,s.email) AS email, coalesce(m.rebind_email,'') AS rebind_email,
+                m.group_id, m.status, '' AS account_status, '' AS phone_number,
+                coalesce(m.account_type,'free') AS account_type,
+                coalesce(m.trial_eligibility,'unknown') AS trial_eligibility,
+                coalesce(m.trial_country_results_json,'{}') AS trial_country_results_json,
+                m.browser_fingerprint_json,
+                NULL AS trial_checked_at, m.trial_checked_at AS mailbox_trial_checked_at,
+                m.last_health_checked_at, NULL AS account_health_checked_at,
+                '{}' AS checkout_result_json,'[]' AS payment_methods_json,'[]' AS payment_probe_methods_json,'{}' AS payment_probe_results_json,
+                '' AS payment_probe_error,NULL AS payment_probed_at,s.access_token AS access_token,
+                s.refresh_token AS openai_rt,
+                m.raw,m.rebind_mailbox_api,m.mailbox_type,m.mailbox_channel,m.access_key,m.password,m.client_id,
+                m.refresh_token,m.chat_gpt_password,m.totp_secret,s.raw_mailbox_line,s.session_json,
+                s.access_token_status,s.access_token_error,s.access_token_checked_at,s.health_check_status,s.health_check_error,
+                s.expires_at,s.updated_at AS session_updated_at,s.created_at AS session_created_at,s.last_refresh_at,
+                0 AS session_missing,1 AS rank
             FROM sunny_sessions s
-            LEFT JOIN sunny_accounts a ON a.id=s.account_id OR (coalesce(s.account_id,0)=0 AND lower(trim(a.email))=lower(trim(s.email)))
-            LEFT JOIN sunny_mailboxes m ON m.id=a.mailbox_id OR (coalesce(a.mailbox_id,0)=0 AND lower(trim(m.email))=lower(trim(s.email)))
+            LEFT JOIN sunny_mailboxes m ON lower(trim(m.email))=lower(trim(s.email))
+            WHERE NOT EXISTS (SELECT 1 FROM sunny_accounts a2 WHERE a2.id=s.account_id OR lower(trim(a2.email))=lower(trim(s.email)))
         ) ranked WHERE rank=1
     ) sunny_identities`)
+
+}
+
+type sunnyListTimestamp struct {
+	time.Time
+	Valid bool
+}
+
+func (t *sunnyListTimestamp) Scan(value any) error {
+	if value == nil {
+		t.Time, t.Valid = time.Time{}, false
+		return nil
+	}
+	if parsed, ok := value.(time.Time); ok {
+		t.Time, t.Valid = parsed, true
+		return nil
+	}
+	textValue := strings.TrimSpace(fmt.Sprint(value))
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999-07:00", "2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05"} {
+		if parsed, err := time.Parse(layout, textValue); err == nil {
+			t.Time, t.Valid = parsed, true
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid Sunny timestamp %q", textValue)
+}
+
+func (t sunnyListTimestamp) Value() (driver.Value, error) {
+	if !t.Valid {
+		return nil, nil
+	}
+	return t.Time, nil
+}
+
+func (t sunnyListTimestamp) nullTime() sql.NullTime {
+	return sql.NullTime{Time: t.Time, Valid: t.Valid}
 }
 
 type sunnySessionListRow struct {
@@ -314,29 +398,30 @@ type sunnySessionListRow struct {
 	PhoneNumber             string
 	TrialEligibility        string
 	TrialCountryResultsJSON string
-	TrialCheckedAt          *time.Time
-	MailboxTrialCheckedAt   *time.Time
-	AccountHealthCheckedAt  *time.Time
-	LastHealthCheckedAt     *time.Time
+	TrialCheckedAt          sunnyListTimestamp
+	MailboxTrialCheckedAt   sunnyListTimestamp
+	AccountHealthCheckedAt  sunnyListTimestamp
+	LastHealthCheckedAt     sunnyListTimestamp
 	CheckoutResultJSON      string
 	PaymentMethodsJSON      string
 	PaymentProbeMethodsJSON string
 	PaymentProbeResultsJSON string
 	PaymentProbeError       string
-	PaymentProbedAt         *time.Time
+	PaymentProbedAt         sunnyListTimestamp
 	AccessToken             string
 	SessionJSON             string
+	SessionMissing          int
 	AccessTokenStatus       string
 	AccessTokenError        string
-	AccessTokenCheckedAt    *time.Time
+	AccessTokenCheckedAt    sunnyListTimestamp
 	HealthCheckStatus       string
 	HealthCheckError        string
-	ExpiresAt               sql.NullTime
+	ExpiresAt               sunnyListTimestamp
 	HasRefreshToken         int
 	HasSecretKey            int
 	HasChatGPTPassword      int `gorm:"column:has_chatgpt_password"`
 	HasTOTPSecret           int
-	UpdatedAt               time.Time
+	UpdatedAt               sunnyListTimestamp
 }
 
 const sunnySessionListColumns = `session_id AS id, account_id, mailbox_id, email, rebind_email, group_id, status, account_status,
@@ -354,11 +439,19 @@ const sunnySessionListColumns = `session_id AS id, account_id, mailbox_id, email
     CASE WHEN trim(coalesce(totp_secret,''))<>'' THEN 1 ELSE 0 END AS has_totp_secret`
 
 func (s *Server) sunnySessionListFields() string {
+	publicID := "session_id"
+	sessionMissing := "session_missing"
 	if unifiedSunnyIdentities(s.db) {
-		return sunnySessionListColumns
+		publicID = "CASE WHEN session_id IS NULL THEN 8000000000000000 + account_id ELSE session_id END"
+		sessionMissing = "CASE WHEN session_id IS NULL THEN 1 ELSE 0 END AS session_missing"
 	}
-	// COALESCE drops SQLite datetime type information; scan each source as a timestamp.
-	return sunnySessionListColumns + ", mailbox_trial_checked_at, account_health_checked_at"
+	fields := strings.Replace(sunnySessionListColumns, "session_id AS id", publicID+" AS id", 1)
+	fields += ", " + sessionMissing
+	if !unifiedSunnyIdentities(s.db) {
+		// COALESCE drops SQLite datetime type information; scan each source as a timestamp.
+		fields += ", mailbox_trial_checked_at, account_health_checked_at"
+	}
+	return fields
 }
 
 // The identity's explicit plan (including free) wins over a historical session
@@ -371,26 +464,26 @@ func sunnySessionDisplayPlan(accountType, snapshot string) string {
 }
 
 func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) map[string]any {
-	if row.TrialCheckedAt == nil {
+	if !row.TrialCheckedAt.Valid {
 		row.TrialCheckedAt = row.MailboxTrialCheckedAt
 	}
-	if row.LastHealthCheckedAt == nil {
+	if !row.LastHealthCheckedAt.Valid {
 		row.LastHealthCheckedAt = row.AccountHealthCheckedAt
 	}
 	status := sunnySessionStatus(row.MailboxID, row.Status, row.AccountStatus)
 	accessToken := firstText(row.AccessToken, sunnyAccessTokenFromSessionJSON(row.SessionJSON))
-	expiresAt := sunnyAccessTokenExpiry(accessToken, row.ExpiresAt)
-	accessTokenExpired := accessToken != "" && row.AccessTokenStatus == "invalid" && row.AccessTokenCheckedAt != nil
+	expiresAt := sunnyAccessTokenExpiry(accessToken, row.ExpiresAt.nullTime())
+	accessTokenExpired := accessToken != "" && row.AccessTokenStatus == "invalid" && row.AccessTokenCheckedAt.Valid
 	plan := sunnySessionDisplayPlan(row.AccountType, row.SessionJSON)
 	offers := readTrialOffers(row.TrialCountryResultsJSON)
 	probes := jsonMap(row.PaymentProbeResultsJSON)
 	methods := sunnySessionPaymentMethods(row.PaymentMethodsJSON)
-	if row.PaymentProbedAt != nil {
+	if row.PaymentProbedAt.Valid {
 		methods = sunnyConfirmedPaymentMethods(probes)
 	}
 	lastCheck := ""
-	if row.LastHealthCheckedAt != nil {
-		lastCheck = formatTime(*row.LastHealthCheckedAt)
+	if row.LastHealthCheckedAt.Valid {
+		lastCheck = formatTime(row.LastHealthCheckedAt.Time)
 	}
 	return map[string]any{
 		"id": row.ID, "account_id": row.AccountID, "mailbox_id": row.MailboxID, "email": strings.TrimSpace(row.Email),
@@ -399,17 +492,17 @@ func serializeSunnySessionList(row sunnySessionListRow, groups map[uint]string) 
 		"trial_country_results": offers[sunnyFreePlus],
 		"trial_offer_results":   offers,
 		"checkout_result":       sunnyCheckoutResultJSON(row.CheckoutResultJSON), "payment_methods": methods, "payment_probe_results": probes,
-		"payment_probe_error": row.PaymentProbeError, "payment_probed_at": nullableTime(row.PaymentProbedAt != nil, pointerTime(row.PaymentProbedAt)),
+		"payment_probe_error": row.PaymentProbeError, "payment_probed_at": nullableTime(row.PaymentProbedAt.Valid, row.PaymentProbedAt.Time),
 		"phone_bound":  sunnyPhoneBindingCompleted(row.PhoneNumber, row.AccountStatus, row.Status),
 		"rebind_email": strings.TrimSpace(row.RebindEmail), "has_access_token": row.AccessToken != "", "has_refresh_token": row.HasRefreshToken != 0,
 		"has_secret_key": row.HasSecretKey != 0, "has_chatgpt_password": row.HasChatGPTPassword != 0, "has_totp_secret": row.HasTOTPSecret != 0,
 		"has_login_secret": row.HasChatGPTPassword != 0 && row.HasTOTPSecret != 0,
-		"updated_at":       formatTime(row.UpdatedAt), "access_token_expires_at": nullableTime(expiresAt.Valid, expiresAt.Time), "last_health_checked_at": lastCheck,
-		"access_token_expired": accessTokenExpired,
-		"access_token_status":  fallback(row.AccessTokenStatus, "unknown"), "access_token_error": row.AccessTokenError,
-		"access_token_checked_at": nullableTime(row.AccessTokenCheckedAt != nil, pointerTime(row.AccessTokenCheckedAt)),
+		"updated_at":       formatTime(row.UpdatedAt.Time), "access_token_expires_at": nullableTime(expiresAt.Valid, expiresAt.Time), "last_health_checked_at": lastCheck,
+		"access_token_expired": accessTokenExpired, "session_missing": row.SessionMissing != 0,
+		"access_token_status": fallback(row.AccessTokenStatus, "unknown"), "access_token_error": row.AccessTokenError,
+		"access_token_checked_at": nullableTime(row.AccessTokenCheckedAt.Valid, row.AccessTokenCheckedAt.Time),
 		"health_check_status":     fallback(row.HealthCheckStatus, "unknown"), "health_check_error": row.HealthCheckError,
-		"trial_checked_at": nullableTime(row.TrialCheckedAt != nil, pointerTime(row.TrialCheckedAt)),
+		"trial_checked_at": nullableTime(row.TrialCheckedAt.Valid, row.TrialCheckedAt.Time),
 	}
 }
 
