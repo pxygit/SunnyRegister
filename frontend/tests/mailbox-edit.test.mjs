@@ -32,13 +32,13 @@ test('login fields require explicit clearing and ignore unedited values', () => 
 })
 
 test('saving a replacement keeps matching filters and releases only conflicts', () => {
-  const filters = { query: 'PRIMARY', group: 2, status: '已注册', plan: 'plus', rebind: 'missing', password: 'present', totp: 'missing' }
+  const filters = { query: 'PRIMARY', group: 2, status: '已注册', plan: 'plus', enabled: '', rebind: 'missing', password: 'present', totp: 'missing' }
   const saved = { ...original, rebind_email: 'new@example.org', has_chatgpt_password: true, has_totp_secret: false }
   assert.deepEqual(mailboxFiltersAfterSave(filters, saved), { ...filters, rebind: '' })
   const matching = { ...filters, query: 'NEW@', rebind: 'present' }
   assert.deepEqual(mailboxFiltersAfterSave(matching, saved), matching)
   assert.deepEqual(mailboxFiltersAfterSave(matching, { ...saved, group_id: 5, rebind_email: '', status: '已接码', plan_type: 'pro', has_chatgpt_password: false, has_totp_secret: true }),
-    { query: '', group: 0, status: '', plan: '', rebind: '', password: '', totp: '' })
+    { query: '', group: 0, status: '', plan: '', enabled: '', rebind: '', password: '', totp: '' })
 })
 
 test('batch edits do not reset untouched fields, and can explicitly disable or choose free', () => {
@@ -49,7 +49,7 @@ test('batch edits do not reset untouched fields, and can explicitly disable or c
 })
 
 test('a batch edit releases only the filters contradicted by edited fields', () => {
-  const filters = { query: 'primary', group: 2, status: '已注册', plan: 'team', rebind: 'present', password: '', totp: 'missing' }
+  const filters = { query: 'primary', group: 2, status: '已注册', plan: 'team', enabled: '', rebind: 'present', password: '', totp: 'missing' }
   assert.deepEqual(mailboxFiltersAfterBatch(filters, { enabled: false }), filters)
   assert.deepEqual(mailboxFiltersAfterBatch(filters, { group_id: 4 }), { ...filters, group: 0 })
   assert.deepEqual(mailboxFiltersAfterBatch(filters, { plan_type: 'free', status: '已接码' }), { ...filters, plan: '', status: '' })
@@ -59,4 +59,17 @@ test('the editor shows the list plan and falls back for unregistered mailboxes',
   assert.equal(mailboxEditValues({ account_type: 'unknown', plan_type: 'team' }).plan_type, 'team')
   assert.equal(mailboxEditValues({ account_type: 'free', plan_type: '-' }).plan_type, 'free')
   assert.equal(mailboxEditValues({ plan_type: 'free' }).plan_type, 'free')
+})
+
+test('enabled filters survive matching saves and release only conflicting edits', () => {
+  const filters = { query: 'primary', group: 2, status: '已注册', plan: 'plus', enabled: 'true', rebind: '', password: '', totp: '' }
+  const saved = { ...original, has_chatgpt_password: false, has_totp_secret: false }
+  assert.deepEqual(mailboxFiltersAfterSave(filters, saved), filters)
+  assert.deepEqual(mailboxFiltersAfterSave(filters, { ...saved, enabled: false }), { ...filters, enabled: '' })
+  assert.deepEqual(mailboxFiltersAfterBatch(filters, { enabled: true }), filters)
+  assert.deepEqual(mailboxFiltersAfterBatch(filters, { enabled: false }), { ...filters, enabled: '' })
+  const disabled = { ...filters, enabled: 'false' }
+  assert.deepEqual(mailboxFiltersAfterBatch(disabled, { enabled: false }), disabled)
+  assert.deepEqual(mailboxFiltersAfterBatch(disabled, { enabled: true }), { ...disabled, enabled: '' })
+  assert.deepEqual(mailboxFiltersAfterBatch(disabled, { status: '已注册' }), disabled)
 })

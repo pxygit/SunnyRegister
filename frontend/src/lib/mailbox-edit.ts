@@ -33,6 +33,7 @@ export type MailboxFilters = {
   group: number;
   status: string;
   plan: string;
+  enabled: "" | "true" | "false";
   rebind: Presence;
   password: Presence;
   totp: Presence;
@@ -65,5 +66,6 @@ export function mailboxFiltersAfterBatch(filters: MailboxFilters, changes: Mailb
   if (filters.group && "group_id" in changes && filters.group !== Number(changes.group_id)) next.group = 0;
   if (filters.status && "status" in changes && filters.status !== changes.status) next.status = "";
   if (filters.plan && "plan_type" in changes && filters.plan !== changes.plan_type) next.plan = "";
+  if (filters.enabled && "enabled" in changes && filters.enabled !== String(changes.enabled)) next.enabled = "";
   return next;
 }

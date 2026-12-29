@@ -123,6 +123,13 @@
 }
 .sr-mailbox-filters, .sr-phone-inner-toolbar-filters, .sr-proxy-toolbar > div > div:first-child { flex: 1 1 670px; gap: 8px; }
 .sr-mailbox-actions, .sr-phone-inner-toolbar-actions { margin-left: auto; }
+/* Keep mailbox dropdowns together while allowing commands to wrap separately. */
+.sunny-page .sr-mailbox-toolbar .sr-mailbox-filters { flex: 1 1 660px; flex-wrap: nowrap; gap: 6px; }
+.sunny-page .sr-mailbox-toolbar .sr-mailbox-search { flex: 1 1 200px; min-width: 160px; max-width: 340px; }
+.sr-mailbox-filter-selects { display: grid; grid-template-columns: repeat(4, minmax(96px, 1fr)); flex: 1 1 432px; min-width: 402px; gap: 6px; }
+.sunny-page .sr-mailbox-toolbar .sr-mailbox-filter-selects > .sr-select-like { min-width: 0; width: 100%; }
+.sunny-page .sr-mailbox-filter-selects .sr-custom-select-trigger { padding-inline: 8px; gap: 4px; font-size: 13px; }
+
 .sr-workbench-toolbar > div > div:first-child { flex-wrap: wrap; }
 .sr-workbench-toolbar > div + div { margin-top: 12px; padding-top: 12px; border-color: var(--border); }
 .sr-mailbox-stats-grid { overflow: visible; }
@@ -183,6 +190,10 @@
   .sr-mailbox-stat-card { padding: 10px; min-height: 68px; }
   .sr-mailbox-stat-card strong { font-size: 21px; }
   .sr-mailbox-actions, .sr-phone-inner-toolbar-actions { margin-left: 0; }
+  .sunny-page .sr-mailbox-toolbar .sr-mailbox-filters { flex-basis: 100%; flex-wrap: wrap; }
+  .sr-mailbox-filter-selects { display: flex; flex: 1 1 100%; min-width: 0; overflow-x: auto; padding: 3px; margin: -3px; scrollbar-width: thin; }
+  .sunny-page .sr-mailbox-toolbar .sr-mailbox-filter-selects > .sr-select-like { flex: 1 0 96px; width: auto; }
+
   .sunny-page .sr-toolbar .sr-search-control { flex-basis: 100%; max-width: 100%; }
   .sunny-page .sr-toolbar .sr-select-like { flex-basis: 120px; }
   .checkout-manager .checkout-filter-controls > input { flex-basis: 100%; }
